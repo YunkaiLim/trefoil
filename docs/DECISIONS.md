@@ -76,3 +76,11 @@ A tool is `read-only` only if every step matches a known read-only command form 
 ## D15. Token estimates use a character heuristic
 
 Token counts in the savings report are estimated as characters / 4. Real tokenizers differ per vendor and are not available offline. The report states the method next to the numbers.
+
+## D16. Jobs that just started still count at their estimate
+
+A job admitted a moment ago has not allocated its memory yet, so the next reading still looks idle and a second big job could be admitted on stale numbers. For 60 seconds after a job starts, the scheduler adds that job's class estimate (D5) on top of the measured reading. After that the reading is trusted to include it. The 60 seconds is a constant in `runner.py`, not a config key, because the requirements name no such setting.
+
+## D17. Default concurrency limits
+
+The requirements give two examples: "at most one `gpu-heavy` job, a few `light` jobs". The defaults are `gpu-heavy = 1`, `browser = 1`, `cpu-heavy = 1`, `light = 4`. `browser` and `cpu-heavy` default to 1 because that is the careful end of "configurable"; every limit is a key under `[limits]` in `trefoil.toml`.

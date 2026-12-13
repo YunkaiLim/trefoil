@@ -57,3 +57,11 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **What was done meanwhile.** `quota.window_policy: backfill` marks a job as leftover-filler. Other jobs run in submit order.
 
 **Proposal.** Decide whether a general `priority` field is wanted, or whether `backfill` is enough for v1.
+
+## P8. Say which thresholds stop which jobs
+
+**Observed.** "Don't admit new jobs when VRAM, RAM or GPU temperature would go past configured thresholds" does not say whether a hot GPU should also stop a `light` job that never touches the GPU.
+
+**What was done meanwhile.** The sentence is read literally: while any threshold is crossed, no new job of any class is admitted, and the hold reason names the reading.
+
+**Proposal.** Decide whether VRAM and GPU temperature should only hold `gpu-heavy` jobs (and RAM hold everything), so a cooling GPU does not stop text-only work.
