@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -79,6 +79,27 @@ CREATE TABLE IF NOT EXISTS tools (
     last_seen_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS canary_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task TEXT NOT NULL,
+    model TEXT NOT NULL,
+    source TEXT NOT NULL,
+    settings_json TEXT NOT NULL DEFAULT '{}',
+    seed INTEGER NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS canary_runs_model_task ON canary_runs (model, task, id);
+
+CREATE TABLE IF NOT EXISTS canary_samples (
+    run_id INTEGER NOT NULL REFERENCES canary_runs (id),
+    idx INTEGER NOT NULL,
+    valid INTEGER NOT NULL,
+    score REAL NOT NULL,
+    answer TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (run_id, idx)
 );
 """
 
