@@ -10,9 +10,10 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from trefoil import outcomes
+from trefoil import handoff, outcomes, projectmap
 from trefoil.adapters.base import AgentAdapter, RunRequest, RunResult
-from trefoil.config import Config
+from trefoil.cards import CardError, load_card
+from trefoil.config import Config, ConfigError, load_extension_table
 from trefoil.gate import GateContext, GateResult, evaluate
 from trefoil.gitutil import head_commit
 from trefoil.hardware.base import HardwareBackend, HardwareReading
@@ -252,18 +253,19 @@ class Worker:
         if not result.ok:
             if not result_doc["error"]:
                 result_doc["error"] = f"agent run failed with exit code {result.exit_code}"
-            self._finish(job, FAILED, result_doc, None)
+            self._finish(job, FAILED, result_doc, None, result.final_text)
             return FAILED
 
         gate = evaluate(job.card.done_when, GateContext(root=root, start_commit=start_commit))
         (job_dir / "evidence.json").write_text(json.dumps(gate.to_list(), indent=2), encoding="utf-8")
         state = DONE if gate.passed else NEEDS_WORK
-        finished = self._finish(job, state, result_doc, gate.to_list())
+        finished = self._finish(job, state, result_doc, gate.to_list(), result.final_text)
         self.after_job(finished, result, gate)
         return state
 
-    def _finish(self, job: Job, state: str, result: dict, evidence: list | None) -> Job:
+    def _finish(self, job: Job, state: str, result: dict, evidence: list | None, final_text: str = "") -> Job:
         finished = self.queue.finish(job.id, state, result, evidence)
+        self._write_handoff(finished, final_text)
         lane = self.config.lane(job.lane)
         outcomes.record(
             self.config.db_path,
@@ -287,11 +289,79 @@ class Worker:
         if identity is not None:
             self.queue.set_child(job_id, identity)
 
-    # -- extension points for handoffs (filled in by later milestones) -------
+    # -- handoffs ------------------------------------------------------------
+
+    def _write_handoff(self, job: Job, final_text: str) -> None:
+        """Every finished job leaves a packet, whatever its state."""
+        try:
+            packet = handoff.build_packet(
+                job=job.id,
+                goal=job.card.goal,
+                card=job.card_path,
+                lane=job.lane,
+                role=job.role,
+                state=job.state,
+                created=job.finished_at or self._clock(),
+                commit=head_commit(self.config.root),
+                final_text=final_text,
+                evidence=job.evidence,
+                error=(job.result or {}).get("error", ""),
+            )
+            handoff.write_packet(handoff.packet_path(self.config.job_dir(job.id)), packet)
+        except Exception as exc:  # a packet that cannot be written must not change the job's result
+            self._log(f"{job.id} handoff packet not written: {type(exc).__name__}: {exc}")
 
     def extra_prompt_sections(self, job: Job) -> tuple[tuple[str, str], ...]:
-        return ()
+        """The previous task's packet and the project-map slices the card asks for.
+        Nothing from any earlier agent's transcript is ever added."""
+        sections: list[tuple[str, str]] = []
+        if job.handoff_from:
+            path = handoff.packet_path(self.config.job_dir(job.handoff_from))
+            try:
+                sections.append(("Handoff from the previous task", handoff.for_prompt(handoff.read_packet(path))))
+            except handoff.PacketError as exc:
+                self._log(f"{job.id} handoff packet of {job.handoff_from} not used: {'; '.join(exc.problems)}")
+                sections.append(
+                    ("Handoff from the previous task", f"The packet of job {job.handoff_from} could not be read. Check the repository state yourself.")
+                )
+        if job.card.context:
+            sections.append(("Project map", self._map_slices(job)))
+        return tuple(sections)
+
+    def _map_slices(self, job: Job) -> str:
+        names = list(job.card.context)
+        try:
+            settings = projectmap.MapSettings.from_table(load_extension_table(self.config.root, "map"))
+            project_map = projectmap.load_map(self.config.root, settings)
+        except (projectmap.MapError, ConfigError) as exc:
+            self._log(f"{job.id} project map not used: {exc}")
+            project_map = None
+        if project_map is None:
+            return "No readable project map was found (create one with `trefoil map build`). Requested: " + ", ".join(names)
+        chosen, missing = project_map.select(names)
+        text = projectmap.slice_text(chosen)
+        if missing:
+            self._log(f"{job.id} project map has no section or layer named: {', '.join(missing)}")
+            text += ("\n\n" if text else "") + "Not in the project map: " + ", ".join(missing)
+        return text
 
     def after_job(self, job: Job, result: RunResult, gate: GateResult) -> None:
-        return None
-
+        """A job that is done hands its packet to the card named in ``handoff_to``."""
+        if job.state != DONE or not job.card.handoff_to:
+            return
+        path = handoff.resolve_next_card(self.config.root, job.card_path, job.card.handoff_to)
+        try:
+            card = load_card(path)
+        except CardError as exc:
+            self._log(f"{job.id} handoff not queued: {path}: {'; '.join(exc.problems)}")
+            return
+        lane = self.config.lane(card.lane)
+        if lane is None:
+            self._log(f"{job.id} handoff not queued: {path}: unknown lane {card.lane!r}")
+            return
+        try:
+            shown = path.resolve().relative_to(self.config.root.resolve()).as_posix()
+        except ValueError:
+            shown = str(path)
+        following = self.queue.submit(card, role=card.role or lane.role, card_path=shown, handoff_from=job.id)
+        self._log(f"{job.id} handed off to {following.id}: {card.goal}")
