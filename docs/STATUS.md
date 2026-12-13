@@ -29,22 +29,27 @@ All commands were run on Linux (x86_64), Python 3.13.18, uv 0.11.32, no GPU, in 
 
 ```
 $ uv run pytest
-357 passed in 14.16s
+357 passed in 13.64s
 ```
 0 failed, 0 skipped, 0 errors. The suite was run before every commit.
 
 ```
 $ uv run trefoil doctor
 Trefoil 0.1.0 doctor
+Project:  /home/claude/trefoil
 Config:   no trefoil.toml found, using defaults
+Python:   3.13.18 on Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39
+
 Hardware (backend: system)
   CPU: 0%
   RAM: 0.4 / 15.7 GB (2%)
   GPU: none detected (NVML not available (no NVIDIA driver or GPU?): NVML Shared Library Not Found)
+
 Agent CLIs
   claude  found      /opt/node22/bin/claude
   codex   not found  (looked for 'codex' on PATH)
   gemini  not found  (looked for 'gemini' on PATH)
+
 Queue:    empty
 ```
 
@@ -54,7 +59,7 @@ Read 5 session(s) with shell commands from 5 file(s) (3 claude, 2 codex).
 Redacted 3 secret-like value(s) before analysis.
 new    git_status_log_uv_run_pytest  [read-only, enabled]  seen 5x in 5 sessions (claude, codex)  replay passed  saves ~32 tokens per use
 new    git_fetch_checkout_pull  [write, proposed]  seen 4x in 4 sessions (claude, codex)  replay passed  saves ~29 tokens per use
-1 tool(s) wait for your approval. ...
+1 tool(s) wait for your approval. Read one with `trefoil tools show NAME`, enable it with `trefoil tools approve NAME`.
 
 $ uv run trefoil --project /tmp/dod crystallize replay
 PASS  git_fetch_checkout_pull  (3 recorded run(s))
@@ -113,7 +118,7 @@ Behaviour that may surprise:
 - Hygiene findings are word-level heuristics; only same-file duplicate list items are auto-fixed (D20). Map section markers cannot hold paths with spaces or commas.
 - The read-only allowlist (`crystallizer/classify.py`) treats test runners as read-only (D24) and auto-enables such tools by default. Set `[crystallizer] auto_enable_read_only = false` to require approval for everything.
 - Redaction over-hides on purpose (D27); a command with a redacted value is never mined. Commands containing a backslash are not mined either.
-- Crystallized tools run from the project root with a 300 s timeout per step and no shell. A value starting with `-` is refused unless it follows a `--flag=`.
+- Crystallized tools run from the project root with a 300 s timeout per step and no shell. An input value that starts with `-` is refused unless the tool passes it behind a fixed prefix such as `--flag=`.
 - `tools review` calls a model "newest" by its first session in the mined transcripts (P9).
 - Canary: one simulator seed is used for all samples (`[canary] seed`), so scores are comparable only between runs with the same seed. `canary run` spends real quota (samples x 3 agent calls) and needs the lane's CLI. The model identifier comes from `--model` or the lane config and is `unknown` otherwise (P12). The `adaptive-opponent` simulation is the slowest part of the suite (about 0.1 s per answer).
 - `mcp>=2.3,<3` is pinned because the server uses the low-level `Server` callbacks of SDK 2.x; the low-level server does not validate arguments, so `crystallizer/tools.validate_inputs` does.
