@@ -10,19 +10,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from trefoil import __version__, doctor, handoff, hygiene, projectmap
+from trefoil import __version__, cli_tools, doctor, handoff, hygiene, projectmap
 from trefoil.adapters import AgentAdapter, build_adapters
 from trefoil.cards import CardError, load_card
 from trefoil.config import Config, ConfigError, find_root, load_config, load_extension_table
+from trefoil.crystallizer.registry import RegistryError
+from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.hardware import HardwareBackend, SystemBackend
 from trefoil.jobqueue import DONE, FAILED, FINAL_STATES, NEEDS_WORK, QUEUED, RUNNING, Job, JobNotFound, JobQueue
 from trefoil.procs import is_alive
 from trefoil.runner import Worker
 from trefoil.timeutil import Clock, describe_age, to_iso, utcnow
 
-EXIT_OK = 0
-EXIT_PROBLEMS = 1
-EXIT_USAGE = 2
 
 
 @dataclass
@@ -58,6 +57,9 @@ class _Context:
 
     def complain(self, text: str) -> None:
         print(text, file=self.err)
+
+    def confirm(self, question: str) -> bool:
+        return (self.services.confirm or _ask_on_terminal)(question)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -116,6 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
     lint_apply.add_argument("--yes", action="store_true", help="apply without asking (you have read the diff)")
     lint_apply.set_defaults(handler=_hygiene_apply)
 
+    cli_tools.register(commands)
     return parser
 
 
@@ -135,7 +138,7 @@ def main(argv: Sequence[str] | None = None, services: Services | None = None) ->
         for problem in exc.problems:
             print(f"  - {problem}", file=err)
         return EXIT_USAGE
-    except (JobNotFound, projectmap.MapError, hygiene.HygieneError) as exc:
+    except (JobNotFound, projectmap.MapError, hygiene.HygieneError, RegistryError) as exc:
         print(f"trefoil: {exc}", file=err)
         return EXIT_USAGE
 
