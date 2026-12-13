@@ -1,0 +1,218 @@
+"""The acceptance gate: evidence checks that run outside the agent.
+
+Missing evidence is a failed check, never a skipped one.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import subprocess
+import xml.etree.ElementTree as ElementTree
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from trefoil.cards import Check
+from trefoil.gitutil import changed_paths
+
+_TAIL_CHARS = 2000
+_MAX_REPORT_BYTES = 50 * 1024 * 1024
+_IMAGE_SIGNATURES = (
+    (b"\x89PNG\r\n\x1a\n", "PNG"),
+    (b"\xff\xd8\xff", "JPEG"),
+    (b"GIF87a", "GIF"),
+    (b"GIF89a", "GIF"),
+    (b"BM", "BMP"),
+)
+
+
+@dataclass(frozen=True)
+class GateContext:
+    root: Path  # relative paths in checks resolve against this
+    start_commit: str | None = None  # git HEAD when the job started
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    kind: str
+    description: str
+    passed: bool
+    detail: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"kind": self.kind, "description": self.description, "passed": self.passed, "detail": self.detail}
+
+
+@dataclass(frozen=True)
+class GateResult:
+    results: tuple[CheckResult, ...]
+
+    @property
+    def passed(self) -> bool:
+        return bool(self.results) and all(result.passed for result in self.results)
+
+    @property
+    def failures(self) -> tuple[CheckResult, ...]:
+        return tuple(result for result in self.results if not result.passed)
+
+    def to_list(self) -> list[dict[str, Any]]:
+        return [result.to_dict() for result in self.results]
+
+
+def evaluate(checks: Sequence[Check], ctx: GateContext) -> GateResult:
+    """Run every check, even after a failure, so the evidence is complete."""
+    results = []
+    for check in checks:
+        try:
+            passed, detail = _RUNNERS[check.kind](check.spec, ctx)
+        except Exception as exc:  # a broken check must fail the gate, not crash the worker
+            passed, detail = False, f"check could not run: {type(exc).__name__}: {exc}"
+        results.append(CheckResult(check.kind, check.describe(), passed, detail))
+    return GateResult(tuple(results))
+
+
+def _command(spec: dict[str, Any], ctx: GateContext) -> tuple[bool, str]:
+    run = spec["run"]
+    try:
+        done = subprocess.run(
+            run,
+            shell=isinstance(run, str),
+            cwd=ctx.root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=spec["timeout_s"],
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"timed out after {spec['timeout_s']:.0f}s"
+    except OSError as exc:
+        return False, f"could not start: {exc}"
+    output = (done.stdout + done.stderr).strip()
+    tail = output[-_TAIL_CHARS:]
+    detail = f"exit code {done.returncode}" + (f"\n{tail}" if tail else "")
+    return done.returncode == 0, detail
+
+
+def _file_exists(spec: dict[str, Any], ctx: GateContext) -> tuple[bool, str]:
+    path = _resolve(spec["path"], ctx)
+    if not path.is_file():
+        return False, f"missing: {spec['path']}"
+    size = path.stat().st_size
+    if size == 0:
+        return False, f"empty file: {spec['path']}"
+    return True, f"{size} bytes"
+
+
+def _file_matches(spec: dict[str, Any], ctx: GateContext) -> tuple[bool, str]:
+    path = _resolve(spec["path"], ctx)
+    if not path.is_file():
+        return False, f"missing: {spec['path']}"
+    if "sha256" in spec:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return digest == spec["sha256"], f"SHA-256 is {digest}"
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if "contains" in spec:
+        found = spec["contains"] in text
+        return found, "text found" if found else "text not found"
+    match = re.search(spec["pattern"], text, re.MULTILINE)
+    return match is not None, f"matched {match.group(0)[:200]!r}" if match else "pattern not found"
+
+
+def _test_report(spec: dict[str, Any], ctx: GateContext) -> tuple[bool, str]:
+    path = _resolve(spec["path"], ctx)
+    if not path.is_file():
+        return False, f"missing: {spec['path']}"
+    if path.stat().st_size > _MAX_REPORT_BYTES:
+        return False, "report is larger than 50 MB"
+    try:
+        root = ElementTree.parse(path).getroot()
+    except ElementTree.ParseError as exc:
+        return False, f"not a readable JUnit XML report: {exc}"
+    passed = failed = skipped = 0
+    for case in root.iter("testcase"):
+        outcomes = {child.tag for child in case}
+        if outcomes & {"failure", "error"}:
+            failed += 1
+        elif "skipped" in outcomes:
+            skipped += 1
+        else:
+            passed += 1
+    detail = f"{passed} passed, {failed} failed, {skipped} skipped"
+    if failed:
+        return False, detail
+    if passed < spec["min_passed"]:
+        return False, f"{detail}; needs at least {spec['min_passed']} passed"
+    return True, detail
+
+
+def _screenshot(spec: dict[str, Any], ctx: GateContext) -> tuple[bool, str]:
+    path = _resolve(spec["path"], ctx)
+    if not path.is_file():
+        return False, f"missing: {spec['path']}"
+    with path.open("rb") as handle:
+        head = handle.read(16)
+    size = path.stat().st_size
+    kind = next((name for signature, name in _IMAGE_SIGNATURES if head.startswith(signature)), None)
+    if kind is None and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        kind = "WebP"
+    if kind is None:
+        return False, f"not an image file (unknown signature): {spec['path']}"
+    return True, f"{kind} image, {size} bytes"
+
+
+def _diff_paths(spec: dict[str, Any], ctx: GateContext) -> tuple[bool, str]:
+    base = spec.get("base") or ctx.start_commit
+    if not base:
+        return False, "no base revision: the project was not a git repository with a commit when the job started"
+    paths, problem = changed_paths(ctx.root, base)
+    if paths is None:
+        return False, problem
+    patterns = [glob_to_regex(glob) for glob in spec["allowed"]]
+    outside = [path for path in paths if not any(pattern.fullmatch(path) for pattern in patterns)]
+    if outside:
+        shown = ", ".join(outside[:20]) + (f" and {len(outside) - 20} more" if len(outside) > 20 else "")
+        return False, f"changed outside the allowed paths: {shown}"
+    return True, f"{len(paths)} changed path(s), all allowed"
+
+
+def glob_to_regex(glob: str) -> re.Pattern[str]:
+    """Translate a path glob: ``*`` stays inside one directory, ``**`` crosses them."""
+    glob = glob.replace("\\", "/")
+    out = []
+    index = 0
+    while index < len(glob):
+        if glob.startswith("**/", index):
+            out.append("(?:.*/)?")
+            index += 3
+        elif glob.startswith("**", index):
+            out.append(".*")
+            index += 2
+        elif glob[index] == "*":
+            out.append("[^/]*")
+            index += 1
+        elif glob[index] == "?":
+            out.append("[^/]")
+            index += 1
+        else:
+            out.append(re.escape(glob[index]))
+            index += 1
+    return re.compile("".join(out))
+
+
+def _resolve(path: str, ctx: GateContext) -> Path:
+    candidate = Path(path)
+    return candidate if candidate.is_absolute() else ctx.root / candidate
+
+
+_RUNNERS = {
+    "command": _command,
+    "file_exists": _file_exists,
+    "file_matches": _file_matches,
+    "test_report": _test_report,
+    "screenshot": _screenshot,
+    "diff_paths": _diff_paths,
+}
