@@ -1,0 +1,78 @@
+# Decisions
+
+Each entry: the choice, the alternatives looked at, and the reason. Newest entries go at the bottom. When a decision fills a gap in `REQUIREMENTS.md`, the gap is also listed in `PROPOSALS.md`.
+
+## D1. Queue: built-in SQLite queue, not pueue
+
+**Choice.** Trefoil owns a small durable queue in SQLite (`trefoil.jobqueue`).
+
+**Alternatives.** Wrap pueue groups (one group per resource class, `parallel` = the class limit).
+
+**Why.**
+- Admission control is the core of the scheduler, and pueue cannot express it. pueue starts a queued task as soon as its group has a free slot. Trefoil must also hold a job because of VRAM, temperature, RAM or a quota window, and report the reason. With pueue that logic would live in a second queue in front of pueue, so there would be two sources of truth.
+- Tests must run offline with nothing extra installed. pueue is a separate Rust binary plus a daemon (`pueued`); every test would need a fake of it, and `trefoil doctor` would have one more thing that can be missing.
+- Windows 11 comes first. A daemon that must be installed and kept running is the less boring option there. SQLite ships with Python.
+- SQLite is already required for state, so restart survival costs one table and transactions.
+- "Hands off other processes": with pueue, the processes belong to `pueued`, and Trefoil would have to manage them through another tool's CLI. Owning the `Popen` handle makes "only what Trefoil started" easy to guarantee.
+
+**Cost accepted.** No pueue features (pause/resume, live log following, remote clients). `trefoil status` and per-job log files cover v1.
+
+## D2. One worker process, threads for parallel jobs, limits enforced in the database
+
+`trefoil run` is a foreground loop that claims jobs and runs each one in a thread (the real work is a child process, so threads are enough). Concurrency limits are checked inside the claiming transaction against the `jobs` table, not against in-memory counters. That keeps limits correct when a user starts two `trefoil run` processes and after a crash. No daemon and no service installation in v1.
+
+## D3. Crash recovery never signals a process
+
+A job left `running` by a dead worker is re-queued only after the agent process Trefoil started for it has exited. While that process is alive the job keeps its concurrency slot. Process identity is pid plus start time, so a reused pid is not mistaken for Trefoil's child. Alternative considered: kill the orphan and restart at once. Rejected: the rule is to never touch processes Trefoil cannot prove it started, and a pid from a previous run is weaker proof than a live `Popen` handle.
+
+## D4. Standard library first: argparse, tomllib, sqlite3; one extra dependency (PyYAML)
+
+The requirements name the stack: `mcp`, `nvidia-ml-py`, `psutil`, SQLite, `pytest`. The CLI uses `argparse` and config uses `tomllib` to keep the core small. Task cards are specified as "YAML front matter", which needs a YAML parser; PyYAML (`yaml.safe_load` only) is added for that. A hand-written YAML subset parser was rejected as more risk than one mature dependency.
+
+## D5. Hardware guard: per-class estimates, and missing GPU readings do not block
+
+"Don't start a job if starting it would push past configured thresholds" needs a figure for what a job adds. Cards carry only a resource class, so config holds an estimate per class (`hardware.estimates.<class>`: VRAM MB, RAM MB; default zero). Admission compares `current + estimate` with the threshold; a current reading already over a threshold stops all admission.
+
+When NVML is unavailable (no NVIDIA GPU, no driver), GPU checks are skipped and the reason is shown in `doctor` and `status`. The per-class concurrency limit still applies. Blocking instead would make Trefoil unusable on machines without NVIDIA hardware, which the tests and contributors need.
+
+## D6. Quota windows are budgeted in Trefoil-run minutes
+
+Vendors do not publish a stable unit, and no official CLI is known to expose remaining quota in a non-interactive, documented way. So a lane's window has a `budget_minutes`: the agent wall-clock time Trefoil may spend in one window. Usage is Trefoil's own recorded run time in the current window. `AgentAdapter.read_usage()` is the seam for real figures: when an adapter can read usage from the official CLI it returns the used fraction and that overrides the local count. In v1 all three return `None` (see `PROPOSALS.md`).
+
+A card's `quota.max_minutes` is both the hard cap for the run and the size estimate the scheduler uses for "likely to hit the limit partway through". Low-priority fill work is expressed with `quota.window_policy: backfill` rather than a new card field.
+
+## D7. Adapters pass the prompt on stdin
+
+All three official CLIs have a non-interactive mode that reads the prompt from stdin (`claude -p`, `codex exec -`, `gemini`). Using stdin avoids the Windows command-line length limit and avoids quoting a long prompt through `.cmd` shims, where `cmd.exe` metacharacters in arguments are a known injection hazard. The argv for each lane can be overridden in config (`lanes.<name>.command`) so a CLI flag change does not need a Trefoil release.
+
+## D8. A card without `done_when` checks is invalid
+
+"Evidence decides done." With zero checks, "every check passes" would be true for any run, so a card without checks could be marked done on the agent's word alone. Such cards are rejected at submit.
+
+## D9. `task_type` is an optional card field
+
+The requirements ask v1 to record outcomes "per lane, role and task type", but the card field list has no task type. Cards accept an optional `task_type` (default `general`). Listed in `PROPOSALS.md`.
+
+## D10. The gate runs the card snapshot taken at submit
+
+The parsed card is stored with the job. The gate evaluates that stored copy, so an agent editing the card file during its run cannot remove or soften its own checks.
+
+## D11. Agent run failed means `failed`, not `needs-work`
+
+If the agent CLI is missing, exits non-zero or times out, the job is `failed` and the gate is not run. `needs-work` is reserved for "the agent finished and the evidence does not hold". The two cases need different follow-up (fix the environment versus send the work back).
+
+## D12. Canary answers are data, not code
+
+The requirements' example has the agent "write a strategy" that is then simulated. Running model-written code on the user's machine to score it would be a code-execution path fed by a model that may be having a bad day. In v1 each canary task defines a small JSON strategy format (parameters and decision tables) that the simulator interprets. This keeps scoring deterministic, offline and safe; the tasks stay hard because the parameter spaces interact.
+
+## D13. Replay tests answer from the recording
+
+"Tests replayed from the recorded real runs (same inputs, same results)" is implemented with a recording executor: the tool is rendered with the recorded inputs, and each resulting command must equal a recorded command and gets the recorded result back. Nothing is executed for real during replay, so replaying a push or a post is safe and works offline. What it proves: the parameterized tool reproduces the recorded runs exactly. What it does not prove: that the command still behaves the same today.
+
+## D14. Read-only versus write classification is an allowlist
+
+A tool is `read-only` only if every step matches a known read-only command form (for example `git status`, `git log`, `rg`, running a test suite) and uses no shell redirection or chaining. Everything else is `write`. Unknown commands are `write`. Read-only tools are enabled when proposed only if `crystallizer.auto_enable_read_only` is true (default); write tools need `trefoil tools approve`.
+
+## D15. Token estimates use a character heuristic
+
+Token counts in the savings report are estimated as characters / 4. Real tokenizers differ per vendor and are not available offline. The report states the method next to the numbers.
