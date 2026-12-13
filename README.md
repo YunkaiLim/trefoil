@@ -1,0 +1,17 @@
+# Trefoil
+
+**Three AIs, one calm crew.** Trefoil is a local-first toolkit for people who run several AI coding agents on one machine: Claude Code, Codex CLI and Gemini/Antigravity CLI.
+
+- **Squeeze tokens without cutting corners.** Actions your agents repeat every day become lean, tested MCP tools, shared by all three agents.
+- **Keep every agent in its lane.** Task cards give each vendor a clear role, and evidence decides "done", not the agent's own word.
+- **Never fry your machine.** A scheduler watches GPU, CPU and RAM, runs heavy jobs one at a time, and plans work around each vendor's quota windows.
+- **Keep context clean.** Handoff packets, a compact project map, and a hygiene check for instruction files, skills and workflows.
+- **Catch a model having a bad day.** Hard canary tasks scored by local simulation, so checking costs almost no tokens.
+
+> **Status: early design.** Nothing is usable yet. What we are building is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md), and progress is in [docs/STATUS.md](docs/STATUS.md).
+
+Trefoil grows out of a real three-vendor workflow, including the weekly AI build-off in [Bug Night](https://github.com/YunkaiLim/bug-night), where Claude, GPT and Gemini build the same feature and players vote.
+
+Windows 11 + NVIDIA comes first. Other platforms are welcome contributions.
+
+MIT licensed.
