@@ -1,0 +1,109 @@
+"""SQLite state: connection settings and schema. All DDL lives here."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL UNIQUE,
+    card_path TEXT NOT NULL,
+    card_json TEXT NOT NULL,
+    lane TEXT NOT NULL,
+    role TEXT NOT NULL,
+    task_type TEXT NOT NULL,
+    resource_class TEXT NOT NULL,
+    state TEXT NOT NULL,
+    hold_reason TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    submitted_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    worker_pid INTEGER,
+    worker_started REAL,
+    child_pid INTEGER,
+    child_started REAL,
+    heartbeat_at TEXT,
+    start_commit TEXT,
+    handoff_from TEXT,
+    result_json TEXT,
+    evidence_json TEXT
+);
+CREATE INDEX IF NOT EXISTS jobs_state_seq ON jobs (state, seq);
+
+CREATE TABLE IF NOT EXISTS outcomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    lane TEXT NOT NULL,
+    role TEXT NOT NULL,
+    task_type TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    passed INTEGER NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    duration_s REAL NOT NULL,
+    quota_minutes REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outcomes_lane_finished ON outcomes (lane, finished_at);
+
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    """Open the state database, creating it and its schema when needed.
+
+    Connections are cheap and short-lived: open one per operation and close it,
+    so threads and several ``trefoil`` processes never share a connection.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=30.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=30000")
+    _migrate(conn)
+    return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        conn.close()
+        raise RuntimeError(
+            f"state database has schema version {version}, newer than this Trefoil understands ({SCHEMA_VERSION})"
+        )
+    if version == SCHEMA_VERSION:
+        return
+    conn.executescript("BEGIN IMMEDIATE;" + _SCHEMA + f"PRAGMA user_version={SCHEMA_VERSION}; COMMIT;")
+
+
+@contextmanager
+def open_db(path: Path) -> Iterator[sqlite3.Connection]:
+    with closing(connect(path)) as conn:
+        yield conn
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """A write transaction that takes the write lock up front."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    else:
+        conn.execute("COMMIT")
