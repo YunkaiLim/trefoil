@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from trefoil import __version__, cli_tools, doctor, handoff, hygiene, projectmap
+from trefoil import __version__, cli_canary, cli_tools, doctor, handoff, hygiene, projectmap
 from trefoil.adapters import AgentAdapter, build_adapters
 from trefoil.cards import CardError, load_card
 from trefoil.config import Config, ConfigError, find_root, load_config, load_extension_table
@@ -119,6 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
     lint_apply.set_defaults(handler=_hygiene_apply)
 
     cli_tools.register(commands)
+    cli_canary.register(commands)
     return parser
 
 

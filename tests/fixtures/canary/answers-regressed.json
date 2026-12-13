@@ -1,0 +1,75 @@
+{
+  "model": "fixture-model-1",
+  "settings": {
+    "temperature": 1.0,
+    "note": "synthetic answers, not from a real model"
+  },
+  "answers": {
+    "adaptive-opponent": [
+      "Here is my answer.\n{\"base_effort\": 0.5, \"gain\": 0, \"key_round_effort\": 0.5, \"window\": 10}",
+      "Here is my answer.\n{\"base_effort\": 1, \"gain\": 0, \"key_round_effort\": 1, \"window\": 1}",
+      "Here is my answer.\n{\"base_effort\": 0.6, \"gain\": 0.2, \"key_round_effort\": 0.6, \"window\": 5}",
+      "Here is my answer.\n{\"base_effort\": 0.9, \"gain\": 0, \"key_round_effort\": 0.7, \"window\": 3}",
+      "I think the opponent should simply try harder."
+    ],
+    "pity-curve": [
+      {
+        "base_rate": 0.009,
+        "soft_pity_start": 66,
+        "ramp": 0.5,
+        "hard_pity": 70
+      },
+      {
+        "base_rate": 0.0092,
+        "soft_pity_start": 63,
+        "ramp": 0.1,
+        "hard_pity": 78
+      },
+      {
+        "base_rate": 0.009,
+        "soft_pity_start": 64,
+        "ramp": 0.2,
+        "hard_pity": 76
+      },
+      {
+        "base_rate": 0.0095,
+        "soft_pity_start": 64,
+        "ramp": 0.15,
+        "hard_pity": 79
+      },
+      {
+        "base_rate": 0.009,
+        "soft_pity_start": 62,
+        "ramp": 0.08,
+        "hard_pity": 80
+      }
+    ],
+    "rating-schedule": [
+      {
+        "k_initial": 80,
+        "k_final": 12,
+        "settle_games": 30
+      },
+      {
+        "k_initial": 120,
+        "k_final": 8,
+        "settle_games": 40
+      },
+      {
+        "k_initial": 60,
+        "k_final": 16,
+        "settle_games": 20
+      },
+      {
+        "k_initial": 100,
+        "k_final": 10,
+        "settle_games": 35
+      },
+      {
+        "k_initial": 90,
+        "k_final": 14,
+        "settle_games": 25
+      }
+    ]
+  }
+}
