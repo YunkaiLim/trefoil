@@ -65,7 +65,8 @@ The project root is the directory given by `--project`, else `TREFOIL_PROJECT`, 
 | `trefoil.crystallizer` | M3 | Package: `redact`, `transcripts` (readers), `mining` (shapes, sequences, proposals), `classify`, `tools` (run and replay), `registry` (states, usage, review, savings), `settings`. |
 | `trefoil.mcp_server` | M3 | One MCP server (official SDK, stdio) that serves enabled tools. |
 | `trefoil.cli_tools` | M3 | The `crystallize`, `tools` and `mcp` commands, kept out of `cli.py` to keep it readable. |
-| `trefoil.canary` | M4 | Simulation-scored tasks, N-sample runs, confidence intervals, history. |
+| `trefoil.canary` | M4 | Package: `tasks` (three tasks, each a prompt, an answer schema and a seeded simulator), `stats` (bootstrap intervals, the regression rule), `analyzer` (scoring, per-model history, report). |
+| `trefoil.cli_canary` | M4 | The `canary` commands. |
 
 Dependency direction: `cli` -> feature modules -> (`store`, `config`). `scheduler`, `quota`, `gate`, `cards` and the crystallizer's mining code do no I/O against the state database, which keeps them unit-testable with plain values.
 
@@ -257,7 +258,7 @@ Missing evidence is a failed check, never a skipped one. The runner marks a job 
 | `trefoil crystallize mine [PATH...]` / `replay [NAME]` / `savings` | M3 | mining, replay tests, token-savings report |
 | `trefoil tools list` / `show` / `approve` / `disable` / `retire` / `review` | M3 | registry and approval flow |
 | `trefoil mcp serve [--domain D]` / `config` | M3 | the shared MCP server (stdio), and the entry to add to a CLI's MCP settings |
-| `trefoil canary list` / `run` / `score` / `report` / `history` | M4 | canary analyzer |
+| `trefoil canary list` / `show TASK` / `run --lane L` / `score FILE` / `report` / `history` | M4 | canary analyzer |
 
 Exit codes: 0 success; 1 a job ended `needs-work`/`failed` or a check found problems; 2 usage or validation error.
 
@@ -289,7 +290,18 @@ Pipeline: `redact -> read transcripts -> shape commands -> mine sequences -> pro
 
 ## 13. Canary analyzer (M4)
 
-A canary task = prompt + answer schema + seeded simulator + score in [0, 1]. Answers are small JSON documents interpreted by the simulator; model-written code is never executed (see `DECISIONS.md`). `canary run` asks a lane for N answers per task, `canary score` scores recorded answers from a file; both store samples with the model identifier and settings, then report mean scores with confidence intervals and compare against that model's history. A regression is only reported when intervals separate and both sides have enough samples.
+A canary task (`canary/tasks.py`) is a prompt, a short JSON answer (a few bounded numbers) and a seeded simulator that turns the answer into a score in [0, 1]. Scoring costs no tokens and is repeatable: the same answer and seed always give the same score. Answers are data interpreted by the simulator; nothing a model writes is executed.
+
+| Task | The answer sets | The simulator plays |
+| --- | --- | --- |
+| `adaptive-opponent` | base effort, gain, key-round effort, window | 30 players of different skill x 100 card matches; scores the share kept at a 40-60% win rate times how seriously key rounds were played |
+| `pity-curve` | base rate, soft pity start, ramp, hard pity | pulls until 4000 rare drops; scores pace, early luck and absence of droughts |
+| `rating-schedule` | initial K, final K, games to settle | 3000 rated matches among 60 players; scores prediction error between a coin flip and an oracle |
+
+- **Samples.** `canary run --lane L` asks a lane for N answers per task (each in an empty scratch folder under `.trefoil/canary/`), `canary score FILE` takes recorded answers. A reply that holds no usable answer is a valid sample with score 0; an agent run that fails (CLI missing, quota, timeout) records nothing, because it says nothing about the model.
+- **History** (tables `canary_runs`, `canary_samples`): every run keeps task, model identifier, settings, seed, source (`lane` or `recorded`) and each sample's answer and score.
+- **Report** (`analyzer.History.report`): per model and task, the latest run's mean with a seeded percentile-bootstrap confidence interval, next to the pooled interval of all earlier runs of the same model.
+- **Regression rule** (`stats.compare`): `regression` only when both sides have at least `min_samples` samples and the latest interval lies entirely below the history's. Otherwise `no clear change`, `not enough samples`, `no history yet` or `improvement`. `canary report` exits 1 only on a regression.
 
 ## 14. Testing strategy
 

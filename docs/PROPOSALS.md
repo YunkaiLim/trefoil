@@ -90,3 +90,11 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 
 **Proposal.** Decide whether v1.x should split simple `a && b` chains into steps and treat `cd` as a per-step working directory, and whether a sequence that ends in a failing test run should still become a tool.
 
+## P12. Confirm the canary task set and where recorded settings come from
+
+**Observed.** The requirements name one canary task as an example and ask to "record the model identifier and settings", but the official CLIs do not report sampling settings, and not always the exact model identifier.
+
+**What was done meanwhile.** Two more tasks were added in the same style (see D29). `canary run` records the lane, the adapter, the sample count and the model identifier from `--model` or the lane's configured model (`unknown` otherwise); `canary score` records whatever `model` and `settings` the answers file states.
+
+**Proposal.** Confirm or replace the two added tasks, and say whether the model identifier should be read from the CLI's own output where the CLI offers it.
+

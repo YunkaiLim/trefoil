@@ -130,3 +130,19 @@ Redaction matches known token formats, private key blocks, credentials in URLs, 
 ## D28. An enabled tool whose replay stops passing goes back to `proposed`
 
 If mining again produces the same tool and its replay test now fails, an enabled tool is moved back to `proposed` and so leaves the MCP server until someone looks at it. Disabled and retired tools are never moved by mining.
+
+## D29. The three canary tasks
+
+The requirements give one example (the adaptive card opponent). The other two were chosen to be the same kind of problem from different corners of game systems design: a pity curve for rare drops and an Elo update schedule. All three need real reasoning about a trade-off, have an answer of three or four numbers, and can be simulated in well under a second in plain Python. Each score is a product or ratio of stated goals, written out in the prompt, so a model is never guessing what is measured.
+
+## D30. Percentile bootstrap, seeded
+
+Scores are bounded and often skewed (many near 1, a few zeros for unusable answers), so the interval for the mean is a percentile bootstrap (2000 resamples) rather than a normal approximation. The resampling is seeded: the same samples always print the same interval. With fewer than two samples the interval is the whole range 0 to 1.
+
+## D31. The latest run is compared with the pooled earlier runs of the same model
+
+"One bad run is never proof of regression" is implemented twice over: the yardstick is every earlier sample of that model on that task pooled together, and a regression needs non-overlapping intervals plus `min_samples` (default 5) on both sides. Runs of different model identifiers are never mixed; a new identifier starts with `no history yet`. Every sample of a run uses the same simulator seed, so differences between samples come from the answers only.
+
+## D32. A failed agent run is not a sample; an unusable answer is
+
+If the CLI is missing, out of quota or times out, nothing is recorded for that task: it is not evidence about the model. If the agent replies but the reply holds no answer that fits the task, the sample counts with score 0, because failing to follow a simple answer format is exactly the kind of quality drop the canary exists to catch.
