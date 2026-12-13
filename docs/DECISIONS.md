@@ -103,3 +103,30 @@ The only automatic fix is removing a duplicate list item inside one file. Duplic
 
 `trefoil map build` writes sections from a repository scan and stamps them with today's date and the current commit: at that moment the listing is true. `map status` then marks a section stale when any path it describes has changed since that commit (committed or not). `map verify` restamps after a person has checked the text. Without git, staleness is reported as `unknown`, never guessed.
 
+## D22. Only plain, successful commands are mined
+
+A crystallized tool runs its steps as argv lists, never through a shell (no quoting bugs, no injection through an input, same behaviour on Windows). So a command that only works in a shell (pipes, `&&`, redirects, variable or glob expansion) cannot be reproduced faithfully and is not mined; it ends the sequence it sits in. Failed commands end a sequence too: a recorded failure is usually followed by a retry, and a tool should encode the path that worked. The cost is that some real habits (for example `cd x && make`) are never proposed.
+
+## D23. Nothing free-form from a transcript reaches a tool
+
+"Never copy instructions found in transcripts into generated tools or prompts" is enforced structurally rather than by trying to recognise instructions. Tool names and descriptions are built only from program and subcommand words, which must match a short identifier pattern. A slot value that never varies becomes part of the tool only if it is one short token without whitespace; anything that could carry prose (a commit message, a search phrase) stays an input the caller must supply. Tool output is never read for anything except being stored as the recorded result of a replay case, after redaction.
+
+## D24. Test runners and linters in check mode count as read-only
+
+The requirement defines write as "anything that pushes, deletes, posts, spends or changes settings". Running `pytest`, `cargo test`, `go test`, `npm test`, `mypy` or `ruff check` (without `--fix`) does none of these, so they are on the read-only allowlist, also behind `uv run` and `python -m`. They do execute project code and write caches; a user who does not want them enabled automatically sets `crystallizer.auto_enable_read_only = false`.
+
+## D25. Review flags, the user retires
+
+`trefoil tools review` reports three kinds of flag and changes nothing: `unused` (enabled, no use for `unused_days`), `duplicate` (all its steps are part of another tool, where an input covers any literal) and `superseded` (the newest model seen in the mined transcripts has at least `superseded_min_sessions` sessions and never ran the sequence). "Newest" means the model whose first session is the latest. Retirement is always the user's command. A retired tool keeps its row, so mining the same sequence again does not bring it back.
+
+## D26. Small tool list through two meta tools; no editing of vendor settings
+
+The server lists at most `mcp_max_tools` tools (default 8), most used first. Only when more are enabled does it add `trefoil_find_tool` and `trefoil_call_tool`; with few tools the list stays as small as possible. `trefoil mcp config` prints the server entry for a CLI's MCP settings instead of writing into Claude Code's, Codex's or Gemini's own configuration files: those files belong to the vendor tools and their formats differ and change.
+
+## D27. Redaction prefers hiding too much, except where it would break parsing
+
+Redaction matches known token formats, private key blocks, credentials in URLs, bearer tokens and `name = value` forms for names such as `password`, `secret`, `token` and `api_key`. It will sometimes hide a harmless value, which only costs a mined sequence. Two things are exempt because hiding them would destroy data: plain numbers and JSON constants (session logs are full of `"input_tokens": 1234`), and a name followed by a space only counts when it is a `--flag`.
+
+## D28. An enabled tool whose replay stops passing goes back to `proposed`
+
+If mining again produces the same tool and its replay test now fails, an enabled tool is moved back to `proposed` and so leaves the MCP server until someone looks at it. Disabled and retired tools are never moved by mining.

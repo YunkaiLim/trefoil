@@ -62,8 +62,9 @@ The project root is the directory given by `--project`, else `TREFOIL_PROJECT`, 
 | `trefoil.handoff` | M2 | Handoff packet model, writer and reader. |
 | `trefoil.projectmap` | M2 | Project map model, builder, slices, staleness check. |
 | `trefoil.hygiene` | M2 | Lints instruction files, skills and workflows; proposes a cleaned version as a diff. |
-| `trefoil.crystallizer` | M3 | Redaction, transcript readers, sequence mining, tool proposals, classification, replay tests, registry, savings report. |
-| `trefoil.mcp_server` | M3 | One MCP server (official SDK, stdio) that serves approved tools. |
+| `trefoil.crystallizer` | M3 | Package: `redact`, `transcripts` (readers), `mining` (shapes, sequences, proposals), `classify`, `tools` (run and replay), `registry` (states, usage, review, savings), `settings`. |
+| `trefoil.mcp_server` | M3 | One MCP server (official SDK, stdio) that serves enabled tools. |
+| `trefoil.cli_tools` | M3 | The `crystallize`, `tools` and `mcp` commands, kept out of `cli.py` to keep it readable. |
 | `trefoil.canary` | M4 | Simulation-scored tasks, N-sample runs, confidence intervals, history. |
 
 Dependency direction: `cli` -> feature modules -> (`store`, `config`). `scheduler`, `quota`, `gate`, `cards` and the crystallizer's mining code do no I/O against the state database, which keeps them unit-testable with plain values.
@@ -253,9 +254,9 @@ Missing evidence is a failed check, never a skipped one. The runner marks a job 
 | `trefoil handoff show JOB` / `check FILE` | M2 | print or validate a handoff packet |
 | `trefoil map build` / `status` / `slice ID...` / `verify ID...` | M2 | project map |
 | `trefoil hygiene check` / `apply` | M2 | lint instruction files; apply the proposed diff only on request |
-| `trefoil crystallize mine` / `replay` / `savings` | M3 | mining, replay tests, token-savings report |
-| `trefoil tools list` / `approve` / `disable` / `review` / `retire` | M3 | registry and approval flow |
-| `trefoil mcp serve` | M3 | the shared MCP server (stdio) |
+| `trefoil crystallize mine [PATH...]` / `replay [NAME]` / `savings` | M3 | mining, replay tests, token-savings report |
+| `trefoil tools list` / `show` / `approve` / `disable` / `retire` / `review` | M3 | registry and approval flow |
+| `trefoil mcp serve [--domain D]` / `config` | M3 | the shared MCP server (stdio), and the entry to add to a CLI's MCP settings |
 | `trefoil canary list` / `run` / `score` / `report` / `history` | M4 | canary analyzer |
 
 Exit codes: 0 success; 1 a job ended `needs-work`/`failed` or a check found problems; 2 usage or validation error.
@@ -272,16 +273,19 @@ Inputs: instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`), skills and wo
 
 ## 12. Crystallizer and MCP server (M3)
 
-Pipeline: `redact -> read transcripts -> normalize actions -> mine sequences -> propose tools -> classify -> record replay cases -> registry`.
+Pipeline: `redact -> read transcripts -> shape commands -> mine sequences -> propose tools -> classify -> replay -> registry -> MCP server`.
 
-- **Readers** turn Claude Code and Codex session logs into a common `Session(vendor, model, actions)` where an `Action` is a shell command the assistant ran plus its recorded result. Only structured tool calls made by the assistant are read as actions; tool output and message text are data and are never turned into tool logic or descriptions.
-- **Redaction** runs on raw text before parsing.
-- **Mining** finds contiguous action sequences whose normalized skeleton repeats across sessions; tokens that vary between occurrences become parameters.
-- **Proposal**: name, JSON input schema, short generated description, steps (argv templates), classification (`read-only` or `write`, conservative: unknown means write), replay cases (recorded inputs and results).
-- **Replay test**: render the tool with the recorded inputs and execute it against an executor that answers only from the recording; pass means identical commands and identical results.
-- **Registry** (SQLite + files in `.trefoil/tools/`): states `proposed`, `enabled`, `disabled`, `retired`; usage counts; review flags for unused, duplicate and superseded tools.
-- **MCP server**: one stdio server built on the official SDK. It lists the most-used enabled tools directly and exposes the rest through two meta tools (`trefoil_find_tool`, `trefoil_call_tool`) so rarely used tools cost no context until needed. Steps run as argv, never through a shell.
-- **Savings report**: per tool and total, estimated tokens before (the raw sequence in transcripts) versus after (one tool call).
+- **Redaction** (`redact.py`) runs on each raw line before it is parsed, so nothing downstream ever holds a secret. Replacements keep a JSON line valid.
+- **Readers** (`transcripts.py`) turn Claude Code project logs and Codex rollout logs into a common `Session(vendor, session_id, model, actions)`. An `Action` is one shell command the assistant ran plus its recorded result. Only structured shell calls are read as actions; message text and tool output are data and are kept only as the recorded result of a command. A Gemini reader is not part of v1.
+- **Shapes** (`mining.shape_of`): the program, its subcommand words and its flags are literal; every other token is a slot. Commands that need a shell (pipes, `&&`, redirects, expansions, globs), failed commands and commands holding a redaction marker have no shape and end a sequence.
+- **Mining** (`mining.mine`): runs of 2 to 6 consecutive shaped commands whose shapes repeat at least 3 times in at least 2 sessions (all configurable). Longest first, and an action is used by at most one proposal. Slots whose value never changes become literals, unless the value is free text; slots that vary become inputs, and slots that always vary together share one input.
+- **Proposal**: a name built from program and subcommand words, a JSON input schema (string inputs, no extras), a description generated from structure only, steps as argv templates, up to 5 replay cases (recorded inputs, commands and results), and evidence (occurrences, sessions, vendors, models, token estimates).
+- **Classification** (`classify.py`): an allowlist; `read-only` only when every step is a known read-only form, otherwise `write` with a reason per step.
+- **Running a tool** (`tools.py`): validate inputs against the schema, render each step to an argv list, run the steps in order without a shell in the project root, stop at the first failure. The executor is injected: `SubprocessExecutor` for real runs, `RecordingExecutor` for replay.
+- **Replay test** (`tools.replay`): the tool is run with each recorded input against the recording; it passes when it issues exactly the recorded commands and gets the recorded results. Nothing is executed.
+- **Registry** (`registry.py`, table `tools`, files in `.trefoil/tools/<domain>/<name>.json`): states `proposed`, `enabled`, `disabled`, `retired`. A tool is identified by a signature of its steps, so mining again updates evidence instead of adding a copy and never changes a state the user chose. Read-only tools with a passing replay are enabled when proposed (`auto_enable_read_only`); write tools wait for `trefoil tools approve`, which prints the steps and asks. `review` flags tools that are unused, contained in another tool, or absent from the newest model's sessions; it changes nothing.
+- **MCP server** (`mcp_server.py`): one stdio server on the official SDK's low-level `Server`. It lists the `mcp_max_tools` most used enabled tools; when more exist it adds `trefoil_find_tool` and `trefoil_call_tool`, so rarely used tools cost no context until asked for. Every call re-reads the tool's state, validates arguments, runs the steps and counts the use. `--domain` serves one domain only.
+- **Savings report**: per tool and total: estimated tokens of the separate shell calls versus one tool call, multiplied by actual uses (and, separately, by how often the sequence was seen in the mined transcripts).
 
 ## 13. Canary analyzer (M4)
 

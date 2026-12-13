@@ -65,3 +65,28 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **What was done meanwhile.** The sentence is read literally: while any threshold is crossed, no new job of any class is admitted, and the hold reason names the reading.
 
 **Proposal.** Decide whether VRAM and GPU temperature should only hold `gpu-heavy` jobs (and RAM hold everything), so a cooling GPU does not stop text-only work.
+
+## P9. Define "no longer needed by newer models"
+
+**Observed.** The registry should flag tools "no longer needed by newer models", but nothing says how a newer model is recognised or what counts as not needing a tool.
+
+**What was done meanwhile.** `trefoil tools review` flags a tool as `superseded` when the model that first appears latest in the mined transcripts has at least `superseded_min_sessions` sessions (default 5) and never ran the tool's sequence. It only flags.
+
+**Proposal.** Confirm this reading, or name the signal to use instead (for example a model release list in config, or the tool's own usage dropping after a model change).
+
+## P10. Decide whether Trefoil should register its MCP server with the CLIs
+
+**Observed.** The server must be "usable by all three CLIs", but each CLI keeps MCP servers in its own settings file and the requirements do not say whether Trefoil may edit those.
+
+**What was done meanwhile.** `trefoil mcp config` prints the server entry; the user adds it to each CLI.
+
+**Proposal.** If automatic registration is wanted, say so and name the supported way per CLI, so Trefoil only ever calls documented commands.
+
+## P11. Let mined sequences include shell constructs and failed steps
+
+**Observed.** Real sessions are full of `cd dir && command`, pipes into `head`, and test runs that fail before they pass. Tools run without a shell, so none of these are mined today.
+
+**What was done meanwhile.** Such commands end the sequence they sit in (see D22).
+
+**Proposal.** Decide whether v1.x should split simple `a && b` chains into steps and treat `cd` as a per-step working directory, and whether a sequence that ends in a failing test run should still become a tool.
+
