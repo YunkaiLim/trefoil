@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 
@@ -46,3 +48,22 @@ def changed_paths(root: Path, base: str) -> tuple[list[str] | None, str]:
         return None, f"git ls-files failed: {untracked.strip() or 'unknown error'}"
     paths = {item for item in (diff + untracked).split("\0") if item}
     return sorted(paths), ""
+
+
+def project_files(root: Path, ignore: Sequence[str] = ()) -> list[str]:
+    """Project files as POSIX paths relative to ``root``.
+
+    Uses git (tracked files plus untracked files that are not ignored) when it can,
+    else walks the folder. Any path with a component named in ``ignore`` is left out.
+    """
+    root = Path(root)
+    skip = set(ignore)
+    code, out = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+    if code == 0:
+        names = [name for name in out.split("\0") if name]
+    else:
+        names = []
+        for folder, subfolders, filenames in os.walk(root):
+            subfolders[:] = sorted(name for name in subfolders if name not in skip and name != ".git")
+            names.extend((Path(folder) / name).relative_to(root).as_posix() for name in filenames)
+    return sorted({name for name in names if not skip.intersection(name.split("/")) and (root / name).is_file()})
