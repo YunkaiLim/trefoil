@@ -1,0 +1,204 @@
+"""The command line, called in-process with fake hardware and fake agents."""
+
+import json
+
+import pytest
+
+from trefoil.adapters import FakeAdapter
+from trefoil.cli import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE, Services, main
+from trefoil.hardware import FakeBackend, GpuReading, HardwareReading
+
+from conftest import Capture, card_text
+
+READING = HardwareReading(
+    cpu_percent=12.0,
+    ram_used_mb=8192.0,
+    ram_total_mb=32768.0,
+    gpus=(GpuReading(0, "NVIDIA GeForce RTX 4090", 2048.0, 24564.0, temperature_c=41.0, power_w=55.0),),
+)
+
+
+def write_evidence(request):
+    (request.cwd / "out.txt").write_text("evidence", encoding="utf-8")
+    return "done"
+
+
+class Cli:
+    """Runs ``trefoil`` against one project folder and captures what it prints."""
+
+    def __init__(self, root, adapters=None, reading=READING):
+        self.root = root
+        self.adapters = adapters or {
+            "claude": FakeAdapter("claude", write_evidence),
+            "codex": FakeAdapter("codex", write_evidence, installed=False),
+            "gemini": FakeAdapter("gemini", write_evidence),
+        }
+        self.reading = reading
+
+    def __call__(self, *argv):
+        capture = Capture()
+        services = Services(
+            backend=lambda config: FakeBackend(self.reading),
+            adapters=lambda config: self.adapters,
+            out=capture.out,
+            err=capture.err,
+        )
+        code = main(["--project", str(self.root), *argv], services)
+        return code, capture.out.getvalue(), capture.err.getvalue()
+
+    def card(self, name="card.md", **fields):
+        path = self.root / name
+        path.write_text(card_text(**fields), encoding="utf-8")
+        return str(path)
+
+
+@pytest.fixture
+def cli(root):
+    return Cli(root)
+
+
+# -- doctor ------------------------------------------------------------------------
+
+
+def test_doctor_shows_gpu_cpu_ram_and_which_agent_clis_were_found(cli):
+    code, out, err = cli("doctor")
+    assert code == EXIT_OK and err == ""
+    assert "CPU: 12%" in out
+    assert "RAM: 8.0 / 32.0 GB (25%)" in out
+    assert "GPU 0: NVIDIA GeForce RTX 4090  VRAM 2.0 / 24.0 GB (8%)  41 C  55 W" in out
+    assert "claude  found      <fake claude>" in out
+    assert "codex   not found  (looked for 'codex' on PATH)" in out
+    assert "gemini  found      <fake gemini>" in out
+    assert "Queue:    empty" in out
+
+
+def test_doctor_works_without_a_gpu(root):
+    no_gpu = HardwareReading(3.0, 2048.0, 16384.0, gpus=(), gpu_note="NVML not available")
+    code, out, _ = Cli(root, reading=no_gpu)("doctor")
+    assert code == EXIT_OK
+    assert "GPU: none detected (NVML not available)" in out
+
+
+def test_doctor_warns_when_a_threshold_is_crossed(root):
+    hot = HardwareReading(3.0, 2048.0, 16384.0, gpus=(GpuReading(0, "GPU", 1000.0, 24000.0, temperature_c=91.0),))
+    _, out, _ = Cli(root, reading=hot)("doctor")
+    assert "WARNING: GPU 0 at 91 C is over the 85 C threshold" in out
+
+
+def test_doctor_json_is_machine_readable(cli):
+    code, out, _ = cli("doctor", "--json")
+    report = json.loads(out)
+    assert code == EXIT_OK
+    assert report["hardware"]["cpu_percent"] == 12.0
+    assert report["hardware"]["gpus"][0]["name"] == "NVIDIA GeForce RTX 4090"
+    assert {item["lane"]: item["found"] for item in report["agent_clis"]} == {"claude": True, "codex": False, "gemini": True}
+
+
+# -- submit --------------------------------------------------------------------------
+
+
+def test_submit_queues_a_valid_card(cli):
+    code, out, err = cli("submit", cli.card(goal="Write the report", resource_class="gpu-heavy"))
+    assert code == EXIT_OK and err == ""
+    assert out.startswith("queued ") and out.rstrip().endswith("gpu-heavy  claude  Write the report")
+
+
+def test_submit_rejects_an_invalid_card_and_says_what_is_wrong(cli, root):
+    bad = root / "bad.md"
+    bad.write_text("---\ngoal: No checks\nlane: claude\nresource_class: light\n---\n", encoding="utf-8")
+    code, out, err = cli("submit", str(bad))
+    assert code == EXIT_USAGE and out == ""
+    assert "not a valid task card" in err and "done_when" in err and "nothing was queued" in err
+
+
+def test_submit_rejects_an_unknown_lane(cli):
+    code, _, err = cli("submit", cli.card(lane="mystery"))
+    assert code == EXIT_USAGE
+    assert "unknown lane 'mystery' (configured lanes: claude, codex, gemini)" in err
+
+
+def test_submit_queues_nothing_when_any_card_is_invalid(cli, root):
+    good = cli.card("good.md")
+    missing = str(root / "missing.md")
+    code, _, err = cli("submit", good, missing)
+    assert code == EXIT_USAGE and "nothing was queued" in err
+    assert "The queue is empty" in cli("status")[1]
+
+
+# -- status and run ---------------------------------------------------------------------
+
+
+def test_status_run_status_walks_a_job_from_queued_to_done(cli):
+    cli("submit", cli.card(goal="Make out.txt"))
+    _, before, _ = cli("status")
+    assert "queued" in before and "waiting for `trefoil run`" in before
+    code, out, _ = cli("run")
+    assert code == EXIT_OK and "Finished: 1 done" in out
+    _, after, _ = cli("status")
+    assert "done" in after and "all 1 checks passed" in after
+    assert "Running: gpu-heavy 0/1" in after
+
+
+def test_run_exits_nonzero_and_status_explains_when_evidence_is_missing(cli):
+    cli("submit", cli.card(goal="Claim only", done_when="- file_exists: never.txt"))
+    code, out, _ = cli("run")
+    assert code == EXIT_PROBLEMS and "Finished: 1 needs-work" in out
+    _, status, _ = cli("status")
+    assert "needs-work" in status
+    assert "1 of 1 checks failed: file exists and is not empty: never.txt (missing: never.txt)" in status
+
+
+def test_run_reports_a_job_whose_cli_is_missing(cli):
+    cli("submit", cli.card(lane="codex"))
+    code, _, _ = cli("run")
+    assert code == EXIT_PROBLEMS
+    assert "codex CLI not found on PATH" in cli("status")[1]
+
+
+def test_run_with_an_empty_queue_says_so(cli):
+    code, out, _ = cli("run")
+    assert code == EXIT_OK and "Nothing to run" in out
+
+
+def test_run_says_why_a_job_is_still_queued(root):
+    hot = HardwareReading(3.0, 2048.0, 16384.0, gpus=(GpuReading(0, "GPU", 1000.0, 24000.0, temperature_c=91.0),))
+    cli = Cli(root, reading=hot)
+    cli("submit", cli.card())
+    code, out, _ = cli("run")
+    assert code == EXIT_OK
+    assert "still queued" in out and "GPU 0 at 91 C is over the 85 C threshold" in out
+    assert "held: GPU 0 at 91 C" in cli("status")[1]
+
+
+def test_run_max_jobs_must_be_positive(cli):
+    code, _, err = cli("run", "--max-jobs", "0")
+    assert code == EXIT_USAGE and "--max-jobs must be 1 or more" in err
+
+
+def test_status_json_lists_jobs_and_limits(cli):
+    cli("submit", cli.card(goal="First"), cli.card("second.md", goal="Second"))
+    cli("run", "--max-jobs", "1")
+    code, out, _ = cli("status", "--json")
+    data = json.loads(out)
+    assert code == EXIT_OK
+    assert [(job["goal"], job["state"]) for job in data["jobs"]] == [("First", "done"), ("Second", "queued")]
+    assert data["jobs"][0]["evidence"][0]["passed"] is True
+    assert data["limits"]["gpu-heavy"] == {"running": 0, "limit": 1}
+
+
+# -- configuration and usage errors ---------------------------------------------------------
+
+
+def test_a_broken_config_file_is_reported_not_raised(cli, root):
+    (root / "trefoil.toml").write_text("[limits]\ngpu-heavy = 0\nwarp = 3\n", encoding="utf-8")
+    code, _, err = cli("status")
+    assert code == EXIT_USAGE and "configuration problems" in err
+
+
+def test_unknown_command_is_a_usage_error(cli):
+    assert cli("launch")[0] == EXIT_USAGE
+
+
+def test_version_flag(cli, capsys):
+    assert cli("--version")[0] == EXIT_OK
+    assert capsys.readouterr().out.startswith("trefoil ")
