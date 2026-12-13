@@ -1,0 +1,312 @@
+"""Loads ``trefoil.toml`` into frozen dataclasses. Every setting has a default."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+CONFIG_FILE = "trefoil.toml"
+STATE_DIR = ".trefoil"
+
+RESOURCE_CLASSES = ("gpu-heavy", "browser", "cpu-heavy", "light")
+DEFAULT_LIMITS = {"gpu-heavy": 1, "browser": 1, "cpu-heavy": 1, "light": 4}
+ADAPTER_KINDS = ("claude", "codex", "gemini", "fake")
+BUILTIN_LANES = ("claude", "codex", "gemini")
+DEFAULT_ROLE = "unassigned"
+
+
+class ConfigError(ValueError):
+    """Raised with every problem found in the configuration file."""
+
+    def __init__(self, problems: list[str]):
+        self.problems = list(problems)
+        super().__init__("; ".join(self.problems))
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    """Admission stops above these. A value of 0 switches that check off."""
+
+    gpu_vram_percent: float = 90.0
+    gpu_temperature_c: float = 85.0
+    gpu_power_w: float = 0.0
+    cpu_percent: float = 90.0
+    ram_percent: float = 90.0
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """What starting one job of a resource class is assumed to add."""
+
+    gpu_vram_mb: float = 0.0
+    ram_mb: float = 0.0
+
+
+@dataclass(frozen=True)
+class QuotaWindow:
+    window_minutes: float
+    anchor: datetime
+    budget_minutes: float
+    default_job_minutes: float = 15.0
+    backfill_minutes: float = 30.0
+
+
+@dataclass(frozen=True)
+class Lane:
+    name: str
+    adapter: str
+    role: str = DEFAULT_ROLE
+    model: str = ""
+    command: tuple[str, ...] = ()
+    quota: QuotaWindow | None = None
+
+
+@dataclass(frozen=True)
+class Config:
+    root: Path
+    limits: Mapping[str, int] = field(default_factory=lambda: MappingProxyType(dict(DEFAULT_LIMITS)))
+    thresholds: Thresholds = Thresholds()
+    estimates: Mapping[str, Estimate] = field(default_factory=lambda: MappingProxyType({}))
+    lanes: Mapping[str, Lane] = field(default_factory=lambda: MappingProxyType({}))
+    max_attempts: int = 2
+    poll_seconds: float = 2.0
+    source: Path | None = None
+
+    @property
+    def state_dir(self) -> Path:
+        return self.root / STATE_DIR
+
+    @property
+    def db_path(self) -> Path:
+        return self.state_dir / "state.sqlite"
+
+    def job_dir(self, job_id: str) -> Path:
+        return self.state_dir / "jobs" / job_id
+
+    def lane(self, name: str) -> Lane | None:
+        return self.lanes.get(name)
+
+    def estimate(self, resource_class: str) -> Estimate:
+        return self.estimates.get(resource_class, Estimate())
+
+
+def find_root(start: Path | None = None, explicit: str | os.PathLike[str] | None = None) -> Path:
+    """The project root: explicit path, else ``TREFOIL_PROJECT``, else the nearest
+    parent holding ``trefoil.toml``, else the starting directory."""
+    if explicit:
+        return Path(explicit).resolve()
+    env = os.environ.get("TREFOIL_PROJECT")
+    if env:
+        return Path(env).resolve()
+    here = (start or Path.cwd()).resolve()
+    for candidate in (here, *here.parents):
+        if (candidate / CONFIG_FILE).is_file():
+            return candidate
+    return here
+
+
+def load_config(root: Path) -> Config:
+    """Read ``<root>/trefoil.toml``. A missing file yields the defaults."""
+    root = Path(root).resolve()
+    path = root / CONFIG_FILE
+    if not path.is_file():
+        return config_from_dict({}, root)
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError([f"{path}: {exc}"]) from exc
+    return config_from_dict(data, root, source=path)
+
+
+def config_from_dict(data: Mapping[str, Any], root: Path, source: Path | None = None) -> Config:
+    problems: list[str] = []
+    known_top = {"limits", "hardware", "lanes", "scheduler"}
+    for key in data:
+        if key not in known_top and not _is_extension_table(key):
+            problems.append(f"unknown section [{key}]")
+
+    limits = dict(DEFAULT_LIMITS)
+    for name, value in _table(data, "limits", problems).items():
+        if name not in RESOURCE_CLASSES:
+            problems.append(f"[limits] unknown resource class {name!r}")
+        elif not _is_int(value) or value < 0:
+            problems.append(f"[limits] {name} must be a whole number of 0 or more")
+        else:
+            limits[name] = value
+
+    hardware = _table(data, "hardware", problems)
+    for key in hardware:
+        if key not in {"thresholds", "estimates"}:
+            problems.append(f"[hardware] unknown key {key!r}")
+    thresholds = _dataclass_from(Thresholds, _table(hardware, "thresholds", problems), "[hardware.thresholds]", problems)
+    estimates: dict[str, Estimate] = {}
+    for name, raw in _table(hardware, "estimates", problems).items():
+        if name not in RESOURCE_CLASSES:
+            problems.append(f"[hardware.estimates] unknown resource class {name!r}")
+        elif not isinstance(raw, Mapping):
+            problems.append(f"[hardware.estimates.{name}] must be a table")
+        else:
+            estimates[name] = _dataclass_from(Estimate, raw, f"[hardware.estimates.{name}]", problems)
+
+    lanes: dict[str, Lane] = {name: Lane(name=name, adapter=name) for name in BUILTIN_LANES}
+    for name, raw in _table(data, "lanes", problems).items():
+        if not isinstance(raw, Mapping):
+            problems.append(f"[lanes.{name}] must be a table")
+            continue
+        lane = _lane_from(name, raw, problems)
+        if lane is not None:
+            lanes[name] = lane
+
+    scheduler = _table(data, "scheduler", problems)
+    max_attempts = scheduler.get("max_attempts", 2)
+    poll_seconds = scheduler.get("poll_seconds", 2.0)
+    for key in scheduler:
+        if key not in {"max_attempts", "poll_seconds"}:
+            problems.append(f"[scheduler] unknown key {key!r}")
+    if not _is_int(max_attempts) or max_attempts < 1:
+        problems.append("[scheduler] max_attempts must be a whole number of 1 or more")
+        max_attempts = 2
+    if not _is_number(poll_seconds) or poll_seconds <= 0:
+        problems.append("[scheduler] poll_seconds must be a positive number")
+        poll_seconds = 2.0
+
+    if problems:
+        raise ConfigError(problems)
+    return Config(
+        root=Path(root).resolve(),
+        limits=MappingProxyType(limits),
+        thresholds=thresholds,
+        estimates=MappingProxyType(estimates),
+        lanes=MappingProxyType(lanes),
+        max_attempts=max_attempts,
+        poll_seconds=float(poll_seconds),
+        source=source,
+    )
+
+
+# Sections owned by later milestones are validated by their own modules.
+_EXTENSION_TABLES = {"hygiene", "map", "crystallizer", "canary"}
+
+
+def _is_extension_table(key: str) -> bool:
+    return key in _EXTENSION_TABLES
+
+
+def load_extension_table(root: Path, name: str) -> Mapping[str, Any]:
+    """Return a raw top-level table (for example ``[hygiene]``) or an empty mapping."""
+    path = Path(root) / CONFIG_FILE
+    if not path.is_file():
+        return {}
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError([f"{path}: {exc}"]) from exc
+    table = data.get(name, {})
+    if not isinstance(table, Mapping):
+        raise ConfigError([f"[{name}] must be a table"])
+    return table
+
+
+def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane | None:
+    where = f"[lanes.{name}]"
+    before = len(problems)
+    for key in raw:
+        if key not in {"adapter", "role", "model", "command", "quota"}:
+            problems.append(f"{where} unknown key {key!r}")
+    adapter = raw.get("adapter", name if name in BUILTIN_LANES else None)
+    if adapter not in ADAPTER_KINDS:
+        problems.append(f"{where} adapter must be one of {', '.join(ADAPTER_KINDS)}")
+    role = raw.get("role", DEFAULT_ROLE)
+    model = raw.get("model", "")
+    command = raw.get("command", [])
+    if not isinstance(role, str) or not role.strip():
+        problems.append(f"{where} role must be a non-empty string")
+    if not isinstance(model, str):
+        problems.append(f"{where} model must be a string")
+    if not isinstance(command, list) or not all(isinstance(part, str) and part for part in command):
+        problems.append(f"{where} command must be a list of non-empty strings")
+    quota = None
+    if "quota" in raw:
+        quota = _quota_from(raw["quota"], f"[lanes.{name}.quota]", problems)
+    if len(problems) > before:
+        return None
+    return Lane(name=name, adapter=adapter, role=role.strip(), model=model, command=tuple(command), quota=quota)
+
+
+def _quota_from(raw: Any, where: str, problems: list[str]) -> QuotaWindow | None:
+    if not isinstance(raw, Mapping):
+        problems.append(f"{where} must be a table")
+        return None
+    before = len(problems)
+    allowed = {"window_minutes", "anchor", "budget_minutes", "default_job_minutes", "backfill_minutes"}
+    for key in raw:
+        if key not in allowed:
+            problems.append(f"{where} unknown key {key!r}")
+    for key in ("window_minutes", "anchor", "budget_minutes"):
+        if key not in raw:
+            problems.append(f"{where} {key} is required")
+    numbers: dict[str, float] = {}
+    for key, default in (("window_minutes", None), ("budget_minutes", None), ("default_job_minutes", 15.0), ("backfill_minutes", 30.0)):
+        value = raw.get(key, default)
+        if value is None:
+            continue
+        if not _is_number(value) or value < 0 or (key == "window_minutes" and value <= 0):
+            problems.append(f"{where} {key} must be a positive number")
+        else:
+            numbers[key] = float(value)
+    anchor = raw.get("anchor")
+    if anchor is not None:
+        anchor = _aware_datetime(anchor)
+        if anchor is None:
+            problems.append(f"{where} anchor must be a date-time with a UTC offset, e.g. 2026-01-05T00:00:00+08:00")
+    if len(problems) > before:
+        return None
+    return QuotaWindow(anchor=anchor, **numbers)
+
+
+def _aware_datetime(value: Any) -> datetime | None:
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value
+    return None
+
+
+def _table(data: Mapping[str, Any], key: str, problems: list[str]) -> Mapping[str, Any]:
+    value = data.get(key, {})
+    if not isinstance(value, Mapping):
+        problems.append(f"[{key}] must be a table")
+        return {}
+    return value
+
+
+def _dataclass_from(cls: type, raw: Mapping[str, Any], where: str, problems: list[str]):
+    fields = cls.__dataclass_fields__
+    values: dict[str, float] = {}
+    for key, value in raw.items():
+        if key not in fields:
+            problems.append(f"{where} unknown key {key!r}")
+        elif not _is_number(value) or value < 0:
+            problems.append(f"{where} {key} must be a number of 0 or more")
+        else:
+            values[key] = float(value)
+    return cls(**values)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)

@@ -1,0 +1,312 @@
+# Trefoil v1 design
+
+This document describes how v1 is built. What to build is in `REQUIREMENTS.md`; why each notable choice was made is in `DECISIONS.md` (referenced here as D1, D2, ...).
+
+## 1. Shape of the system
+
+Trefoil is one Python package (`src/trefoil`) with one console entry point (`trefoil`). Everything runs locally. There is no daemon: `trefoil run` is a foreground worker that drains a durable queue, and every other command is a short-lived process that reads or writes the same state.
+
+```
+            task card (.md)                     trefoil.toml
+                  |                                  |
+           trefoil submit                         Config
+                  v                                  |
+   +--------------------------+                      |
+   |  SQLite state (.trefoil) | <--------------------+
+   |  jobs / outcomes / tools |
+   |  canary history          |
+   +--------------------------+
+                  ^
+                  |  claim (one transaction)
+           trefoil run (worker)
+                  |
+   Scheduler.decide(job, snapshot) --- HardwareBackend.read()
+                  |                --- quota window state
+                  v
+        AgentAdapter.run(prompt)   -> official vendor CLI (subprocess)
+                  v
+        Gate.evaluate(done_when)   -> evidence, outside the agent
+                  v
+   job state: done | needs-work | failed
+   + outcome record + handoff packet (+ submit handoff_to card)
+```
+
+State lives in a per-project directory, `.trefoil/` (already git-ignored):
+
+| Path | Content |
+| --- | --- |
+| `.trefoil/state.sqlite` | queue, outcomes, tool registry, canary history |
+| `.trefoil/jobs/<job-id>/` | `prompt.md`, `stdout.txt`, `stderr.txt`, `evidence.json`, `handoff.md` |
+| `.trefoil/tools/` | crystallized tool definitions and replay cases (M3) |
+| `.trefoil/hygiene/` | last hygiene report and proposed diff (M2) |
+
+The project root is the directory given by `--project`, else `TREFOIL_PROJECT`, else the nearest parent of the current directory that holds `trefoil.toml`, else the current directory.
+
+## 2. Module map
+
+| Module | Milestone | Responsibility |
+| --- | --- | --- |
+| `trefoil.cli` | M1+ | `argparse` front end. Thin: parses arguments, calls the modules below, prints. |
+| `trefoil.config` | M1 | Loads `trefoil.toml` into frozen dataclasses with defaults; validates. |
+| `trefoil.cards` | M1 | Parses and validates task cards (YAML front matter + Markdown body). |
+| `trefoil.store` | M1 | SQLite connection, schema, schema version. The only module that knows table layouts' DDL. |
+| `trefoil.jobqueue` | M1 | Durable queue operations: submit, claim, heartbeat, finish, recover, list. |
+| `trefoil.scheduler` | M1 | Admission control. A pure function from (job, snapshot) to (admit?, reasons). |
+| `trefoil.quota` | M1 | Quota-window arithmetic and usage accounting per lane. |
+| `trefoil.hardware` | M1 | `HardwareBackend` interface; `system` (psutil), `nvml` (nvidia-ml-py), `fake`. |
+| `trefoil.adapters` | M1 | `AgentAdapter` interface; CLI adapters for Claude Code, Codex CLI, Gemini CLI; `fake`. |
+| `trefoil.gate` | M1 | Acceptance gate: runs `done_when` checks and returns evidence. |
+| `trefoil.runner` | M1 | Worker loop: claim, build prompt, run adapter, run gate, record outcome. |
+| `trefoil.outcomes` | M1 | Outcome records per lane, role and task type. |
+| `trefoil.doctor` | M1 | Environment report: hardware readings, agent CLIs found, config and state health. |
+| `trefoil.handoff` | M2 | Handoff packet model, writer and reader. |
+| `trefoil.projectmap` | M2 | Project map model, builder, slices, staleness check. |
+| `trefoil.hygiene` | M2 | Lints instruction files, skills and workflows; proposes a cleaned version as a diff. |
+| `trefoil.crystallizer` | M3 | Package: `redact`, `transcripts` (readers), `mining` (shapes, sequences, proposals), `classify`, `tools` (run and replay), `registry` (states, usage, review, savings), `settings`. |
+| `trefoil.mcp_server` | M3 | One MCP server (official SDK, stdio) that serves enabled tools. |
+| `trefoil.cli_tools` | M3 | The `crystallize`, `tools` and `mcp` commands, kept out of `cli.py` to keep it readable. |
+| `trefoil.canary` | M4 | Package: `tasks` (three tasks, each a prompt, an answer schema and a seeded simulator), `stats` (bootstrap intervals, the regression rule), `analyzer` (scoring, per-model history, report). |
+| `trefoil.cli_canary` | M4 | The `canary` commands. |
+
+Dependency direction: `cli` -> feature modules -> (`store`, `config`). `scheduler`, `quota`, `gate`, `cards` and the crystallizer's mining code do no I/O against the state database, which keeps them unit-testable with plain values.
+
+## 3. Task cards (`trefoil.cards`)
+
+A card is a Markdown file that starts with YAML front matter:
+
+```markdown
+---
+goal: Add a retry to the upload client
+lane: codex                 # or {name: codex, role: implementer}
+role: implementer           # optional; defaults to the lane's configured role
+task_type: bugfix           # optional; default "general" (see D9)
+resource_class: light       # gpu-heavy | browser | cpu-heavy | light
+quota:
+  max_minutes: 20           # hard wall-clock cap, also the scheduler's size estimate
+  max_turns: 30             # passed to adapters that support it
+  window_policy: normal     # normal | backfill | ignore
+context: [architecture, module:upload]   # project-map slice ids
+done_when:
+  - command: "uv run pytest tests/test_upload.py -q"
+  - file_exists: docs/upload.md
+  - file_matches: {path: CHANGELOG.md, contains: "retry"}
+  - test_report: {path: build/junit.xml, min_passed: 3}
+  - screenshot: shots/upload.png
+  - diff_paths: {allowed: ["src/upload/**", "tests/**", "docs/**"]}
+handoff_to: cards/review-upload.md
+---
+Free-form Markdown: details the agent needs.
+```
+
+`parse_card(text, source) -> TaskCard` returns a frozen dataclass or raises `CardError` listing every problem found. Validation: `goal`, `lane`, `resource_class` and a non-empty `done_when` are required (D8); unknown keys are errors so typos do not silently drop a check. The parsed card is stored in the queue at submit time; the gate later runs the stored copy, so an agent cannot weaken its own checks by editing the card file.
+
+## 4. Configuration (`trefoil.config`)
+
+`trefoil.toml` at the project root. Everything has a default, so an empty or missing file is valid.
+
+```toml
+[limits]                      # concurrency per resource class
+gpu-heavy = 1
+browser = 1
+cpu-heavy = 1
+light = 4
+
+[hardware.thresholds]         # admission stops above these
+gpu_vram_percent = 90
+gpu_temperature_c = 85
+gpu_power_w = 0               # 0 = not checked
+cpu_percent = 90
+ram_percent = 90
+
+[hardware.estimates.gpu-heavy]   # what starting one job of this class is assumed to add (D5)
+gpu_vram_mb = 8000
+ram_mb = 4000
+
+[lanes.claude]
+adapter = "claude"            # claude | codex | gemini | fake
+role = "design-review"
+model = ""                    # optional, recorded with outcomes
+command = []                  # optional override of the adapter's argv
+
+[lanes.claude.quota]
+window_minutes = 300
+anchor = "2026-01-05T00:00:00+08:00"   # any known reset instant; windows repeat from it
+budget_minutes = 120          # agent wall-clock minutes Trefoil may spend per window (D6)
+default_job_minutes = 15      # estimate for cards without quota.max_minutes
+backfill_minutes = 30         # tail of the window in which backfill jobs may use leftovers
+```
+
+Built-in lanes `claude`, `codex` and `gemini` exist without configuration (adapter of the same name, no quota window, role `unassigned`).
+
+## 5. State and queue (`trefoil.store`, `trefoil.jobqueue`)
+
+A built-in SQLite queue (D1). One table drives scheduling:
+
+```
+jobs(
+  id TEXT PRIMARY KEY,          -- short random id
+  seq INTEGER UNIQUE,           -- FIFO order
+  card_path TEXT, card_json TEXT,   -- snapshot of the parsed card
+  lane, role, task_type, resource_class,
+  state TEXT,                   -- queued | running | done | needs-work | failed
+  hold_reason TEXT,             -- why a queued job was not admitted last time it was considered
+  attempts INTEGER,
+  submitted_at, started_at, finished_at,      -- UTC ISO-8601
+  worker_pid, worker_started,   -- identity of the `trefoil run` process that claimed it
+  child_pid, child_started,     -- identity of the agent process Trefoil spawned
+  heartbeat_at,
+  start_commit TEXT,            -- git HEAD when the job started (for diff checks)
+  handoff_from TEXT,            -- job whose packet this job receives
+  result_json, evidence_json
+)
+outcomes(job_id, lane, role, task_type, model, passed, duration_s, finished_at)
+meta(key, value)
+```
+
+Key operations, each one transaction (`BEGIN IMMEDIATE`, WAL mode), so several `trefoil run` processes are safe together:
+
+- `submit(card) -> job_id`
+- `claim_next(decide) -> Job | None`: walks queued jobs in FIFO order, asks the scheduler about each against a snapshot that is updated as jobs are admitted, marks the first admissible one `running`, and stores a fresh `hold_reason` on each job it skipped. A held job does not block admissible jobs behind it.
+- `heartbeat(job_id)`, `finish(job_id, state, result, evidence)`
+- `recover()`: handles jobs left `running` by a worker that no longer exists (process identity = pid + start time, via psutil). If the agent process Trefoil started is still alive, the job stays `running` and keeps its concurrency slot (reported as orphaned in `status`). Once it is gone, the job is re-queued, or marked `failed` after `max_attempts`. Recovery never signals any process.
+
+**Hands off other processes.** The only processes Trefoil ever terminates are children it spawned itself in the current worker (timeouts and Ctrl-C), found through the `Popen` handle and that child's own descendants.
+
+## 6. Scheduler (`trefoil.scheduler`, `trefoil.quota`, `trefoil.hardware`)
+
+```python
+@dataclass(frozen=True)
+class Snapshot:
+    now: datetime
+    running: Mapping[str, int]              # resource class -> running jobs
+    hardware: HardwareReading
+    quota: Mapping[str, QuotaState]         # lane -> window state
+    normal_waiting: Mapping[str, bool]      # lane -> a normal-policy job is queued
+
+def decide(job: JobView, snapshot: Snapshot, config: Config) -> Admission:
+    """Admission(admit: bool, reasons: tuple[str, ...]). Pure; no I/O."""
+```
+
+Checks, in order; every failed check contributes a human-readable reason shown by `trefoil status`:
+
+1. **Concurrency.** `running[class] < limits[class]`.
+2. **Hardware guard.** If any current reading is already over a threshold, nothing is admitted. Otherwise the job's class estimate is added to the current reading; if the sum crosses a threshold the job is held ("would push VRAM to 97% > 90%"). Missing GPU readings (no NVML) skip GPU checks and say so (D5).
+3. **Quota window.** For lanes with a window: `used + estimate <= budget` for `normal` jobs; `backfill` jobs need the window to be inside its last `backfill_minutes`, leftover budget for their estimate, and no admissible normal job waiting on that lane; `ignore` skips quota checks. `used` is Trefoil's own recorded run time on that lane within the window, or the vendor CLI's own usage figure when an adapter can read one (D6).
+
+Hardware interface (the small backend seam asked for by the requirements):
+
+```python
+@dataclass(frozen=True)
+class GpuReading: index: int; name: str; vram_used_mb: float; vram_total_mb: float; temperature_c: float | None; power_w: float | None
+@dataclass(frozen=True)
+class HardwareReading: cpu_percent: float; ram_used_mb: float; ram_total_mb: float; gpus: tuple[GpuReading, ...]; gpu_note: str  # why gpus is empty, if it is
+
+class HardwareBackend(Protocol):
+    name: str
+    def read(self) -> HardwareReading: ...
+```
+
+`SystemBackend` composes psutil (CPU/RAM) with `NvmlProbe` (nvidia-ml-py; imported lazily, every failure becomes an empty GPU list plus a note). `FakeBackend` returns scripted readings for tests. A new OS or GPU vendor is a new class implementing `read()`.
+
+## 7. Adapters (`trefoil.adapters`)
+
+```python
+@dataclass(frozen=True)
+class RunRequest: prompt: str; cwd: Path; timeout_s: float | None; max_turns: int | None; model: str; job_dir: Path
+@dataclass(frozen=True)
+class RunResult: exit_code: int | None; timed_out: bool; final_text: str; duration_s: float; error: str
+
+class AgentAdapter(Protocol):
+    name: str
+    def find(self) -> str | None: ...            # path of the official CLI, or None
+    def run(self, request: RunRequest, on_spawn: Callable[[int], None]) -> RunResult: ...
+    def read_usage(self) -> float | None: ...    # fraction of the quota window used, if the CLI exposes it
+```
+
+`CliAdapter` is the shared implementation: resolve the executable with `shutil.which`, spawn it with the prompt on stdin (D7), stream stdout/stderr to the job directory, enforce the timeout by terminating its own child tree. The three vendor adapters are small declarations (default argv, how to pass `max_turns`/`model`, how to extract the final text). Only the official CLIs are invoked; no tokens are read, no HTTP is spoken. `FakeAdapter` runs a Python callable, for tests and for dry runs.
+
+## 8. Acceptance gate (`trefoil.gate`)
+
+```python
+def evaluate(checks: Sequence[Check], ctx: GateContext) -> GateResult
+# GateResult(passed: bool, results: tuple[CheckResult, ...])
+# CheckResult(kind, spec, passed, detail)   -> stored as evidence.json
+```
+
+| Check | Passes when |
+| --- | --- |
+| `command` | the command exits 0 (string: via the shell; list: argv) |
+| `file_exists` | the path exists and is a non-empty file |
+| `file_matches` | the file exists and matches `pattern` (regex), `contains`, or `sha256` |
+| `test_report` | the JUnit XML report parses, has `failures + errors == 0` and at least `min_passed` (default 1) passed tests |
+| `screenshot` | the file exists, is non-empty and starts with a known image signature |
+| `diff_paths` | every path changed since `base` (default: the commit at job start) matches an `allowed` glob |
+
+Missing evidence is a failed check, never a skipped one. The runner marks a job `done` only if the adapter run completed and every check passed; otherwise `needs-work` with the failing `CheckResult`s attached. A crashed or timed-out agent run is `failed`.
+
+## 9. CLI
+
+| Command | Milestone | Purpose |
+| --- | --- | --- |
+| `trefoil submit CARD...` | M1 | validate cards and queue them |
+| `trefoil status [--json]` | M1 | queue view: state, hold reasons, limits, orphaned jobs |
+| `trefoil run [--watch] [--max-jobs N]` | M1 | worker: drain the queue under admission control |
+| `trefoil doctor [--json]` | M1 | GPU/CPU/RAM readings, agent CLIs found, config and state checks |
+| `trefoil handoff show JOB` / `check FILE` | M2 | print or validate a handoff packet |
+| `trefoil map build` / `status` / `slice ID...` / `verify ID...` | M2 | project map |
+| `trefoil hygiene check` / `apply` | M2 | lint instruction files; apply the proposed diff only on request |
+| `trefoil crystallize mine [PATH...]` / `replay [NAME]` / `savings` | M3 | mining, replay tests, token-savings report |
+| `trefoil tools list` / `show` / `approve` / `disable` / `retire` / `review` | M3 | registry and approval flow |
+| `trefoil mcp serve [--domain D]` / `config` | M3 | the shared MCP server (stdio), and the entry to add to a CLI's MCP settings |
+| `trefoil canary list` / `show TASK` / `run --lane L` / `score FILE` / `report` / `history` | M4 | canary analyzer |
+
+Exit codes: 0 success; 1 a job ended `needs-work`/`failed` or a check found problems; 2 usage or validation error.
+
+## 10. Handoffs and project map (M2)
+
+**Handoff packet** (`.trefoil/jobs/<id>/handoff.md`): YAML front matter (`trefoil_handoff: 1`, job, goal, card, lane, role, state, created, commit) and exactly four sections in fixed order: `## Done`, `## Evidence`, `## Not done`, `## Pitfalls`. *Evidence* is written by Trefoil from the gate results. The other three come from the agent's report block (a delimited block at the end of its output, requested by the prompt) and are labelled as the agent's claim. `read_packet()` rejects files with missing, duplicated or reordered sections. When a job finishes `done` and its card has `handoff_to`, that card is submitted with `handoff_from` set; its prompt contains the packet and the requested project-map slices, and nothing from the previous agent's transcript.
+
+**Project map** (`docs/PROJECT_MAP.md` by default): Markdown sections in four layers (architecture, modules, decisions, state). Each section starts with a marker comment carrying its id, layer, watched paths, and `verified=<date> commit=<sha>`. `map build` creates missing sections from a deterministic repository scan and leaves existing section bodies untouched; `map verify` restamps sections the user has checked; `map status` lists sections whose watched paths changed since their commit; `map slice` prints selected sections for a prompt. The map links to `AGENTS.md` for rules instead of copying them.
+
+## 11. Hygiene check (M2)
+
+Inputs: instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`), skills and workflows. The list is `[hygiene] files` in `trefoil.toml`; the default also covers `.claude/skills/**/*.md`, `.claude/commands/**/*.md`, `.agents/skills/**/*.md`, `.agent/workflows/**/*.md`, `skills/**/*.md` and `workflows/**/*.md`. Findings: `duplicate` (same normalized rule text within or across files), `contradiction` (same normalized subject under opposite polarity, e.g. always/never), `dead-reference` (back-ticked path or command that does not resolve), `oversized` (over configured lines/bytes), `no-reason` (imperative rule without a stated reason). Output: a report plus one unified diff with the mechanical fixes (duplicate removal). `hygiene apply` applies that diff only when the user runs it and confirms; nothing is rewritten otherwise.
+
+## 12. Crystallizer and MCP server (M3)
+
+Pipeline: `redact -> read transcripts -> shape commands -> mine sequences -> propose tools -> classify -> replay -> registry -> MCP server`.
+
+- **Redaction** (`redact.py`) runs on each raw line before it is parsed, so nothing downstream ever holds a secret. Replacements keep a JSON line valid.
+- **Readers** (`transcripts.py`) turn Claude Code project logs and Codex rollout logs into a common `Session(vendor, session_id, model, actions)`. An `Action` is one shell command the assistant ran plus its recorded result. Only structured shell calls are read as actions; message text and tool output are data and are kept only as the recorded result of a command. A Gemini reader is not part of v1.
+- **Shapes** (`mining.shape_of`): the program, its subcommand words and its flags are literal; every other token is a slot. Commands that need a shell (pipes, `&&`, redirects, expansions, globs), failed commands and commands holding a redaction marker have no shape and end a sequence.
+- **Mining** (`mining.mine`): runs of 2 to 6 consecutive shaped commands whose shapes repeat at least 3 times in at least 2 sessions (all configurable). Longest first, and an action is used by at most one proposal. Slots whose value never changes become literals, unless the value is free text; slots that vary become inputs, and slots that always vary together share one input.
+- **Proposal**: a name built from program and subcommand words, a JSON input schema (string inputs, no extras), a description generated from structure only, steps as argv templates, up to 5 replay cases (recorded inputs, commands and results), and evidence (occurrences, sessions, vendors, models, token estimates).
+- **Classification** (`classify.py`): an allowlist; `read-only` only when every step is a known read-only form, otherwise `write` with a reason per step.
+- **Running a tool** (`tools.py`): validate inputs against the schema, render each step to an argv list, run the steps in order without a shell in the project root, stop at the first failure. The executor is injected: `SubprocessExecutor` for real runs, `RecordingExecutor` for replay.
+- **Replay test** (`tools.replay`): the tool is run with each recorded input against the recording; it passes when it issues exactly the recorded commands and gets the recorded results. Nothing is executed.
+- **Registry** (`registry.py`, table `tools`, files in `.trefoil/tools/<domain>/<name>.json`): states `proposed`, `enabled`, `disabled`, `retired`. A tool is identified by a signature of its steps, so mining again updates evidence instead of adding a copy and never changes a state the user chose. Read-only tools with a passing replay are enabled when proposed (`auto_enable_read_only`); write tools wait for `trefoil tools approve`, which prints the steps and asks. `review` flags tools that are unused, contained in another tool, or absent from the newest model's sessions; it changes nothing.
+- **MCP server** (`mcp_server.py`): one stdio server on the official SDK's low-level `Server`. It lists the `mcp_max_tools` most used enabled tools; when more exist it adds `trefoil_find_tool` and `trefoil_call_tool`, so rarely used tools cost no context until asked for. Every call re-reads the tool's state, validates arguments, runs the steps and counts the use. `--domain` serves one domain only.
+- **Savings report**: per tool and total: estimated tokens of the separate shell calls versus one tool call, multiplied by actual uses (and, separately, by how often the sequence was seen in the mined transcripts).
+
+## 13. Canary analyzer (M4)
+
+A canary task (`canary/tasks.py`) is a prompt, a short JSON answer (a few bounded numbers) and a seeded simulator that turns the answer into a score in [0, 1]. Scoring costs no tokens and is repeatable: the same answer and seed always give the same score. Answers are data interpreted by the simulator; nothing a model writes is executed.
+
+| Task | The answer sets | The simulator plays |
+| --- | --- | --- |
+| `adaptive-opponent` | base effort, gain, key-round effort, window | 30 players of different skill x 100 card matches; scores the share kept at a 40-60% win rate times how seriously key rounds were played |
+| `pity-curve` | base rate, soft pity start, ramp, hard pity | pulls until 4000 rare drops; scores pace, early luck and absence of droughts |
+| `rating-schedule` | initial K, final K, games to settle | 3000 rated matches among 60 players; scores prediction error between a coin flip and an oracle |
+
+- **Samples.** `canary run --lane L` asks a lane for N answers per task (each in an empty scratch folder under `.trefoil/canary/`), `canary score FILE` takes recorded answers. A reply that holds no usable answer is a valid sample with score 0; an agent run that fails (CLI missing, quota, timeout) records nothing, because it says nothing about the model.
+- **History** (tables `canary_runs`, `canary_samples`): every run keeps task, model identifier, settings, seed, source (`lane` or `recorded`) and each sample's answer and score.
+- **Report** (`analyzer.History.report`): per model and task, the latest run's mean with a seeded percentile-bootstrap confidence interval, next to the pooled interval of all earlier runs of the same model.
+- **Regression rule** (`stats.compare`): `regression` only when both sides have at least `min_samples` samples and the latest interval lies entirely below the history's. Otherwise `no clear change`, `not enough samples`, `no history yet` or `improvement`. `canary report` exits 1 only on a regression.
+
+## 14. Testing strategy
+
+- Everything runs offline under `uv run pytest`: `FakeBackend` for hardware, `FakeAdapter` for agents, in-memory or temp-dir SQLite, temp git repositories created by the tests themselves.
+- Vendor CLI adapters are tested against stub executables written by the tests into a temp directory (never the real CLIs).
+- Transcript tests read only `tests/fixtures/`, which holds synthetic data.
+- No test opens a socket or imports `pynvml` hardware calls; the NVML probe is tested through an injected fake module.
+- Each requirement in the v1 definition of done has a named test (listed in `STATUS.md`).
