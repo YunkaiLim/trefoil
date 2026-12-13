@@ -69,6 +69,8 @@ def shape_of(command: str) -> Shape | None:
     """The shape of a plain command, or None when it needs a shell or cannot be parsed."""
     if "\n" in command or "\x00" in command or "[REDACTED" in command:
         return None
+    if "\\" in command:
+        return None  # an escape or a Windows path: splitting it the POSIX way could change its meaning
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:

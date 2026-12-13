@@ -48,6 +48,8 @@ def test_commands_that_need_a_shell_are_not_mined():
         "echo `date`",
         "cd src; ls",
         "echo 'unterminated",
+        "type C:\\Users\\fixture\\notes.txt",
+        "grep foo\\ bar file.txt",
         "",
     ):
         assert shape_of(command) is None, command
