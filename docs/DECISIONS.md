@@ -84,3 +84,22 @@ A job admitted a moment ago has not allocated its memory yet, so the next readin
 ## D17. Default concurrency limits
 
 The requirements give two examples: "at most one `gpu-heavy` job, a few `light` jobs". The defaults are `gpu-heavy = 1`, `browser = 1`, `cpu-heavy = 1`, `light = 4`. `browser` and `cpu-heavy` default to 1 because that is the careful end of "configurable"; every limit is a key under `[limits]` in `trefoil.toml`.
+
+## D18. The agent's part of a handoff packet comes from a report block
+
+The requirements want a fixed-format packet "written at the end of each task". Trefoil writes it, not the agent, so the format cannot drift. The prompt asks the agent to end with a block between `<<<TREFOIL-REPORT` and `TREFOIL-REPORT>>>` holding *Done*, *Not done* and *Pitfalls*. *Evidence* is always written by Trefoil from the gate results, so an agent cannot claim passes there. Headings inside the agent's text are flattened to bold text so they cannot add, repeat or reorder packet sections. If the agent writes no block, the packet says so instead of guessing. A packet is written for every finished job (`done`, `needs-work`, `failed`), because the next agent needs to know about a failure too. Only a `done` job triggers `handoff_to`.
+
+## D19. `handoff_to` is resolved like a Markdown link
+
+`handoff_to: review.md` is looked up next to the card that names it first, then from the project root. `trefoil submit` loads the whole chain up front and refuses a missing card, an invalid card, an unknown lane or a loop, so a mistake is found before an hour of agent time is spent rather than after.
+
+## D20. Hygiene judges only what the project itself defines
+
+A "reference to a file or command that no longer exists" is checked for: file paths, `@import` lines, `npm|pnpm|yarn|bun run <script>` against `package.json`, `make <target>` against the Makefile, and scripts passed to an interpreter (`python scripts/x.py`). Programs on `PATH` are not checked: they differ per machine, so "`uv` is not installed here" says nothing about whether the instruction is stale, and the result would change from one machine to the next. Spans with placeholders (`<name>`, `*`, `$VAR`) are skipped.
+
+The only automatic fix is removing a duplicate list item inside one file. Duplicates across files are reported without a fix (each file may be read without the other), and so are numbered items (removing one renumbers the rest, and other text may cite the numbers). Contradiction and missing-reason findings are word-level heuristics that point a person at candidates; they are never auto-fixed.
+
+## D21. A freshly built map section is stamped at the commit it was scanned from
+
+`trefoil map build` writes sections from a repository scan and stamps them with today's date and the current commit: at that moment the listing is true. `map status` then marks a section stale when any path it describes has changed since that commit (committed or not). `map verify` restamps after a person has checked the text. Without git, staleness is reported as `unknown`, never guessed.
+
