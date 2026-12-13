@@ -10,10 +10,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from trefoil import __version__, doctor
+from trefoil import __version__, doctor, handoff, hygiene, projectmap
 from trefoil.adapters import AgentAdapter, build_adapters
 from trefoil.cards import CardError, load_card
-from trefoil.config import Config, ConfigError, find_root, load_config
+from trefoil.config import Config, ConfigError, find_root, load_config, load_extension_table
 from trefoil.hardware import HardwareBackend, SystemBackend
 from trefoil.jobqueue import DONE, FAILED, FINAL_STATES, NEEDS_WORK, QUEUED, RUNNING, Job, JobNotFound, JobQueue
 from trefoil.procs import is_alive
@@ -34,6 +34,14 @@ class Services:
     clock: Clock = utcnow
     out: TextIO | None = None
     err: TextIO | None = None
+    confirm: Callable[[str], bool] | None = None  # asks the user a yes/no question
+
+
+def _ask_on_terminal(question: str) -> bool:
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in {"y", "yes"}
+    except EOFError:
+        return False
 
 
 class _Context:
@@ -76,6 +84,38 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--json", action="store_true", help="machine-readable output")
     doc.set_defaults(handler=_doctor)
 
+    packets = commands.add_parser("handoff", help="show or check handoff packets")
+    packet_commands = packets.add_subparsers(dest="handoff_command", required=True, metavar="ACTION")
+    show = packet_commands.add_parser("show", help="print the packet a job left")
+    show.add_argument("job", metavar="JOB", help="job id (a unique prefix is enough)")
+    show.set_defaults(handler=_handoff_show)
+    check = packet_commands.add_parser("check", help="check that a file is a valid handoff packet")
+    check.add_argument("file", metavar="FILE")
+    check.set_defaults(handler=_handoff_check)
+
+    maps = commands.add_parser("map", help="build and maintain the project map")
+    map_commands = maps.add_subparsers(dest="map_command", required=True, metavar="ACTION")
+    build = map_commands.add_parser("build", help="add missing sections from a repository scan; existing text is kept")
+    build.set_defaults(handler=_map_build)
+    map_status = map_commands.add_parser("status", help="list sections whose files changed since they were verified")
+    map_status.set_defaults(handler=_map_status)
+    cut = map_commands.add_parser("slice", help="print sections by id or layer")
+    cut.add_argument("names", nargs="+", metavar="NAME", help="section id or layer name")
+    cut.set_defaults(handler=_map_slice)
+    verify = map_commands.add_parser("verify", help="mark sections as checked today at the current commit")
+    verify.add_argument("names", nargs="*", metavar="NAME", help="section id or layer name")
+    verify.add_argument("--all", action="store_true", help="every section")
+    verify.set_defaults(handler=_map_verify)
+
+    lint = commands.add_parser("hygiene", help="lint instruction files, skills and workflows")
+    lint_commands = lint.add_subparsers(dest="hygiene_command", required=True, metavar="ACTION")
+    lint_check = lint_commands.add_parser("check", help="report findings and propose fixes as a diff; writes nothing")
+    lint_check.add_argument("--json", action="store_true", help="machine-readable output")
+    lint_check.set_defaults(handler=_hygiene_check)
+    lint_apply = lint_commands.add_parser("apply", help="show the proposed diff and apply it after you confirm")
+    lint_apply.add_argument("--yes", action="store_true", help="apply without asking (you have read the diff)")
+    lint_apply.set_defaults(handler=_hygiene_apply)
+
     return parser
 
 
@@ -95,7 +135,7 @@ def main(argv: Sequence[str] | None = None, services: Services | None = None) ->
         for problem in exc.problems:
             print(f"  - {problem}", file=err)
         return EXIT_USAGE
-    except JobNotFound as exc:
+    except (JobNotFound, projectmap.MapError, hygiene.HygieneError) as exc:
         print(f"trefoil: {exc}", file=err)
         return EXIT_USAGE
 
@@ -122,6 +162,11 @@ def _submit(ctx: _Context) -> int:
             known = ", ".join(sorted(ctx.config.lanes))
             ctx.complain(f"{raw}: unknown lane {card.lane!r} (configured lanes: {known})")
             continue
+        problem = _handoff_problem(ctx, path, card)
+        if problem:
+            failed = True
+            ctx.complain(f"{raw}: {problem}")
+            continue
         loaded.append((path, card, card.role or lane.role))
     if failed:
         ctx.complain("nothing was queued")
@@ -130,6 +175,25 @@ def _submit(ctx: _Context) -> int:
         job = ctx.queue.submit(card, role=role, card_path=_relative(path, ctx.config.root))
         ctx.say(f"queued {job.id}  {card.resource_class}  {card.lane}  {card.goal}")
     return EXIT_OK
+
+
+def _handoff_problem(ctx: _Context, path: Path, card) -> str:
+    """Why this card's ``handoff_to`` cannot work, or ''. Found now, not after the job has run."""
+    seen = {path.resolve()}
+    current_path, current = path, card
+    while current.handoff_to:
+        following = handoff.resolve_next_card(ctx.config.root, str(current_path.resolve()), current.handoff_to)
+        if following.resolve() in seen:
+            return f"handoff_to forms a loop through {following}"
+        seen.add(following.resolve())
+        try:
+            current = load_card(following)
+        except CardError as exc:
+            return f"handoff_to {current.handoff_to!r} is not a valid task card: " + "; ".join(exc.problems)
+        if ctx.config.lane(current.lane) is None:
+            return f"handoff_to {following}: unknown lane {current.lane!r}"
+        current_path = following
+    return ""
 
 
 def _relative(path: Path, root: Path) -> str:
@@ -160,9 +224,15 @@ def _status(ctx: _Context) -> int:
     if not ctx.args.all and len(closed) > _RECENT_FINISHED:
         hidden = len(closed) - _RECENT_FINISHED
         closed = closed[-_RECENT_FINISHED:]
+    handed_to = {job.handoff_from: job.id for job in jobs if job.handoff_from}
     rows = [("ID", "STATE", "CLASS", "LANE", "GOAL", "NOTE")]
     for job in closed + open_jobs:
-        rows.append((job.id, job.state, job.resource_class, job.lane, _clip(job.card.goal, 40), _note(job, now)))
+        note = _note(job, now)
+        if job.id in handed_to:
+            note += f"; handed off to {handed_to[job.id]}"
+        elif job.handoff_from and job.state == QUEUED and not job.hold_reason:
+            note += f"; continues {job.handoff_from}"
+        rows.append((job.id, job.state, job.resource_class, job.lane, _clip(job.card.goal, 40), note))
     widths = [max(len(row[column]) for row in rows) for column in range(5)]
     for row in rows:
         ctx.say("  ".join(cell.ljust(width) for cell, width in zip(row[:5], widths)) + "  " + row[5])
@@ -276,6 +346,124 @@ def _doctor(ctx: _Context) -> int:
         ctx.say(json.dumps(report.to_dict(), indent=2))
     else:
         ctx.say(doctor.render(report))
+    return EXIT_OK
+
+
+# -- handoff ----------------------------------------------------------------------
+
+
+def _handoff_show(ctx: _Context) -> int:
+    job = ctx.queue.get(ctx.args.job)
+    path = handoff.packet_path(ctx.config.job_dir(job.id))
+    if not path.is_file():
+        ctx.complain(f"trefoil: job {job.id} ({job.state}) has no handoff packet yet; one is written when a job finishes")
+        return EXIT_PROBLEMS
+    ctx.say(path.read_text(encoding="utf-8").rstrip("\n"))
+    return EXIT_OK
+
+
+def _handoff_check(ctx: _Context) -> int:
+    try:
+        packet = handoff.read_packet(Path(ctx.args.file))
+    except handoff.PacketError as exc:
+        ctx.complain(f"{exc.source}: not a valid handoff packet:")
+        for problem in exc.problems:
+            ctx.complain(f"  - {problem}")
+        return EXIT_PROBLEMS
+    ctx.say(f"valid handoff packet: job {packet.job} ({packet.state}), lane {packet.lane}, role {packet.role}")
+    return EXIT_OK
+
+
+# -- map ---------------------------------------------------------------------------
+
+
+def _map_settings(ctx: _Context) -> projectmap.MapSettings:
+    return projectmap.MapSettings.from_table(load_extension_table(ctx.config.root, "map"))
+
+
+def _require_map(ctx: _Context, settings: projectmap.MapSettings) -> projectmap.ProjectMap:
+    project_map = projectmap.load_map(ctx.config.root, settings)
+    if project_map is None:
+        raise projectmap.MapError(f"no project map at {settings.path}; create one with: trefoil map build")
+    return project_map
+
+
+def _map_build(ctx: _Context) -> int:
+    settings = _map_settings(ctx)
+    project_map, added = projectmap.build(ctx.config.root, settings, ctx.services.clock().date())
+    if not added:
+        ctx.say(f"{settings.path} already has every section the scan suggests; nothing was changed")
+        return EXIT_OK
+    projectmap.save_map(ctx.config.root, settings, project_map)
+    ctx.say(f"wrote {settings.path}: added {len(added)} section(s): " + ", ".join(added))
+    ctx.say("The new sections are a file listing. Add the parts only a person knows, then run: trefoil map verify")
+    return EXIT_OK
+
+
+def _map_status(ctx: _Context) -> int:
+    settings = _map_settings(ctx)
+    results = projectmap.status(ctx.config.root, _require_map(ctx, settings), settings.path)
+    width = max((len(item.section.id) for item in results), default=2)
+    for item in results:
+        verified = item.section.verified or "never"
+        ctx.say(f"{item.section.id:<{width}}  {item.state:<7}  verified {verified}  {item.detail}")
+    stale = [item for item in results if item.state != "fresh"]
+    if stale:
+        ctx.say(f"{len(stale)} section(s) need a look. After checking one, run: trefoil map verify ID")
+        return EXIT_PROBLEMS
+    return EXIT_OK
+
+
+def _map_slice(ctx: _Context) -> int:
+    settings = _map_settings(ctx)
+    chosen, missing = _require_map(ctx, settings).select(ctx.args.names)
+    if missing:
+        ctx.complain("trefoil: no such section or layer: " + ", ".join(missing))
+        return EXIT_USAGE
+    ctx.say(projectmap.slice_text(chosen))
+    return EXIT_OK
+
+
+def _map_verify(ctx: _Context) -> int:
+    settings = _map_settings(ctx)
+    project_map = _require_map(ctx, settings)
+    if ctx.args.all == bool(ctx.args.names):
+        ctx.complain("trefoil: name the sections you checked, or pass --all")
+        return EXIT_USAGE
+    names = [section.id for section in project_map.sections] if ctx.args.all else ctx.args.names
+    updated, ids = projectmap.verify(ctx.config.root, project_map, names, ctx.services.clock().date())
+    projectmap.save_map(ctx.config.root, settings, updated)
+    ctx.say(f"marked as verified today: " + ", ".join(ids))
+    return EXIT_OK
+
+
+# -- hygiene -----------------------------------------------------------------------
+
+
+def _hygiene_report(ctx: _Context) -> hygiene.Report:
+    settings = hygiene.HygieneSettings.from_table(load_extension_table(ctx.config.root, "hygiene"))
+    return hygiene.check(ctx.config.root, settings)
+
+
+def _hygiene_check(ctx: _Context) -> int:
+    report = _hygiene_report(ctx)
+    ctx.say(report.to_json() if ctx.args.json else hygiene.render(report))
+    return EXIT_PROBLEMS if report.findings else EXIT_OK
+
+
+def _hygiene_apply(ctx: _Context) -> int:
+    report = _hygiene_report(ctx)
+    if not report.fixes:
+        ctx.say("Nothing to apply: the check proposes no changes.")
+        return EXIT_OK
+    ctx.say(report.diff.rstrip("\n"))
+    if not ctx.args.yes:
+        confirm = ctx.services.confirm or _ask_on_terminal
+        if not confirm(f"Apply these changes to {len(report.fixes)} file(s)?"):
+            ctx.say("Nothing was changed.")
+            return EXIT_OK
+    written = hygiene.apply(ctx.config.root, report)
+    ctx.say("updated: " + ", ".join(written))
     return EXIT_OK
 
 
