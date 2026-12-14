@@ -53,7 +53,7 @@ HARDWARE = "hardware limit"
 UNSAFE_GROUPS = (HARD_LIMIT, HARD_CAP, HARDWARE)
 _GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (HARD_LIMIT, re.compile(r"hard-limit \[")),
-    (HARD_CAP, re.compile(r"max_parallel \S+ reached|limit reached \(\d+/\d+ running\)|^effort-cap:|refused by a guard: effort-cap")),
+    (HARD_CAP, re.compile(r"max_parallel \S+ reached|scaled cap \d+ reached|limit reached \(\d+/\d+ running\)|^effort-cap:|refused by a guard: effort-cap")),
     (HARDWARE, re.compile(
         r"free RAM|RAM at \d|push RAM|MB of RAM|free VRAM|VRAM at \d|used VRAM|push VRAM|CPU|free disk|"
         r"GPU \d+ at \d|GPU \d+ drawing")),

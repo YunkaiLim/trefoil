@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from trefoil import danger, ordering, routing, seats
+from trefoil import agreement, danger, ordering, routing, seats
 from trefoil.guards import BUILTIN_GUARDS, context_from_dict, evaluate, write_targets
 from trefoil.config import ConfigError
 from trefoil.executors import PueueClient
@@ -240,3 +240,10 @@ def test_a_forbidden_write_is_not_a_write_target(line):
 def test_a_write_after_a_prohibition_in_the_same_clause_still_counts():
     assert write_targets("Do not edit `src/core.py`, write `out/notes.md` instead.") == ["out/notes.md"]
     assert write_targets("Write `out/a.md`, not the log.") == ["out/a.md"]
+
+
+# C12: gov agreement filed the scaled-cap hold under "other", so the queue starting a task past
+# a lane's memory-scaled cap did not count as breaking a limit reality must keep.
+def test_a_scaled_cap_hold_is_a_hard_cap_in_agreement():
+    reason = "lane codex scaled cap 1 reached (max_parallel 2; [lanes.codex.scale] follows free memory)"
+    assert agreement.reason_group([reason]) == (agreement.HARD_CAP, True)
