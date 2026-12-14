@@ -976,6 +976,7 @@ class Governor:
             return replace(base, reasons=tuple(refusals), notes=tuple(notes))
 
         reasons: list[str] = []
+        slot_counts: list[str] = []  # the reasons a free lane or group slot would clear
         if reading is None:
             reasons.append("no hardware reading; nothing is released without one")
         group = snapshot.groups.get(task.group)
@@ -984,12 +985,13 @@ class Governor:
         if group is not None and group.parallel:
             in_group = tick.group_count(task.group, except_id=task.id)  # running and starting tasks; paused ones do not run
             if in_group >= group.parallel:
-                reasons.append(f"group {task.group} runs {in_group} of its {group.parallel} parallel tasks")
+                slot_counts.append(f"group {task.group} runs {in_group} of its {group.parallel} parallel tasks")
         if not paused:
             reasons.extend(tick.dependency_reasons(task))
-        reasons.extend(cap_reasons(tick.view(task), tick.views_except(task.id), self.config, tick.now, tick.finished_runs))
+        slot_counts.extend(cap_reasons(tick.view(task), tick.views_except(task.id), self.config, tick.now, tick.finished_runs))
         if lane in tick.released_lanes:
-            reasons.append(f"lane {lane} already released task {tick.released_lanes[lane]} in this pass")
+            slot_counts.append(f"lane {lane} already released task {tick.released_lanes[lane]} in this pass")
+        reasons.extend(slot_counts)
         waiting = [str(other) for other in tick.waiting_resume.get(lane, ()) if other != task.id]
         if not paused and waiting:
             reasons.append(f"lane {lane} resumes paused task{'s' if len(waiting) > 1 else ''} {', '.join(waiting)} "
@@ -1022,6 +1024,11 @@ class Governor:
         notes.extend(note for note in fit.notes if reading is not None or not note.startswith("hardware"))
         reasons.extend(guard_holds)
         if reasons:
+            if paused and any(reason not in slot_counts for reason in reasons):
+                # it waits for more than a free slot (a lock, a named slot, the hardware), so a slot
+                # freed in its lane would not let it resume: it does not hold new work back meanwhile
+                tick.stop_waiting(task.id, lane)
+                notes.append("it waits for more than a free lane slot, so new work in its lane may start meanwhile")
             return replace(base, action=HOLD, reasons=tuple(reasons), notes=tuple(notes))
         tick.released_lanes[lane] = task.id
         return replace(base, action=RELEASE, via=_RELEASE_VIA[task.status], notes=tuple(notes))
@@ -1349,7 +1356,9 @@ class _TickState:
 
     A paused task holds no group or lane slot and no named resource slot: it does not run.
     A paused task the governor may resume is resumed before anything new starts in its lane
-    (``waiting_resume``), so the running count never passes a cap once it runs again."""
+    (``waiting_resume``), so the running count never passes a cap once it runs again. That holds
+    only while a free slot is all it waits for: one held by a lock, a named slot or the hardware
+    could not use a freed lane slot, so it stops holding new work back until that clears."""
 
     def __init__(self, governor: Governor, now: datetime, by_id: Mapping[int, ExternalTask],
                  profiles: Mapping[int, TaskProfile], groups: Mapping[str, GroupState]):
@@ -1374,6 +1383,10 @@ class _TickState:
 
     def resumed(self, task_id: int, lane: str) -> None:
         """A paused task was resumed in this pass: it no longer holds back new releases in its lane."""
+        self.stop_waiting(task_id, lane)
+
+    def stop_waiting(self, task_id: int, lane: str) -> None:
+        """The paused task no longer holds back new releases in its lane in this pass."""
         waiting = self.waiting_resume.get(lane, [])
         if task_id in waiting:
             waiting.remove(task_id)

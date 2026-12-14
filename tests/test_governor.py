@@ -881,7 +881,7 @@ def test_a_resume_goes_before_new_work_and_the_cap_holds_across_both(root, clock
     assert len(pueue.running()) == 2 and gov.tick("run").released == ()
 
 
-def test_new_work_waits_while_a_paused_task_waits_to_resume_in_its_lane_only(root, clock):
+def test_a_paused_task_held_by_more_than_a_slot_does_not_hold_its_lane_back(root, clock):
     pueue = FakePueue(clock, {"agents": 3, "writers": 2})
     lock = root / "engine.lock"
     lock.write_text("777|outside-tool|2026-01-05T11:00:00Z", encoding="utf-8")
@@ -893,9 +893,24 @@ def test_new_work_waits_while_a_paused_task_waits_to_resume_in_its_lane_only(roo
                    lock_specs=[LockSpec("engine", lock, PID_OWNER_ISO)], pid_alive=lambda pid: True, paused_by_governor=[1])
     result = gov.tick("shadow")
     assert result.decision(1).reasons == ("lock engine is held by 'outside-tool' since 2026-01-05 11:00 UTC",)
-    assert result.decision(2).reasons == ("lane codex resumes paused task 1 before it releases new work",)
-    assert result.released == (3,)  # another lane is not held back
+    # a free lane slot would not let task 1 resume (the lock would still be held), so new work may start
+    assert "new work in its lane may start meanwhile" in " ".join(result.decision(1).notes)
+    assert result.released == (2, 3)
     lock.unlink()
     second = gov.tick("shadow")
-    assert second.released == (1, 3)
+    assert second.released == (1, 3)  # once only a slot is missing, the resume goes first again
     assert second.decision(2).reasons == ("lane codex already released task 1 in this pass",)
+
+
+def test_a_paused_task_waiting_on_a_named_slot_lets_other_work_use_the_lane(root, clock):
+    pueue = FakePueue(clock, {"agents": 3})
+    pueue.add(1, "Running", folder=folder(root, "r1", ["slot:gpu-heavy"]), started=clock() - timedelta(hours=1), root=root)
+    pueue.add(2, "Paused", folder=folder(root, "p2", ["slot:gpu-heavy"]), started=clock() - timedelta(hours=2), root=root)
+    pueue.add(3, folder=folder(root, "light"), root=root)
+    pueue.add(4, folder=folder(root, "heavy", ["slot:gpu-heavy"]), root=root)
+    gov = governor(root, clock, pueue, groups={"agents": "codex"}, lanes={"codex": {"max_parallel": 3}},
+                   paused_by_governor=[2])
+    result = gov.tick("shadow")
+    assert "slot gpu-heavy is full" in " ".join(result.decision(2).reasons)
+    assert result.released == (3,)  # light work uses the free lane slot
+    assert "slot gpu-heavy is full" in " ".join(result.decision(4).reasons)  # it does not jump the paused task
