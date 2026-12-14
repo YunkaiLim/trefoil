@@ -19,6 +19,7 @@ import json
 import math
 import re
 import subprocess
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, tzinfo
@@ -55,6 +56,7 @@ LOG_FILE = "governor.jsonl"
 SEEN_FILE = "governor_seen.json"  # finished tasks whose outcome run mode already handled
 SHADOW_SEEN_FILE = "governor_seen.shadow.json"  # the same for shadow mode, so shadow never uses up run's outcomes
 RESUMED_FILE = "governor_resumed.json"  # paused_by_governor ids already resumed once; never resumed again
+SCALE_FILE = "governor_scale.json"  # mode -> lane -> the cap its [lanes.X.scale] bands set last
 SUCCEEDED_FILE = "governor_succeeded.json"  # tasks seen ending with success, for `after` once the queue cleaned them
 SUCCEEDED_KEEP = 5000  # the newest entries kept in SUCCEEDED_FILE
 HOLDS_READ_LIMIT = 2 * 1024 * 1024  # bytes of the decision log read to restore lane holds at start
@@ -676,6 +678,26 @@ LaneHoldSink = Callable[[str, datetime], None]  # persists a lane hold (run mode
 
 
 @dataclass(frozen=True)
+class ScaleChange:
+    """A lane cap set by its ``[lanes.X.scale]`` bands, with the averaged reading behind it."""
+
+    lane: str
+    previous: int | None  # None: the first cap this governor set for the lane
+    cap: int
+    max_parallel: int
+    why: str
+    readings: Mapping[str, float | None]
+
+    def describe(self) -> str:
+        start = "starts at" if self.previous is None else f"{self.previous} ->"
+        return f"lane {self.lane} cap {start} {self.cap} (max_parallel {self.max_parallel}): {self.why}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"lane": self.lane, "previous": self.previous, "cap": self.cap, "max_parallel": self.max_parallel,
+                "why": self.why, **{key: (round(value) if value is not None else None) for key, value in self.readings.items()}}
+
+
+@dataclass(frozen=True)
 class TickResult:
     mode: str
     at: datetime
@@ -685,6 +707,7 @@ class TickResult:
     notes: tuple[str, ...] = ()
     outcomes: tuple[Outcome, ...] = ()  # finished tasks seen for the first time
     reading: HardwareReading | None = None  # the hardware reading this tick decided on
+    scale_changes: tuple[ScaleChange, ...] = ()  # lane caps that [lanes.X.scale] changed this tick
 
     @property
     def released(self) -> tuple[int, ...]:
@@ -800,6 +823,11 @@ class Governor:
         self.resumed_path = self.log_path.parent / RESUMED_FILE
         self.succeeded_path = self.log_path.parent / SUCCEEDED_FILE
         self._succeeded: dict[str, str] | None = None  # task id -> end time of tasks seen ending with success
+        self.scale_path = self.log_path.parent / SCALE_FILE
+        self._scale_caps: dict[str, dict[str, int]] | None = None  # mode -> lane -> current scaled cap
+        self._memory: deque[dict[str, float | None]] = deque(maxlen=config.hardware.cpu_samples)
+        self._scale_set: dict[str, int] = {}  # group -> the parallel the scaling last set (run mode)
+        self._scale_owner: dict[str, int] = {}  # group -> its parallel before the scaling first lowered it (0 = unlimited)
         self._seen: dict[str, dict[str, str]] = {}  # mode -> task id -> end time of finished tasks already handled
         self._lane_holds: dict[str, tuple[datetime, str]] = {}  # lane -> (until, why), from finished tasks
         self._holds_restored = False
@@ -868,6 +896,9 @@ class Governor:
         else:
             notes.extend(self._parallel_drift(groups))
         reading = self._read_hardware(errors)
+        scale_changes, scale_caps = self._scale(mode, reading)
+        if mode == RUN:
+            self._apply_scale(scale_caps, groups, actions, errors, notes)
         locks = read_locks(self.lock_specs, now, self._pid_alive, self._local_tz)
         self._restore_holds(mode, now, errors)
 
@@ -878,6 +909,7 @@ class Governor:
         self._note_succeeded(tasks)
         tick = _TickState(self, now, by_id, profiles, groups)
         tick.order = self._ordering(tasks, profiles, notes)
+        tick.scale_caps = scale_caps
         shared = (tuple(tasks), MappingProxyType(dict(locks)), MappingProxyType(dict(groups)), MappingProxyType(profiles),
                   tuple(task.id for task in tasks if task.status == RUNNING))
 
@@ -941,7 +973,7 @@ class Governor:
             decisions.append(decision)
             taken[task.id] = done
         result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes),
-                            reading)
+                            reading, tuple(scale_changes))
         self._log_tick(result, taken, by_id)
         return result
 
@@ -1051,7 +1083,15 @@ class Governor:
         if not paused:
             reasons.extend(tick.dependency_reasons(task))
             reasons.extend(self._after_reasons(task, tick))
-        slot_counts.extend(cap_reasons(tick.view(task), tick.views_except(task.id), self.config, tick.now, tick.finished_runs))
+        others = tick.views_except(task.id)
+        slot_counts.extend(cap_reasons(tick.view(task), others, self.config, tick.now, tick.finished_runs))
+        scaled = tick.scale_caps.get(lane)
+        lane_config = self.config.lane(lane)
+        if scaled is not None and lane_config is not None and lane_config.max_parallel and scaled < lane_config.max_parallel:
+            in_lane = sum(other.lane == lane for other in others)
+            if in_lane >= scaled:
+                slot_counts.append(f"lane {lane} scaled cap {scaled} reached (max_parallel {lane_config.max_parallel}; "
+                                   f"[lanes.{lane}.scale] follows free memory)")
         if lane in tick.released_lanes:
             slot_counts.append(f"lane {lane} already released task {tick.released_lanes[lane]} in this pass")
         reasons.extend(slot_counts)
@@ -1432,6 +1472,101 @@ class Governor:
             if key not in live:
                 del self._running_profiles[key]
 
+    # -- lane caps that follow free memory ([lanes.X.scale]) ------------------------
+
+    def _scaled(self, lane_name: str) -> bool:
+        lane = self.config.lane(lane_name)
+        return lane is not None and lane.scale is not None
+
+    def _scale_lanes(self) -> dict[str, Any]:
+        lanes = {}
+        for lane_name in dict.fromkeys(self.settings.groups.values()):
+            lane = self.config.lane(lane_name)
+            if lane is not None and lane.scale is not None:
+                lanes[lane_name] = lane.scale
+        return lanes
+
+    def _scale(self, mode: str, reading: HardwareReading | None) -> tuple[list[ScaleChange], dict[str, int]]:
+        """Each scaled lane's cap for this tick, from the readings averaged over the last
+        ``[hardware] cpu_samples`` ticks (a single noisy sample does not move it)."""
+        lanes = self._scale_lanes()
+        if not lanes:
+            return [], {}
+        if self._scale_caps is None:
+            data = _read_json(self.scale_path)
+            self._scale_caps = {}
+            if isinstance(data, Mapping):
+                for saved_mode, caps in data.items():
+                    if isinstance(caps, Mapping):
+                        self._scale_caps[str(saved_mode)] = {str(lane): int(cap) for lane, cap in caps.items()
+                                                             if isinstance(cap, int) and not isinstance(cap, bool)}
+        current = self._scale_caps.setdefault(mode, {})
+        if reading is not None:
+            free_vram = [gpu.vram_total_mb - gpu.vram_used_mb for gpu in reading.gpus if gpu.vram_total_mb > 0]
+            self._memory.append({"ram_free_mb": reading.ram_free_mb, "vram_free_mb": min(free_vram) if free_vram else None})
+        averaged: dict[str, float | None] = {}
+        for measure in ("ram_free_mb", "vram_free_mb"):
+            values = [sample[measure] for sample in self._memory if sample[measure] is not None]
+            averaged[measure] = sum(values) / len(values) if values else None
+        changes: list[ScaleChange] = []
+        for lane_name, lane_scale in lanes.items():
+            previous = current.get(lane_name)
+            if previous is not None and previous > lane_scale.max_parallel:
+                previous = None  # max_parallel was lowered since; decide afresh
+            if reading is None:  # no reading: keep the cap (nothing is released without a reading anyway)
+                if previous is None:
+                    current[lane_name] = lane_scale.start_cap
+                continue
+            decision = lane_scale.decide(previous, averaged)
+            if decision.cap != previous:
+                why = decision.why(averaged) if decision.band is not None else (
+                    "no band matches yet; it starts at the lowest band cap")
+                shown = {measure: averaged[measure] for measure in sorted(lane_scale.measures)}
+                changes.append(ScaleChange(lane_name, previous, decision.cap, lane_scale.max_parallel, why, shown))
+                current[lane_name] = decision.cap
+        if changes and self.record:
+            self._save_json(self.scale_path, self._scale_caps)
+        return changes, dict(current)
+
+    def _apply_scale(self, caps: Mapping[str, int], groups: dict[str, GroupState], actions: list[str],
+                     errors: list[str], notes: list[str]) -> None:
+        """Run mode: a scaled lane's group parallel follows its cap. Lowering only stops new
+        releases; running tasks go on (the governor never pauses or stops anything, D35). The
+        parallel is raised again only where the scaling lowered it, never above the group's
+        own earlier value, unless ``[governor] raise_parallel = true``."""
+        for group, lane in self.settings.groups.items():
+            cap, state = caps.get(lane), groups.get(group)
+            if cap is None or state is None:
+                continue
+            parallel = state.parallel
+            set_before = self._scale_set.get(group)
+            if set_before is not None and parallel != set_before:
+                notes.append(f"group {group} parallel was changed to {parallel or 'unlimited'} outside the governor; "
+                             f"the scaled cap for lane {lane} no longer raises it")
+                self._scale_set.pop(group, None)
+                self._scale_owner[group] = parallel
+                set_before = None
+            target = None
+            if parallel == 0 or parallel > cap:
+                target = cap
+                if set_before is None and group not in self._scale_owner:
+                    self._scale_owner[group] = parallel
+            elif parallel < cap:
+                owner = self._scale_owner.get(group, parallel)
+                ceiling = cap if owner == 0 or self.settings.raise_parallel else min(cap, owner)
+                if ceiling > parallel and (set_before is not None or self.settings.raise_parallel):
+                    target = ceiling
+            if target is None or target == parallel:
+                continue
+            try:
+                self.client.set_parallel(group, target)
+            except Exception as exc:
+                errors.append(f"parallel {group} {target} failed: {exc}")
+                continue
+            actions.append(f"parallel {group} {target}")
+            groups[group] = GroupState(state.status, target)
+            self._scale_set[group] = target
+
     def _lane_cap(self, lane_name: str) -> int | None:
         lane = self.config.lane(lane_name)
         return lane.max_parallel if lane is not None else None
@@ -1442,6 +1577,8 @@ class Governor:
         (REQUIREMENTS v1.1 item 2), unless ``[governor] raise_parallel = true``."""
         ok = True
         for group, lane in self.settings.groups.items():
+            if self._scaled(lane):
+                continue  # its parallel follows the scaled cap (_apply_scale)
             cap = self._lane_cap(lane)
             if cap is None:
                 notes.append(f"group {group}: lane {lane} has no max_parallel, so its parallel setting is left alone")
@@ -1470,7 +1607,7 @@ class Governor:
         drift = []
         for group, lane in self.settings.groups.items():
             cap, state = self._lane_cap(lane), groups.get(group)
-            if cap is None or state is None or state.parallel == cap:
+            if self._scaled(lane) or cap is None or state is None or state.parallel == cap:
                 continue
             if state.parallel and state.parallel < cap and not self.settings.raise_parallel:
                 continue  # an owner's lower limit; said once when run mode starts
@@ -1501,6 +1638,8 @@ class Governor:
             if action.startswith("parallel "):
                 group, value = action[len("parallel "):].rsplit(" ", 1)
                 records.append({"at": at, "mode": result.mode, "event": "parallel", "group": group, "value": int(value)})
+        for change in result.scale_changes:
+            records.append({"at": at, "mode": result.mode, "event": "scale", **change.to_dict()})
         for error in result.errors:
             records.append({"at": at, "mode": result.mode, "event": "error", "detail": error})
         for outcome in result.outcomes:
@@ -1614,6 +1753,7 @@ class _TickState:
         self.groups = groups
         self.released_lanes: dict[str, int] = {}
         self.order = _Ordering()
+        self.scale_caps: Mapping[str, int] = {}  # lane -> cap its [lanes.X.scale] bands set this tick
         self.started_ids: list[int] = []  # released in this pass (both modes)
         self.waiting_resume: dict[str, list[int]] = {}  # lane -> paused tasks to resume before any new release
         self._occupying: dict[int, Demands] = {}  # slots and locks in use, with the memory still to come
