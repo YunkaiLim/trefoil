@@ -334,7 +334,7 @@ def _gov_status(ctx: Any) -> int:
     ctx.say(f"last record: {last_tick.get('at')} ({last_tick.get('mode', '?')} mode)")
     table = [("TASK", "DECISION", "LANE", "STATUS", "AT", "WHY")]
     for row in ordered:
-        why = "; ".join(row.get("reasons") or []) or "; ".join(row.get("notes") or []) or row.get("evidence") or ""
+        why = "; ".join(_texts(row.get("reasons"))) or "; ".join(_texts(row.get("notes"))) or str(row.get("evidence") or "")
         decision = str(row.get("decision") or row.get("event") or "")
         if row.get("event") == "outcome" and row.get("class"):
             decision = f"{decision}:{row['class']}"
@@ -781,6 +781,16 @@ def _value(text: str) -> Any:
 
 def _minutes(value: float) -> timedelta:
     return timedelta(minutes=value)
+
+
+def _texts(value: object) -> list[str]:
+    """A log row's reasons or notes as text: a hand-edited or merged log may hold a string,
+    numbers or nothing there."""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value if item is not None and str(item)]
+    return []
 
 
 def _clip(text: str, width: int) -> str:

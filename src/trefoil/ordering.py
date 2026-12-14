@@ -158,37 +158,94 @@ class Aliases:
 
 
 def find_cycles(edges: Mapping[int, Sequence[int]]) -> dict[int, tuple[int, ...]]:
-    """Every task that lies on a cycle of ``after`` edges, mapped to one cycle through it
-    (``(a, b, a)`` for a waits for b waits for a)."""
+    """Every task that lies on a cycle of ``after`` edges, mapped to the shortest cycle
+    through it (``(a, b, a)`` for a waits for b waits for a). Iterative, so a long chain of
+    ``after`` links cannot reach Python's recursion limit."""
     on_cycle: dict[int, tuple[int, ...]] = {}
-    state: dict[int, int] = {}  # 1 = on the current path, 2 = done
-    path: list[int] = []
-
-    def visit(node: int) -> None:
-        state[node] = 1
-        path.append(node)
-        for nxt in edges.get(node, ()):
-            if state.get(nxt) == 1:
-                cycle = (*path[path.index(nxt):], nxt)
-                for member in cycle[:-1]:
-                    on_cycle.setdefault(member, _rotate(cycle, member))
-            elif state.get(nxt) is None and nxt in edges:
-                visit(nxt)
-        path.pop()
-        state[node] = 2
-
-    for node in sorted(edges):
-        if node not in state:
-            visit(node)
+    for component in _components(edges):
+        members = set(component)
+        if len(members) == 1:
+            node = component[0]
+            if node in edges.get(node, ()):
+                on_cycle[node] = (node, node)
+            continue
+        for node in sorted(members):
+            on_cycle[node] = _shortest_cycle(edges, node, members)
     return on_cycle
+
+
+def _components(edges: Mapping[int, Sequence[int]]) -> list[list[int]]:
+    """Strongly connected components of the graph (Tarjan's algorithm, with an explicit stack).
+    Only nodes that are keys of ``edges`` are followed."""
+    index: dict[int, int] = {}
+    low: dict[int, int] = {}
+    on_stack: set[int] = set()
+    stack: list[int] = []
+    found: list[list[int]] = []
+    counter = 0
+    for root in sorted(edges):
+        if root in index:
+            continue
+        work = [(root, iter(edges.get(root, ())))]
+        index[root] = low[root] = counter
+        counter += 1
+        stack.append(root)
+        on_stack.add(root)
+        while work:
+            node, successors = work[-1]
+            advanced = False
+            for nxt in successors:
+                if nxt not in edges:
+                    continue
+                if nxt not in index:
+                    index[nxt] = low[nxt] = counter
+                    counter += 1
+                    stack.append(nxt)
+                    on_stack.add(nxt)
+                    work.append((nxt, iter(edges.get(nxt, ()))))
+                    advanced = True
+                    break
+                if nxt in on_stack:
+                    low[node] = min(low[node], index[nxt])
+            if advanced:
+                continue
+            work.pop()
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+            if low[node] == index[node]:
+                component = []
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    component.append(member)
+                    if member == node:
+                        break
+                found.append(component)
+    return found
+
+
+def _shortest_cycle(edges: Mapping[int, Sequence[int]], start: int, members: set[int]) -> tuple[int, ...]:
+    """The shortest path from ``start`` back to itself inside one component (breadth first)."""
+    previous: dict[int, int] = {}
+    frontier = [start]
+    while frontier:
+        following = []
+        for node in frontier:
+            for nxt in edges.get(node, ()):
+                if nxt not in members:
+                    continue
+                if nxt == start:
+                    path = [node]
+                    while path[-1] != start:
+                        path.append(previous[path[-1]])
+                    return (*reversed(path), start)
+                if nxt not in previous:
+                    previous[nxt] = node
+                    following.append(nxt)
+        frontier = following
+    return (start, start)  # not reached: every member of a component of two or more lies on a cycle
 
 
 def describe_cycle(cycle: Sequence[int]) -> str:
     return " -> ".join(f"#{task_id}" for task_id in cycle)
-
-
-def _rotate(cycle: tuple[int, ...], start: int) -> tuple[int, ...]:
-    members = list(cycle[:-1])
-    index = members.index(start)
-    members = members[index:] + members[:index]
-    return (*members, start)

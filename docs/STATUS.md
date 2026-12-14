@@ -1,6 +1,30 @@
-# Trefoil handoff • 2026-12-14 (v1.1 governor mode, dogfood round 1)
+# Trefoil handoff • 2026-12-14 (v1.1 governor mode, production round 1)
 
-## Dogfood round 1
+## This session: issues #2 to #7 and #11
+
+One branch and one pull request per issue, stacked in this order, each against the one before (the lead retargets after merging): #2 CI matrix, #3 `gov agreement`, #4 `gov order` and `after` lists, #5 lane caps that follow free memory (`[lanes.X.scale]`), #6 memory danger alerts, #7 integration tests against a real pueue daemon, #11 the critique pass. Issues #8, #9 and #10 were dropped from this round by the owner.
+
+The critique pass (#11) tried to break governor mode, safety invariants first. Every finding is a test in `tests/test_critique.py`; the clear ones are fixed, one commit each:
+
+- **`after` cycles.** `ordering.find_cycles` missed members of a cycle that a shorter cycle shared, and recursed once per task (a long chain raised `RecursionError`). Now an iterative strongly-connected-components search with the shortest cycle through each member.
+- **Hard limits.** A brief that copied the hard-limits heading or marker exempted its own prose from the hard-limit search; now only a block made of the generated sentences and bullets is exempt. A hard limit written only in the task's command line or label was not checked; now it is.
+- **Scale caps.** A group with no parallel setting was not given the scaled cap; a saved cap outside the lane's allowed values (0, for example) was restored at start.
+- **Torn state files.** A torn `governor_resumed.json` let a listed paused task be resumed twice, and a torn seen file was read as "nothing seen" with no error; both now count as the safe reading and name the file in the tick's errors.
+- **`gov status`** crashed on a decision-log row whose reasons were not text.
+- **Danger alerts.** A `last_alert` in the future (a clock that stepped back) silenced alerts until the clock caught up.
+- **Config bounds.** `warmup_seconds` and `danger_cooldown_minutes` too large for the clock arithmetic crashed every tick; they are bounded to one day and one week.
+- **Brief scope.** "Do not modify x", "Never edit x", "不要修改 x" counted x as a write target.
+- **`gov agreement`** filed a scaled-cap hold under "other", so reality breaking it did not count as unsafe.
+
+Design questions are in [PROPOSALS.md](PROPOSALS.md) P20 to P24, two of them pinned by strict-xfail tests (a VRAM-only GPU task takes no `gpu-heavy` slot; a forward clock step ends the warm-up early).
+
+Review changes the lead asked for on the PRs, made on their own branches:
+
+- **#3 (`gov agreement`).** Each tick writes the hardware reading it decided on as one `event: reading` line, skipped while it stays within a small step of the last one; the agreement report shows that reading next to each disagreement.
+- **#4 (order file).** The order file's `unlisted` key: `"hold"` (default) never releases a task the file does not list, so it cannot take a listed task's turn; `"after"` releases unlisted tasks once no listed task is still waiting. GOVERNOR.md 8.9 shows how a lead parks one task with a `HELD_*.txt` file and a `files_present` guard rule.
+- **#5 (lane scale).** Lower fast, raise slow: a lower cap applies at once, a higher one only after the averaged reading has asked for it for `raise_after_s` (default 600 s). Each `event: scale` line names the averaging window. A free-RAM trace with a 42 GB spike between two dips stays at cap 1.
+
+## Dogfood round 1 (before this session)
 
 The first `gov shadow` tick against a real production queue (three running, three paused and about nine stashed tasks in a group mapped to a lane with `max_parallel = 3`, RAM low) released nothing and refused every task. Five findings, each fixed in its own commit with regression tests:
 
@@ -23,6 +47,10 @@ The v1.1 owner requirements ([requirements](REQUIREMENTS.md), "v1.1 owner requir
 - **Shared changes from the module notes.** `JobQueue.hold_lane`, `PueueClient.log` (read only), `[quick]` registered as a config table, `hygiene.contradictions` made public for lint rule TF03, the `seats/` folder packaged into the wheel, `report` counts guard-refused (skipped) tasks as held with their reason, and the module notes' open readings moved to [PROPOSALS.md](PROPOSALS.md) P13-P19.
 
 ## Evidence
+
+This session: Linux, CPython 3.12, `uv run pytest`. Baseline on `lead/production-1` before the round: 1001 passed. After the critique pass and the lead's review changes on #3, #4 and #5: **1149 passed, 6 skipped (the integration tests), 2 xfailed (P20, P21)**, `ruff check .` clean. CI runs the suite on Linux and Windows for Python 3.11 and 3.12 (#2); the `Integration` workflow runs the six real-daemon tests on Linux and Windows against pueue 3.4.1 and 4.0.1, all green on #7.
+
+Earlier rounds (Windows 11, CPython 3.12, pytest 9):
 
 Windows 11, CPython 3.12, pytest 9, run with `uv run --no-sync python -m pytest -p no:cacheprovider -o addopts= -q --basetemp <temp> tests` and `GIT_CEILING_DIRECTORIES` set to the temp root.
 
@@ -48,6 +76,7 @@ Set `TREFOIL_PUEUE_REQUIRED=1` as well to make missing executables fail instead 
 
 ## Not done
 
+- P20 to P24 wait for the lead: GPU slot for VRAM-only tasks, a monotonic warm-up clock, keeping `gov run` alive when a tick raises, readings for paused and resumed tasks, and the hard-limits marker hash. Suspicions the critique pass did not reproduce: a race between a release and the queue's own scheduler around `stash`, a YAML alias bomb in a card's front matter, briefs longer than the 256 KB read limit, `EFFORT.txt` written before an enqueue that then fails, and one malformed task holding up the rest of a queue.
 - The offline suite still runs no real hardware or vendor CLI, and the fixes were not re-checked with a second shadow tick on the production queue. A real pueue daemon is covered only by the `integration` tests above (pueue 3.4.1 and 4.0.1).
 - pueue itself still counts a paused task against its group's parallel limit. When the governor enqueues a task while paused tasks exist, pueue may keep it queued; after the warm-up the governor starts it by id if the caps (counted from running tasks) allow. Not tested against a real daemon.
 - By design (dogfood request F2) a relative path in a brief passes the scope guard whenever a task folder or an absolute write-list entry is known; only absolute paths outside the list and `..` escapes are refused. Write lists of only relative globs with no task folder are still matched as written.
@@ -61,13 +90,15 @@ Set `TREFOIL_PUEUE_REQUIRED=1` as well to make missing executables fail instead 
 
 ## Pitfalls
 
+- The pull requests of this round are stacked. Retarget each to `lead/production-1` after the one below it merges; the branches were rebased on `lead/production-1` at 846d3a0.
+- Integration tests skip silently without `TREFOIL_PUEUE_DIR`; set `TREFOIL_PUEUE_REQUIRED=1` in CI so a missing binary fails.
 - Run `trefoil gov shadow --once` and `trefoil gov explain ID` before the first `gov run`. The built-in guards apply to external tasks: a brief without a time box, an absolute-clock time box, a round above the budget or a public action is skipped or held. Disable what a queue cannot meet in `[guards] disabled`.
 - Run mode writes `EFFORT.txt` and `EFFORT_REASON.txt` into task folders that lack them (`[governor] write_effort = false` turns that off). It never overwrites a file.
 - Shadow mode writes no routing outcomes and no guard proposals, and keeps quota lane holds in memory only; it has its own seen list, so `gov run` still handles what shadow saw. A first run of either mode marks already-finished tasks as seen and restores unexpired lane holds from the decision log.
 - A refused queued task is stashed in run mode; it stays stashed until the owner fixes the brief and the governor releases it. A stated effort above a cap is refused, not clamped: change `EFFORT.txt`.
 - `trefoil power full` cannot be confirmed from a script or an agent's shell: it needs an interactive terminal.
 - `cpu_percent` (default 90) still checks one sample next to the average; set it to 0 to rely on `cpu_avg_percent_max` (P16).
-- Only paused tasks listed in `paused_by_governor` are resumed, and each only once (`.trefoil/governor_resumed.json`). No paused task holds a group, lane or named resource slot; a listed one goes before new work, and its lane releases nothing new while it waits (a lock it cannot get keeps the lane waiting: take it out of the list to unblock). `pueue start` ignores the group's parallel limit, so the governor checks lane cap, group limit and group pause first.
+- Only paused tasks listed in `paused_by_governor` are resumed, and each only once (`.trefoil/governor_resumed.json`). No paused task holds a group, lane or named resource slot; a listed one goes before new work, and its lane releases nothing new while a free slot is all it waits for (one held by a lock, a named slot or the hardware lets new work start meanwhile). `pueue start` ignores the group's parallel limit, so the governor checks lane cap, group limit and group pause first.
 - The effort streak is counted from the decision log (`[guards] effort_streak_at = "release"`). Moving or deleting `.trefoil/governor.jsonl` resets it; set `"submit"` when the owner's submit tool enforces the rule.
 - The first report covers the last `[report] first_window_hours`; `trefoil report --all` still lists everything on record. A daemon restart that resets parallel shows as a note every tick; restart `gov run` to re-apply the caps. A group parallel below the lane cap is left alone unless `raise_parallel = true`.
 - Keep test scratch folders outside enclosing Git repositories, or set `GIT_CEILING_DIRECTORIES`; otherwise Git can find a parent repository and break listing-based tests.

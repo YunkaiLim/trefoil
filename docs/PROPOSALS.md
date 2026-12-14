@@ -163,3 +163,42 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **Observed.** Governor mode uses effort, guards, failures and routing; `trefoil submit` and `trefoil run` do not yet.
 
 **Proposal.** At submit: choose a missing tier with `effort.tier` and store its reasons, refuse on `effort.effort_problems`, `effort.streak_check` and `effort.fallback_check`, evaluate guards, lint seat briefs, and refuse a card `routing.blocking_limit` blocks. At claim: `effort.resolve_model` (hold without the approval file), and `FullPower.effective_effort`. After a run: `failures.classify` instead of substring matching (the default exhaustion list holds a bare `429`), routing outcomes after the gate, and the executor's preflight check. Optional card fields `allowed_writes`, `same_effort_reason`, `why`, `origin`, `owner_request`, `subject`, `kind` and `siblings` would let cards carry what governor mode reads from front matter.
+
+## P20. Let a task that wants a GPU take the gpu-heavy slot
+
+**Observed.** In governor mode the resource-class caps in `[limits]` are not read; the governor's capacities are `[resources.slots]`, where `gpu-heavy` defaults to 1. A task takes that slot only when it declares `slot:gpu-heavy`. A task that wants a GPU only through `vram_mb:N` (or the `gpu` flag) is checked against free VRAM but takes no slot, so two such tasks run together whenever VRAM allows. REQUIREMENTS.md says two `gpu-heavy` jobs run one after the other. The critique pass pins this with a strict-xfail test (`test_a_vram_amount_alone_takes_the_gpu_slot`).
+
+**Proposal.** Either count every task whose `Demands.wants_gpu` is true against the `gpu-heavy` slot, or say in GOVERNOR.md section 3 that only a declared `slot:gpu-heavy` serializes GPU work and that `[limits]` applies to the built-in worker only. The first is safer; the second keeps two light GPU jobs able to share a large card.
+
+## P21. Measure the warm-up on a monotonic clock
+
+**Observed.** A task counts as warming while `now - task.start < warmup_seconds`, on the wall clock. When the system clock steps forward between two ticks (a time sync step, or a resume with a corrected clock), a task that started seconds ago stops warming, its declared RAM and VRAM leave the projection before the reading shows them, and the next task is released past the free-memory floor. A backward step is safe (the task warms longer). Strict-xfail test: `test_a_just_started_task_keeps_its_warming_estimate[clock-steps-forward]`.
+
+**Proposal.** Give `Governor` an injectable monotonic clock (default `time.monotonic`), record the monotonic time when it first sees a task running (or releases it), and count the task as warming while either clock says it started less than `warmup_seconds` ago. Tests would pass a monotonic clock tied to `ManualClock`.
+
+## P22. Keep `gov run` alive when one tick raises
+
+**Observed.** `_gov_loop` catches `OSError` from the full-power sweep and from the periodic report, but an exception raised inside `governor.tick` (a bug, or an unexpected value from the queue) ends `gov run`. Nothing is killed, but nothing is released either until someone restarts it.
+
+**Proposal.** Catch `Exception` around `governor.tick`, log one error tick to `governor.jsonl` with the exception text, sleep and go on; stop only after the same error on N ticks in a row, with a clear message.
+
+## P23. Readings taken for paused and resumed tasks
+
+**Observed.** Three readings of D35 ("release only") that the code takes and the documents leave open:
+
+- A task paused on the governor's behalf is resumed with no guard, hard-limit, `after` or dependency check (GOVERNOR.md says the guards are not run again). A hard limit added to `[policy]` after the task was first released does not stop its resume.
+- A paused task the governor leaves alone (not in `paused_by_governor`) is not counted against lane, account or group caps, since it does not run. When the owner resumes it by hand, the lane can be over its cap until a task ends.
+- A hard-limit decline recorded in `routing.jsonl` is tied to the task folder, so a new task that reuses the folder name inherits the refusal.
+
+**Proposal.** Decide each one in DECISIONS.md. The safer readings are: check `[policy] hard_limits` again before a resume; count a paused task that is not the governor's against caps in a note only; tie a decline to the folder and its brief's hash.
+
+## P24. Readings the critique pass left as they are
+
+**Observed.**
+
+- The warm-up projection adds only declared amounts (`ram_mb`, `vram_mb`, or the `gpu-heavy` estimate for a GPU task with none). A task that declares nothing adds nothing while it warms.
+- A pueue task in the `Stashed` state with an `enqueue_at` time is started by pueue itself at that time, so it skips every check. The governor never stashes with a delay, so such a task is the owner's or another tool's.
+- A copied hard-limits marker block keeps its bullet lines exempt from the hard-limit search (the fix in this pass only exempts a block whose lines are the generated sentences and bullets). A forged bullet that is itself a limit's text is still read as the block.
+- The governor does not count a paused task against its group's parallel setting. Whether pueue does was not checked; the integration tests could check it against a real daemon.
+
+**Proposal.** For the marker block, store a hash of the limit texts in the marker and exempt the block only when the hash matches the current `[policy] hard_limits`. For the others, either document them in GOVERNOR.md or add a check, after the lead decides.

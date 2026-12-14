@@ -978,6 +978,13 @@ _PUBLIC_TARGET = re.compile(
 )
 _QUOTED = re.compile(r"「[^」]*」|『[^』]*』")
 _NEGATION = re.compile(r"(?i)\b(?:do not|don't|dont|never|not|no|without|must not|mustn't)\b|不要|别|禁止|不得|勿|不能|不可")
+# a write verb right after one of these is a prohibition ("Do not modify x", "Never edit x", "不要修改 x"):
+# the paths after it are fenced off, not write targets
+_NEGATED_BEFORE = re.compile(
+    r"(?i)\b(?:do\s+not|don't|dont|never|must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|without)"
+    r"\s+(?:[a-z]+\s+)?$"
+    r"|(?:不要|别|禁止|不得|勿|不能|不可|不准|不许)\s*$"
+)
 
 
 def _effort_missing(ctx: GuardContext) -> str | None:
@@ -1587,7 +1594,8 @@ def write_targets(brief: str, *, read_contexts: bool = True) -> list[str]:
     (write, create, save, output, add, update ...; 新建, 写入, 输出 ...). It is skipped in a read
     context: a Context / Read / See / References section or line (参考, 背景 ...), right after
     "from", "read", "see", "using" ..., or after a read cue (read, see, 参考 ...) in its clause
-    that no later write verb overrides.
+    that no later write verb overrides. A negated write verb ("Do not modify", "Never edit",
+    "不要修改" ...) fences the paths after it off: they are not targets.
 
     A path is a code span or a word with a directory separator that looks like a path: its
     last part has a file extension of 1-6 ASCII letters and digits (one letter at least), or it
@@ -1615,7 +1623,8 @@ def write_targets(brief: str, *, read_contexts: bool = True) -> list[str]:
         for clause in _SENTENCE.split(line):
             if not clause or not clause.strip():
                 continue
-            cues = sorted([(match.start(), True) for match in _WRITE_VERB.finditer(clause)]
+            cues = sorted([(match.start(), not _NEGATED_BEFORE.search(clause[:match.start()]))
+                           for match in _WRITE_VERB.finditer(clause)]
                           + [(match.start(), False) for match in _READ_VERB.finditer(clause)])
             for start, path in _paths(clause):
                 if _READ_BEFORE.search(clause[:start]):

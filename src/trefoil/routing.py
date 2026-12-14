@@ -39,6 +39,7 @@ from trefoil.seats import (
     LIMITS_MARKER,
     HardLimit,
     ensure_hard_limits,
+    hard_limits_block,
     hard_limits_from_table,
     inject_authorization,
 )
@@ -328,7 +329,7 @@ def blocking_limit(
     """``(limit name, reason)`` when a hard limit blocks the card, else ``None``: a limit
     pattern matches the card's text (outside any hard-limits block), or a lane declined
     this card under a hard limit."""
-    searched = _without_limits_block(text or "")
+    searched = _without_limits_block(text or "", policy.hard_limits)
     for limit in policy.hard_limits:
         snippet = limit.matches(searched)
         if snippet is not None:
@@ -393,24 +394,29 @@ def next_lane(
 _RESULT_WORDS = {"declined": "declined", "punted": "punted", "limit": "reported a technical limit for"}
 
 
-def _without_limits_block(text: str) -> str:
-    """The text without the hard-limits block, so the limits' own words never block a card."""
+def _without_limits_block(text: str, limits: Sequence[HardLimit] = ()) -> str:
+    """The text without the words of the hard-limits block, so the limits' own words never
+    block a card. A block written by ``hard_limits_block`` (the heading through its marker)
+    loses its heading, fixed sentences, bullet lines and marker. Anywhere else only lines that
+    are a current limit's own text are dropped: a ``## Hard limits`` heading written by hand,
+    with no marker after it, exempts nothing else."""
+    fixed = {line.strip().lower() for block in (hard_limits_block(limits), hard_limits_block(()))
+             for line in block.split("\n") if line.strip() and not LIMITS_MARKER.search(line)}
+    own = {limit.text.strip().lower() for limit in limits} | {f"- {limit.text.strip()}".lower() for limit in limits}
     lines = text.replace("\r\n", "\n").split("\n")
-    out: list[str] = []
-    skipping = False
-    for line in lines:
-        if line.strip().lower() == HARD_LIMITS_HEADING.lower():
-            skipping = True
+    dropped: set[int] = set()
+    for start, line in enumerate(lines):
+        if line.strip().lower() != HARD_LIMITS_HEADING.lower():
             continue
-        if skipping:
-            if LIMITS_MARKER.search(line):
-                skipping = False
-                continue
-            if line.startswith("#"):
-                skipping = False
-            else:
-                continue
-        out.append(line)
+        end = next((i for i in range(start + 1, len(lines)) if LIMITS_MARKER.search(lines[i])), None)
+        if end is None:
+            continue
+        block = range(start, end + 1)
+        if all(not lines[i].strip() or lines[i].strip().lower() in fixed or lines[i].lstrip().startswith("- ")
+               or i in (start, end) for i in block):
+            dropped.update(block)
+    out = [line for index, line in enumerate(lines)
+           if index not in dropped and line.strip().lower() not in own]
     return "\n".join(out)
 
 

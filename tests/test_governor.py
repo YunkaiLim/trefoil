@@ -644,7 +644,7 @@ def test_governor_settings_list_every_problem(root):
         "[governor.groups] other must name a lane",
         "[governor] folder_pattern needs one capture group for the folder",
         "[governor] brief_files must be a list of file names inside the task folder",
-        "[governor] warmup_seconds must be a number of 0 or more",
+        "[governor] warmup_seconds must be a number from 0 to 86400",
         "[governor] stash_held_queued must be true or false",
         "[governor] paused_by_governor must be a list of task ids",
         "[governor.infer] rule 1 pattern is not a valid regular expression: missing ), unterminated subpattern at position 0",

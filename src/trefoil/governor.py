@@ -52,6 +52,7 @@ SKIP = "skip"
 DEFAULT_FOLDER_PATTERN = r"""--task-dir[ =](?:"([^"]+)"|'([^']+)'|(\S+))"""
 DEFAULT_BRIEF_FILES = ("TASK.md", "BRIEF.md", "CARD.md")
 DEFAULT_WARMUP_SECONDS = 60.0
+MAX_WARMUP_SECONDS = 86400  # one day; larger values only overflow the clock arithmetic
 LOG_FILE = "governor.jsonl"
 SEEN_FILE = "governor_seen.json"  # finished tasks whose outcome run mode already handled
 SHADOW_SEEN_FILE = "governor_seen.shadow.json"  # the same for shadow mode, so shadow never uses up run's outcomes
@@ -191,8 +192,8 @@ def governor_settings_from_table(
         brief_files = list(DEFAULT_BRIEF_FILES)
 
     warmup = table.get("warmup_seconds", DEFAULT_WARMUP_SECONDS)
-    if not _is_number(warmup) or not math.isfinite(warmup) or warmup < 0:
-        problems.append("[governor] warmup_seconds must be a number of 0 or more")
+    if not _is_number(warmup) or not math.isfinite(warmup) or not 0 <= warmup <= MAX_WARMUP_SECONDS:
+        problems.append(f"[governor] warmup_seconds must be a number from 0 to {MAX_WARMUP_SECONDS}")
         warmup = DEFAULT_WARMUP_SECONDS
 
     stash = table.get("stash_held_queued", True)
@@ -818,6 +819,7 @@ class Governor:
         self._local_tz = local_tz
         self._resumable = set(self.settings.paused_by_governor) | set(paused_by_governor)
         self._resumed: dict[str, str] | None = None  # paused_by_governor ids resumed once (persisted), -> start time
+        self._state_errors: list[str] = []  # unreadable state files, reported with the next tick's errors
         self._left_alone_noted: tuple[int, ...] = ()  # paused tasks last named in a tick note as left alone
         self._released: dict[int, datetime] = {}  # task id -> when this governor released it (run mode)
         self._parallel_applied = False
@@ -984,6 +986,8 @@ class Governor:
                 decision = replace(decision, via="stash" if done else "")
             decisions.append(decision)
             taken[task.id] = done
+        errors.extend(self._state_errors)
+        self._state_errors.clear()
         result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes),
                             reading, tuple(scale_changes))
         self._log_tick(result, taken, by_id)
@@ -1309,7 +1313,10 @@ class Governor:
         if not self.record or self.outcome_hook is None:
             return []
         path = self._seen_path(mode)
-        first_run = mode not in self._seen and not path.exists()
+        first_run = mode not in self._seen and (not path.exists() or _unreadable(path, "seen"))
+        if first_run and path.exists():
+            # a torn file: as on a first run, tasks already finished are marked seen, never handled again
+            errors.append(f"cannot read {path.name}; the tasks finished now are marked as seen without handling them")
         seen = self._load_seen(mode)
         done = {str(task.id): to_iso(task.end) if task.end else "" for task in tasks
                 if task.status == DONE and self.settings.groups.get(task.group)}
@@ -1399,6 +1406,12 @@ class Governor:
 
     def _load_resumed(self) -> dict[str, str]:
         if self._resumed is None:
+            if _unreadable(self.resumed_path, "resumed"):
+                # fail closed: without the record a task the owner paused again would be resumed a second time
+                self._resumed = {str(task_id): "" for task_id in self._resumable}
+                self._state_errors.append(f"cannot read {self.resumed_path.name}; every paused_by_governor task counts as "
+                                          f"resumed already, so none is resumed until the file is fixed or removed")
+                return self._resumed
             data = _read_json(self.resumed_path)
             resumed = data.get("resumed") if isinstance(data, Mapping) else None
             self._resumed = {str(k): str(v) for k, v in resumed.items()} if isinstance(resumed, Mapping) else {}
@@ -1530,8 +1543,9 @@ class Governor:
         changes: list[ScaleChange] = []
         for lane_name, lane_scale in lanes.items():
             previous = current.get(lane_name)
-            if previous is not None and previous > lane_scale.max_parallel:
-                previous = None  # max_parallel was lowered since; decide afresh
+            allowed = {min(band.cap, lane_scale.max_parallel) for band in lane_scale.bands}
+            if previous is not None and previous not in allowed:
+                previous = None  # no band sets this cap (bands or max_parallel changed, or a bad file): decide afresh
             if reading is None:  # no reading: keep the cap (nothing is released without a reading anyway)
                 raising.pop(lane_name, None)  # and a raise must be asked for again on readings
                 if previous is None:
@@ -1577,10 +1591,10 @@ class Governor:
                 self._scale_owner[group] = parallel
                 set_before = None
             target = None
-            if parallel == 0 or parallel > cap:
+            if not parallel or parallel > cap:  # 0 = unlimited; None = the queue did not say
                 target = cap
                 if set_before is None and group not in self._scale_owner:
-                    self._scale_owner[group] = parallel
+                    self._scale_owner[group] = parallel or 0
             elif parallel < cap:
                 owner = self._scale_owner.get(group, parallel)
                 ceiling = cap if owner == 0 or self.settings.raise_parallel else min(cap, owner)
@@ -1929,6 +1943,14 @@ def _read_json(path: Path) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def _unreadable(path: Path, key: str) -> bool:
+    """The state file exists but is not a JSON object with a ``key`` object (a torn write, a hand edit)."""
+    if not path.exists():
+        return False
+    data = _read_json(path)
+    return not (isinstance(data, Mapping) and isinstance(data.get(key), Mapping))
 
 
 def _tail_records(path: Path, limit: int) -> list[dict[str, Any]]:
