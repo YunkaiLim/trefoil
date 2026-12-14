@@ -392,3 +392,31 @@ def test_e3b_deputy_peak(root):
         queue.submit(make_card(lane="deputy", resource_class="light" if i != 2 else "browser"), role="r")
     assert worker.run().started == 6
     assert tracker.peak["all"] == 3
+
+
+def test_e5_pool_weighted_reservations_across_workers_and_finished_usage(root, clock):
+    cfg = make_config(root, accounts={"shared": {"budget_minutes": 60, "max_parallel": 3}},
+                      lanes={"a": {"adapter": "fake", "account": "shared", "cost_weight": 2},
+                             "b": {"adapter": "fake", "account": "shared"}})
+    one, queue, _ = worker_for(cfg, {}, clock=clock)
+    two, _, _ = worker_for(cfg, {}, clock=clock)
+    for lane in ("a", "b", "b", "a", "b", "a"):
+        queue.submit(make_card(lane=lane, extra="quota: {max_minutes: 20, window_policy: ignore}"), role="r")
+    a, b = one.claim(), two.claim()
+    assert (a.lane, b.lane) == ("a", "b") and not one.claim()
+    clock.advance(minutes=20)
+    one._finish(a, DONE, {}, [])
+    two._finish(b, DONE, {}, [])
+    assert not two.claim()
+    assert "0 weighted min left" in queue.list([QUEUED])[0].hold_reason
+    clock.advance(minutes=300)
+    assert one.claim()
+
+
+def test_account_parallel_limit_across_lanes(root):
+    cfg = make_config(root, accounts={"shared": {"max_parallel": 1}},
+                      lanes={name: {"account": "shared"} for name in ("codex", "claude")})
+    worker, queue, _ = worker_for(cfg, {})
+    for name in ("codex", "claude"):
+        queue.submit(make_card(lane=name), role="r")
+    assert worker.claim() and not worker.claim()

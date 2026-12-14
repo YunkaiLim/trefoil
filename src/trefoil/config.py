@@ -60,6 +60,12 @@ class QuotaWindow:
 
 
 @dataclass(frozen=True)
+class Account:
+    max_parallel: int | None = None
+    quota: QuotaWindow | None = None
+
+
+@dataclass(frozen=True)
 class Lane:
     name: str
     adapter: str
@@ -75,6 +81,8 @@ class Lane:
     max_parallel: int | None = None
     enabled: bool = True
     requires_approval: bool = False
+    account: str = ""
+    cost_weight: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -83,6 +91,7 @@ class Config:
     limits: Mapping[str, int] = field(default_factory=lambda: MappingProxyType(dict(DEFAULT_LIMITS)))
     thresholds: Thresholds = Thresholds()
     estimates: Mapping[str, Estimate] = field(default_factory=lambda: MappingProxyType({}))
+    accounts: Mapping[str, Account] = field(default_factory=lambda: MappingProxyType({}))
     lanes: Mapping[str, Lane] = field(default_factory=lambda: MappingProxyType({}))
     max_attempts: int = 2
     poll_seconds: float = 2.0
@@ -137,7 +146,7 @@ def load_config(root: Path) -> Config:
 
 def config_from_dict(data: Mapping[str, Any], root: Path, source: Path | None = None) -> Config:
     problems: list[str] = []
-    known_top = {"limits", "hardware", "lanes", "scheduler"}
+    known_top = {"limits", "hardware", "lanes", "scheduler", "accounts"}
     for key in data:
         if key not in known_top and not _is_extension_table(key):
             problems.append(f"unknown section [{key}]")
@@ -176,6 +185,32 @@ def config_from_dict(data: Mapping[str, Any], root: Path, source: Path | None = 
         if lane is not None:
             lanes[name] = lane
 
+    accounts = {}
+    for name, raw in _table(data, "accounts", problems).items():
+        where = f"[accounts.{name}]"
+        if not isinstance(raw, Mapping):
+            problems.append(f"{where} must be a table")
+            continue
+        cap = raw.get("max_parallel")
+        if cap is not None and (not _is_int(cap) or cap < 1):
+            problems.append(f"{where} max_parallel must be a positive integer")
+        for key in set(raw) - {"max_parallel", "window_minutes", "anchor", "budget_minutes"}:
+            problems.append(f"{where} unknown key {key!r}")
+        quota = None
+        if "budget_minutes" in raw:
+            windows = {(lane.quota.window_minutes, lane.quota.anchor) for lane in lanes.values()
+                       if lane.account == name and lane.quota}
+            if len(windows) > 1 and not {"window_minutes", "anchor"} <= raw.keys():
+                problems.append(f"{where} specify window_minutes and anchor for different lane windows")
+            length, anchor = next(iter(windows), (300, "1970-01-01T00:00:00+00:00"))
+            quota = _quota_from({"window_minutes": raw.get("window_minutes", length),
+                                 "anchor": raw.get("anchor", anchor), "budget_minutes": raw["budget_minutes"]},
+                                where, problems)
+        accounts[name] = Account(cap, quota)
+    for lane in lanes.values():
+        if lane.account and lane.account not in accounts:
+            problems.append(f"[lanes.{lane.name}] unknown account {lane.account!r}")
+
     scheduler = _table(data, "scheduler", problems)
     max_attempts = scheduler.get("max_attempts", 2)
     poll_seconds = scheduler.get("poll_seconds", 2.0)
@@ -197,6 +232,7 @@ def config_from_dict(data: Mapping[str, Any], root: Path, source: Path | None = 
         thresholds=thresholds,
         estimates=MappingProxyType(estimates),
         lanes=MappingProxyType(lanes),
+        accounts=MappingProxyType(accounts),
         max_attempts=max_attempts,
         poll_seconds=float(poll_seconds),
         source=source,
@@ -232,7 +268,7 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     before = len(problems)
     for key in raw:
         if key not in {"adapter", "role", "model", "command", "quota", "permission_mode", "sandbox", "extra_args", "exhaustion_patterns", "cooldown_minutes",
-                        "max_parallel", "enabled", "requires_approval"}:
+                        "max_parallel", "enabled", "requires_approval", "account", "cost_weight"}:
             problems.append(f"{where} unknown key {key!r}")
     adapter = raw.get("adapter", name if name in BUILTIN_LANES else None)
     if adapter not in ADAPTER_KINDS:
@@ -252,6 +288,11 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     for key in ("enabled", "requires_approval"):
         if key in raw and not isinstance(raw[key], bool):
             problems.append(f"{where} {key} must be true or false")
+    account, weight = raw.get("account", ""), raw.get("cost_weight", 1.0)
+    if not isinstance(account, str):
+        problems.append(f"{where} account must be a string")
+    if not _is_number(weight) or not math.isfinite(weight) or weight <= 0:
+        problems.append(f"{where} cost_weight must be positive")
     patterns = raw.get("exhaustion_patterns", list(EXHAUSTION))
     if not isinstance(patterns, list) or not all(isinstance(p, str) and p.strip() for p in patterns):
         problems.append(f"{where} exhaustion_patterns must be a list of non-empty strings")
@@ -276,7 +317,7 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     return Lane(name=name, adapter=adapter, role=role.strip(), model=model, command=tuple(command), quota=quota,
                 permission_mode=raw.get("permission_mode", ""), sandbox=raw.get("sandbox", ""),
                 extra_args=tuple(extra), exhaustion_patterns=tuple(patterns), cooldown_minutes=cooldown,
-                max_parallel=cap, enabled=raw.get("enabled", True), requires_approval=raw.get("requires_approval", False))
+                account=account, cost_weight=weight, max_parallel=cap, enabled=raw.get("enabled", True), requires_approval=raw.get("requires_approval", False))
 
 
 def _quota_from(raw: Any, where: str, problems: list[str]) -> QuotaWindow | None:
@@ -296,7 +337,7 @@ def _quota_from(raw: Any, where: str, problems: list[str]) -> QuotaWindow | None
         value = raw.get(key, default)
         if value is None:
             continue
-        if not _is_number(value) or value < 0 or (key == "window_minutes" and value <= 0):
+        if not _is_number(value) or not math.isfinite(value) or value < 0 or (key == "window_minutes" and value <= 0):
             problems.append(f"{where} {key} must be a positive number")
         else:
             numbers[key] = float(value)
@@ -335,7 +376,7 @@ def _dataclass_from(cls: type, raw: Mapping[str, Any], where: str, problems: lis
     for key, value in raw.items():
         if key not in fields:
             problems.append(f"{where} unknown key {key!r}")
-        elif not _is_number(value) or value < 0:
+        elif not _is_number(value) or not math.isfinite(value) or value < 0:
             problems.append(f"{where} {key} must be a number of 0 or more")
         else:
             values[key] = float(value)

@@ -314,3 +314,7 @@ A canary task (`canary/tasks.py`) is a prompt, a short JSON answer (a few bounde
 ## Vendor throttling
 
 A lane budget_minutes is a self-declared throttle based on elapsed and reserved minutes. It cannot measure subscription balances. Failed CLI calls matching a case-insensitive substring in exhaustion_patterns (RESOURCE_EXHAUSTED, 429, rate limit, usage limit by default) return to the queue without consuming an attempt. An empty list disables matching. The hold lasts until the quota window resets, or 15 minutes without a window. Set cooldown_minutes to override either. Workers share the hold in SQLite. Already running calls can finish. Use run --watch for automatic resumption.
+
+## Shared accounts
+
+Set account on every member lane and define [accounts.NAME] with max_parallel and/or budget_minutes. Each running reservation uses the greater of its estimated minutes and elapsed window minutes. Completed usage counts elapsed window minutes. Both are multiplied by the current lane cost_weight (default 1). These shared limits also apply to ignore cards. Set window_minutes and anchor explicitly for independent account resets. Otherwise the common member window applies, falling back to 300-minute windows from 1970-01-01 UTC when no lane defines one.
