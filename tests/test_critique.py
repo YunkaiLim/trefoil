@@ -144,3 +144,17 @@ def test_a_torn_resumed_file_does_not_resume_an_owner_pause_again(root, clock):
     assert pueue.release_calls.count(["start", "7"]) == 1
     assert any("governor_resumed.json" in error for error in result.errors)
 
+
+def test_a_torn_seen_file_does_not_replay_old_outcomes(root, clock):
+    pueue = LoggingPueue(clock)
+    write_config(root)
+    for task_id in (1, 2, 3):
+        pueue.add(task_id, "Done", folder=task_folder(root, f"old{task_id}", f"Old.\n{TIME_BOX}\n", "low"), root=root)
+    assert wired(root, clock, pueue).tick("run").outcomes == ()  # a first run only marks them seen
+    seen = next((root / ".trefoil").glob("governor_seen*.json"))
+    seen.write_text('{"seen": {"1": "2026-01-05T11:59', encoding="utf-8")
+    clock.advance(minutes=1)
+    result = wired(root, clock, pueue).tick("run")
+    assert result.outcomes == ()
+    assert routing.load_history(root / ".trefoil").outcomes == ()
+    assert any(seen.name in error for error in result.errors)

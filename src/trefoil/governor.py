@@ -1312,7 +1312,10 @@ class Governor:
         if not self.record or self.outcome_hook is None:
             return []
         path = self._seen_path(mode)
-        first_run = mode not in self._seen and not path.exists()
+        first_run = mode not in self._seen and (not path.exists() or _unreadable(path, "seen"))
+        if first_run and path.exists():
+            # a torn file: as on a first run, tasks already finished are marked seen, never handled again
+            errors.append(f"cannot read {path.name}; the tasks finished now are marked as seen without handling them")
         seen = self._load_seen(mode)
         done = {str(task.id): to_iso(task.end) if task.end else "" for task in tasks
                 if task.status == DONE and self.settings.groups.get(task.group)}
