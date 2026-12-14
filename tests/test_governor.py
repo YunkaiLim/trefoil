@@ -513,8 +513,10 @@ def test_decisions_are_appended_to_the_log_once_per_change(root, clock, pueue):
                                      "lane codex already released task 1 in this pass"]
     assert records[3]["reasons"] == ["group agents runs 1 of its 1 parallel tasks", "lane codex max_parallel 1 reached"]
     assert (root / ".trefoil" / ".gitignore").read_text(encoding="utf-8") == "*\n"
-    gov.tick("run")  # nothing changed: nothing new is written
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 4
+    gov.tick("run")  # nothing changed: no decision is written again, only the tick's heartbeat line
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 5 and json.loads(lines[-1]) == {
+        "at": "2026-01-05T12:00:00.000+00:00", "mode": "run", "event": "tick", "candidates": 1}
     assert "synthetic" not in log.read_text(encoding="utf-8")  # task environments never reach the log
 
 
