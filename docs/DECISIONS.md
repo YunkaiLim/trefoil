@@ -146,3 +146,39 @@ Scores are bounded and often skewed (many near 1, a few zeros for unusable answe
 ## D32. A failed agent run is not a sample; an unusable answer is
 
 If the CLI is missing, out of quota or times out, nothing is recorded for that task: it is not evidence about the model. If the agent replies but the reply holds no answer that fits the task, the sample counts with score 0, because failing to follow a simple answer format is exactly the kind of quality drop the canary exists to catch.
+
+## D33. Governor mode for an external queue (narrows D1)
+
+**Choice.** Keep the built-in queue (D1) for `trefoil run`, and add a governor that decides admission for tasks in an external queue (pueue) and releases them through that queue's own commands.
+
+**Alternatives.** Migrate every running job into Trefoil's queue; or leave the external queue ungoverned.
+
+**Why.** D1's objection was two sources of truth. In governor mode the external queue owns task state and processes; Trefoil owns admission decisions and their reasons. Held tasks stay stashed, so the external queue cannot start more than was admitted. Migrating a busy production queue mid-run is the riskier option, and an ungoverned queue is what froze the machine.
+
+## D34. Absolute hardware limits next to percentages
+
+Free RAM in MB, used VRAM in MB for GPU jobs, and a CPU average over several samples. A 16 GB card that idles at 91 % VRAM makes a percent threshold useless, and one 0.2 s CPU sample is noise.
+
+## D35. Release, never stop
+
+The governor never pauses, kills or signals a running task, even when hardware is over its limits. It only stops starting new ones. Pausing a task that holds an engine lock or is mid-build caused more damage than the load it relieved.
+
+## D36. Guards carry their own tests
+
+A guard without pass and fail examples is rejected at load time. Rules written as notes were broken repeatedly; rules with tests were not.
+
+## D37. Effort is always explained
+
+Every effort choice prints its reason, and the same effort five times in a row needs a stated reason. A template default caused whole batches to run at one tier.
+
+## D38. A punt counts as a decline
+
+An answer that only refers the user to a shop, support line or professional, with no concrete step, is recorded as `punted` and routed like a decline. A real technical limit must be stated as such, with evidence.
+
+## D39. Hard limits travel with the brief
+
+Content limits the owner sets are attached to every brief in every lane and block a card everywhere. Routing chooses among lanes for capability; it is never a way around a limit.
+
+## D40. Full power needs a typed confirmation
+
+Running every lane at its top tier is allowed only after the owner confirms it on the command line; the confirmation and its end time are logged, and the mode ends on its own.

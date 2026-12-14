@@ -98,6 +98,20 @@ Do these in order. Each one is finished only when its tests pass.
 - The crystallizer, run on the synthetic sample transcripts in the test fixtures, proposes at least one tool with a passing replay test.
 - The canary analyzer produces a report with confidence intervals from recorded or fake model outputs.
 
+## v1.1 owner requirements: governor mode
+
+These come from the project owner after running Trefoil next to a busy production queue. Design: `GOVERNOR.md`.
+
+1. **Failures become guards.** A failure that repeats must end as a code-enforced rule with its own test, not as a note. Project rules can be added as data (TOML) and must carry pass and fail examples.
+2. **Quota-aware choices.** Trefoil chooses effort, model and expected time per job from the remaining quota and the reset time, prints its reason, and orders the queue. Hard caps set by the owner are never raised automatically.
+3. **Refusal-aware routing.** Outcomes record `declined` and `punted` (an answer whose only advice is "go to a shop / contact support / hire a professional"). Work a lane declines goes to a lane that does it. Briefs carry the owner's authorization where it applies (for example, the device or system is the user's own). Owner-defined hard content limits apply to every lane and are never routed around. A real technical limit is reported as a technical fact with evidence.
+4. **Reports and full power.** Periodic short reports to the owner. "Full power" (every lane at its top effort) runs only after the owner confirms it. Small jobs get the cheapest adequate tier.
+5. **Method choice from hardware.** For 3D assets and video, Trefoil measures hardware ceilings and recommends a production method with reasons.
+6. **Resource combinations.** Jobs declare resources (engine, browser, phone, GPU, RAM, VRAM, locks). Compatible combinations run together; the rest wait.
+7. **Responsive machine.** New work never starts when free RAM, free VRAM or averaged CPU is past the owner's absolute limits. Running work is never paused or killed by Trefoil.
+8. **Governor mode.** Trefoil can govern an existing external queue (pueue first) without owning its processes: it only releases tasks and keeps a decision log. A shadow mode logs decisions without acting.
+9. **Seats.** Commander, executor and writer seats map to lanes in config. Each seat has a brief template; briefs are linted before submit; the executor writes a preflight note before it starts; a seat that will not do a task says so plainly.
+
 ## Technical direction
 - Python 3.11+, managed with `uv`; the official MCP Python SDK; `nvidia-ml-py` and `psutil` for hardware; SQLite for state; `pytest`.
 - Windows 11 with NVIDIA comes first. Keep OS- and GPU-specific code behind a small backend interface so contributors can add others.
