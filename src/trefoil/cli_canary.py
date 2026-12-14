@@ -87,6 +87,12 @@ def _run(ctx: Any) -> int:
         if count < 1:
             ctx.complain("--samples must be at least 1")
         return EXIT_USAGE
+    if not lane.enabled or lane.name in (ctx.queue.holds() if ctx.config.db_path.exists() else {}):
+        ctx.complain(f"lane {lane.name} disabled or cooling down")
+        return EXIT_PROBLEMS
+    if lane.requires_approval and not ctx.confirm(f"Approve this canary run on {lane.name}?"):
+        ctx.complain("approval required")
+        return EXIT_PROBLEMS
     if adapter.find() is None:
         ctx.complain(f"the {lane.adapter} CLI for lane '{lane.name}' was not found; nothing was run")
         return EXIT_PROBLEMS

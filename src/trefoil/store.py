@@ -9,7 +9,7 @@ from pathlib import Path
 
 from trefoil.config import STATE_DIR
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -55,6 +55,11 @@ CREATE TABLE IF NOT EXISTS outcomes (
     quota_minutes REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS outcomes_lane_finished ON outcomes (lane, finished_at);
+
+CREATE TABLE IF NOT EXISTS approvals (
+    job_id TEXT PRIMARY KEY REFERENCES jobs(id),
+    approved_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS lane_holds (
     lane TEXT PRIMARY KEY,

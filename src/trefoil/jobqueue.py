@@ -17,13 +17,18 @@ from trefoil.procs import ProcessIdentity
 from trefoil.store import open_db, transaction
 from trefoil.timeutil import Clock, from_iso, to_iso, utcnow
 
+AWAITING = "awaiting-approval"
 QUEUED = "queued"
 RUNNING = "running"
 DONE = "done"
 NEEDS_WORK = "needs-work"
 FAILED = "failed"
-STATES = (QUEUED, RUNNING, DONE, NEEDS_WORK, FAILED)
+STATES = (AWAITING, QUEUED, RUNNING, DONE, NEEDS_WORK, FAILED)
 FINAL_STATES = (DONE, NEEDS_WORK, FAILED)
+
+
+class InvalidTransition(ValueError):
+    pass
 
 
 class JobNotFound(LookupError):
@@ -92,7 +97,8 @@ class JobQueue:
 
     # -- writing ---------------------------------------------------------
 
-    def submit(self, card: TaskCard, role: str, card_path: str = "", handoff_from: str | None = None) -> Job:
+    def submit(self, card: TaskCard, role: str, card_path: str = "", handoff_from: str | None = None,
+               requires_approval: bool = False) -> Job:
         job_id = uuid.uuid4().hex[:8]
         with open_db(self._db_path) as conn, transaction(conn):
             seq = conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM jobs").fetchone()[0]
@@ -108,14 +114,24 @@ class JobQueue:
                     role,
                     card.task_type,
                     card.resource_class,
-                    QUEUED,
+                    AWAITING if requires_approval else QUEUED,
                     to_iso(self._clock()),
                     handoff_from,
                 ),
             )
             return _job(conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
 
-    def claim_next(self, decide: Callable[[Job, QueueFacts], Verdict], worker: ProcessIdentity) -> Job | None:
+    def approve(self, prefix: str) -> Job:
+        with open_db(self._db_path) as conn, transaction(conn):
+            job = _job(_require(conn, prefix))
+            if job.state != AWAITING:
+                raise InvalidTransition(f"{job.id} is not awaiting approval")
+            conn.execute("INSERT INTO approvals VALUES (?, ?)", (job.id, to_iso(self._clock())))
+            conn.execute("UPDATE jobs SET state=?, hold_reason='' WHERE id=?", (QUEUED, job.id))
+            return _job(_require(conn, job.id))
+
+    def claim_next(self, decide: Callable[[Job, QueueFacts], Verdict], worker: ProcessIdentity,
+                   approval_lanes: Sequence[str] = ()) -> Job | None:
         """Start the first queued job the scheduler admits, in submit order.
 
         Jobs that are not admitted get their hold reason stored and do not block
@@ -123,6 +139,11 @@ class JobQueue:
         database, so concurrent workers cannot both take the last slot.
         """
         with open_db(self._db_path) as conn, transaction(conn):
+            for lane in approval_lanes:
+                conn.execute(
+                    "UPDATE jobs SET state=?, hold_reason='' WHERE state=? AND lane=? "
+                    "AND NOT EXISTS (SELECT 1 FROM approvals WHERE job_id=jobs.id)", (AWAITING, QUEUED, lane),
+                )
             facts = QueueFacts(
                 running=_jobs(conn, "SELECT * FROM jobs WHERE state = ? ORDER BY seq", (RUNNING,)),
                 queued=_jobs(conn, "SELECT * FROM jobs WHERE state = ? ORDER BY seq", (QUEUED,)),

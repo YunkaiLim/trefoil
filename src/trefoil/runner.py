@@ -17,7 +17,7 @@ from trefoil.config import Config, ConfigError, load_extension_table
 from trefoil.gate import GateContext, GateResult, evaluate
 from trefoil.gitutil import head_commit
 from trefoil.hardware.base import HardwareBackend, HardwareReading
-from trefoil.jobqueue import DONE, FAILED, NEEDS_WORK, QUEUED, Job, JobQueue, QueueFacts, Verdict
+from trefoil.jobqueue import AWAITING, DONE, FAILED, NEEDS_WORK, QUEUED, Job, JobQueue, QueueFacts, Verdict
 from trefoil.procs import ProcessIdentity, is_alive
 from trefoil.prompts import build_prompt
 from trefoil.quota import QuotaState, estimate_minutes, overlap_minutes, window_bounds
@@ -102,7 +102,10 @@ class Worker:
         finally:
             cancel.set()
             pool.shutdown(wait=True)
-        summary.held = [(job.id, job.hold_reason) for job in self.queue.list([QUEUED])]
+        summary.held = [
+            (job.id, f"awaiting-approval: trefoil approve {job.id}" if job.state == AWAITING else job.hold_reason)
+            for job in self.queue.list([QUEUED, AWAITING])
+        ]
         return summary
 
     def claim(self) -> Job | None:
@@ -112,12 +115,18 @@ class Worker:
         cache: dict[str, object] = {}
 
         def verdict(job: Job, facts: QueueFacts) -> Verdict:
+            lane = self.config.lane(job.lane)
+            if lane and not lane.enabled:
+                return Verdict(False, f"lane {job.lane} disabled")
+            if lane and lane.max_parallel and sum(j.lane == job.lane for j in facts.running) >= lane.max_parallel:
+                return Verdict(False, f"lane {job.lane} max_parallel {lane.max_parallel} reached")
             if "snapshot" not in cache:
                 cache["snapshot"] = self._snapshot(facts, reading, usage)
             admission = decide(self._view(job), cache["snapshot"], self.config)  # type: ignore[arg-type]
             return Verdict(admission.admit, admission.summary)
 
-        return self.queue.claim_next(verdict, self._identity)
+        approval = [name for name, lane in self.config.lanes.items() if lane.requires_approval]
+        return self.queue.claim_next(verdict, self._identity, approval)
 
     def _recover(self) -> None:
         for note in self.queue.recover(is_alive, self.config.max_attempts):
@@ -374,5 +383,6 @@ class Worker:
             shown = path.resolve().relative_to(self.config.root.resolve()).as_posix()
         except ValueError:
             shown = str(path)
-        following = self.queue.submit(card, role=card.role or lane.role, card_path=shown, handoff_from=job.id)
+        following = self.queue.submit(card, role=card.role or lane.role, card_path=shown, handoff_from=job.id,
+                                      requires_approval=lane.requires_approval)
         self._log(f"{job.id} handed off to {following.id}: {card.goal}")

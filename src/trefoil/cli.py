@@ -17,7 +17,7 @@ from trefoil.config import Config, ConfigError, find_root, load_config, load_ext
 from trefoil.crystallizer.registry import RegistryError
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.hardware import HardwareBackend, SystemBackend
-from trefoil.jobqueue import DONE, FAILED, FINAL_STATES, NEEDS_WORK, QUEUED, RUNNING, Job, JobNotFound, JobQueue
+from trefoil.jobqueue import AWAITING, InvalidTransition, DONE, FAILED, FINAL_STATES, NEEDS_WORK, QUEUED, RUNNING, Job, JobNotFound, JobQueue
 from trefoil.procs import is_alive
 from trefoil.runner import Worker
 from trefoil.timeutil import Clock, describe_age, to_iso, utcnow
@@ -71,6 +71,10 @@ def build_parser() -> argparse.ArgumentParser:
     submit = commands.add_parser("submit", help="validate task cards and queue them")
     submit.add_argument("cards", nargs="+", metavar="CARD", help="task card file")
     submit.set_defaults(handler=_submit)
+
+    approve = commands.add_parser("approve", help="release a job waiting for lane approval")
+    approve.add_argument("job")
+    approve.set_defaults(handler=_approve)
 
     status = commands.add_parser("status", help="show the queue")
     status.add_argument("--json", action="store_true", help="machine-readable output")
@@ -139,12 +143,18 @@ def main(argv: Sequence[str] | None = None, services: Services | None = None) ->
         for problem in exc.problems:
             print(f"  - {problem}", file=err)
         return EXIT_USAGE
-    except (JobNotFound, projectmap.MapError, hygiene.HygieneError, RegistryError) as exc:
+    except (InvalidTransition, JobNotFound, projectmap.MapError, hygiene.HygieneError, RegistryError) as exc:
         print(f"trefoil: {exc}", file=err)
         return EXIT_USAGE
 
 
 # -- submit ---------------------------------------------------------------
+
+
+def _approve(ctx: _Context) -> int:
+    job = ctx.queue.approve(ctx.args.job)
+    ctx.say(f"approved {job.id} for lane {job.lane}")
+    return EXIT_OK
 
 
 def _submit(ctx: _Context) -> int:
@@ -176,8 +186,9 @@ def _submit(ctx: _Context) -> int:
         ctx.complain("nothing was queued")
         return EXIT_USAGE
     for path, card, role in loaded:
-        job = ctx.queue.submit(card, role=role, card_path=_relative(path, ctx.config.root))
-        ctx.say(f"queued {job.id}  {card.resource_class}  {card.lane}  {card.goal}")
+        job = ctx.queue.submit(card, role=role, card_path=_relative(path, ctx.config.root),
+                               requires_approval=ctx.config.lane(card.lane).requires_approval)
+        ctx.say(f"{job.state} {job.id}  {card.resource_class}  {card.lane}  {card.goal}")
     return EXIT_OK
 
 
@@ -252,6 +263,8 @@ def _status(ctx: _Context) -> int:
 
 
 def _note(job: Job, now) -> str:
+    if job.state == AWAITING:
+        return f"trefoil approve {job.id}"
     if job.state == QUEUED:
         return f"held: {job.hold_reason}" if job.hold_reason else "waiting for `trefoil run`"
     if job.state == RUNNING:

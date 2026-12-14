@@ -382,3 +382,13 @@ def test_exhaustion_replay_survives_restart(root, clock):
     clock.advance(minutes=5)
     assert other.run().started == 11 and len(queue.list([DONE])) == 13
     assert len(outcomes.list_outcomes(cfg.db_path)) == 13
+
+
+def test_e3b_deputy_peak(root):
+    tracker = Tracker(0.4)
+    cfg = make_config(root, limits={"light": 13}, lanes={"deputy": {"adapter": "claude", "max_parallel": 3}})
+    worker, queue, _ = worker_for(cfg, {"deputy": FakeAdapter("deputy", tracker.behavior("all"))})
+    for i in range(6):
+        queue.submit(make_card(lane="deputy", resource_class="light" if i != 2 else "browser"), role="r")
+    assert worker.run().started == 6
+    assert tracker.peak["all"] == 3

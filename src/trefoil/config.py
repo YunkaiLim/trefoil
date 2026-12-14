@@ -72,6 +72,9 @@ class Lane:
     extra_args: tuple[str, ...] = ()
     exhaustion_patterns: tuple[str, ...] = EXHAUSTION
     cooldown_minutes: float | None = None
+    max_parallel: int | None = None
+    enabled: bool = True
+    requires_approval: bool = False
 
 
 @dataclass(frozen=True)
@@ -228,7 +231,8 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     where = f"[lanes.{name}]"
     before = len(problems)
     for key in raw:
-        if key not in {"adapter", "role", "model", "command", "quota", "permission_mode", "sandbox", "extra_args", "exhaustion_patterns", "cooldown_minutes"}:
+        if key not in {"adapter", "role", "model", "command", "quota", "permission_mode", "sandbox", "extra_args", "exhaustion_patterns", "cooldown_minutes",
+                        "max_parallel", "enabled", "requires_approval"}:
             problems.append(f"{where} unknown key {key!r}")
     adapter = raw.get("adapter", name if name in BUILTIN_LANES else None)
     if adapter not in ADAPTER_KINDS:
@@ -242,6 +246,12 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
         problems.append(f"{where} model must be a string")
     if not isinstance(command, list) or not all(isinstance(part, str) and part for part in command):
         problems.append(f"{where} command must be a list of non-empty strings")
+    cap = raw.get("max_parallel")
+    if cap is not None and (not _is_int(cap) or cap < 1):
+        problems.append(f"{where} max_parallel must be a positive integer")
+    for key in ("enabled", "requires_approval"):
+        if key in raw and not isinstance(raw[key], bool):
+            problems.append(f"{where} {key} must be true or false")
     patterns = raw.get("exhaustion_patterns", list(EXHAUSTION))
     if not isinstance(patterns, list) or not all(isinstance(p, str) and p.strip() for p in patterns):
         problems.append(f"{where} exhaustion_patterns must be a list of non-empty strings")
@@ -265,7 +275,8 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
         return None
     return Lane(name=name, adapter=adapter, role=role.strip(), model=model, command=tuple(command), quota=quota,
                 permission_mode=raw.get("permission_mode", ""), sandbox=raw.get("sandbox", ""),
-                extra_args=tuple(extra), exhaustion_patterns=tuple(patterns), cooldown_minutes=cooldown)
+                extra_args=tuple(extra), exhaustion_patterns=tuple(patterns), cooldown_minutes=cooldown,
+                max_parallel=cap, enabled=raw.get("enabled", True), requires_approval=raw.get("requires_approval", False))
 
 
 def _quota_from(raw: Any, where: str, problems: list[str]) -> QuotaWindow | None:

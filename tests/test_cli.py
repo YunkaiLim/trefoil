@@ -213,3 +213,18 @@ def test_card_encodings(cli, encoding):
         assert code == 2 and "card must be UTF-8 (re-save as UTF-8)" in err
     else:
         assert code == 0 and "queued" in out.lower()
+
+
+def test_e4_ignore_waits_for_approval_and_disabled_lane_stays_idle(cli, root):
+    conf = root / "trefoil.toml"
+    conf.write_text("[lanes.claude]\nrequires_approval=true\n")
+    cli("submit", cli.card(extra="quota: {window_policy: ignore}"))
+    job, = json.loads(cli("status", "--json")[1])["jobs"]
+    assert job["state"] == "awaiting-approval"
+    assert "trefoil approve" in cli("run")[1] and not cli.adapters["claude"].requests
+    assert cli("approve", job["id"])[0] == 0
+    assert cli("approve", job["id"])[0] == 2
+    conf.write_text("[lanes.claude]\nenabled=false\n")
+    assert "disabled" in cli("run")[1] and not cli.adapters["claude"].requests
+    conf.write_text("[lanes.claude]\nrequires_approval=true\n")
+    assert "1 done" in cli("run")[1]
