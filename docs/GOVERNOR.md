@@ -171,7 +171,7 @@ A finished task is never restarted or resubmitted by the governor. Outcomes `ok`
 | `trefoil gov shadow [--once] [--interval S] [--ticks N]` | decide and log; release nothing |
 | `trefoil gov run [--once] [--interval S] [--ticks N]` | decide, log and release |
 | `trefoil gov status [--limit N] [--json]` | the last record per task, lane holds, full power |
-| `trefoil gov explain TASK_ID` | profile, effort, decision, guard hits or finished-task class; writes nothing |
+| `trefoil gov explain TASK_ID` | profile, effort, `after` list, decision (with "waiting for #N" or "order position k"), guard hits or finished-task class; writes nothing |
 | `trefoil gov agreement [--since T] [--window-min N] [--tick-s S] [--json]` | shadow decisions against the queue's real start times (8.8); exit 0 only when ready to take over; reads only |
 | `trefoil quick BRIEF --area A --lane L --dir D [--why W] [--dry-run] [--force]` | a task folder from a short brief (`TASK.md` with Why, Your call, a blocker exit and the hard-limits block; `EFFORT.txt` with its reason, allowed writes, done criteria). A brief that matches a hard limit is refused; `TASK.md` is linted and a lint error refuses the folder unless `--force` |
 | `trefoil guards list \| test \| proposals \| accept NAME` | the guards in force, their examples, drafts from repeated unknown failures |
@@ -217,3 +217,22 @@ Disagreements by reason:
 
 verdict: not ready to take over: reality broke a hard cap, a hardware limit or a hard limit 3 times (listed first); agreement 40.0%
 ```
+
+### 8.9 Release order and `after`
+
+Two owner tools, both read again on every tick, so an edit takes effect at the next tick. Code: `trefoil.ordering`.
+
+**Order file.** `[governor] order_file = "release-order.toml"` (relative to the project root) names a TOML file with `order = [...]`, or a JSON file holding a list or `{"order": [...]}` (example: `docs/examples/release-order.toml`). Entries are queue task ids (`12`, `"12"`, `"#12"`) or names. Listed candidates are considered first, in the file's order; every other candidate keeps its usual place (priority, quota pressure, id) after them. The order only decides who goes first: a listed task held for a cap, a lock or the hardware does not stop the next one. Entries for tasks that are not in the queue (done and cleaned, or not submitted yet) are passed over. A file that cannot be read or parsed is a tick note and the usual order is used; nothing is held for it. `gov explain` shows `order position k of n (file)`.
+
+**`after`.** A task waits for other tasks with an `AFTER.txt` in its task folder (one entry per line; blank lines and `#` comments are ignored, but a line starting `#12` names task 12) or with an `after: [12, "schema-migration"]` field in its card's front matter. `AFTER.txt` wins when both are there. The task is not released until every task it names finished with success:
+
+| Predecessor | Hold reason |
+| --- | --- |
+| still stashed, queued, running or paused | `waiting for #N (Running)` |
+| finished but not with success (failed, killed, dependency failed) | `waiting: #N failed (Done (Failed, exit 1)); it stays held until #N succeeds or leaves its after list` |
+| gone from the queue, and never seen succeeding | `waiting for #N: it is not in the queue and no record shows that it succeeded ...` |
+| a name that matches no task, or more than one | `after: 'name' names no task ...` / `... names more than one task (#1, #2); use a task id` |
+
+Unlike pueue's own `--after`, a failed predecessor never fails the task on its behalf: the task stays held until the owner reruns the predecessor or edits the list. Tasks seen finishing with success are kept in `.trefoil/governor_succeeded.json` (the newest 5000), so an `after` on a task removed by `pueue clean` still holds after a restart. A paused task the governor resumes was admitted before, so its `after` list is not checked again. A task id the queue reuses for new work is read live and dropped from that record. `gov explain` writes nothing there.
+
+Names resolve to queue tasks by card `id` (front matter), task label or task folder name. A number is always a task id. Tasks whose `after` lists form a cycle are skipped with the cycle spelled out (`after: cycle #1 -> #2 -> #1; none of these is released until ...`); a task waiting on a cycle member is held, waiting for it.
