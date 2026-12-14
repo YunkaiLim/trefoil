@@ -26,6 +26,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/trefoil"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"seats" = "trefoil/seats"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

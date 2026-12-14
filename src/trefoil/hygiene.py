@@ -169,7 +169,7 @@ def check(root: Path, settings: HygieneSettings | None = None) -> Report:
         rules.extend(extract_rules(name, text))
     duplicates = _duplicates(rules)
     findings.extend(duplicates)
-    findings.extend(_contradictions(rules))
+    findings.extend(contradictions(rules))
     findings.extend(_no_reason(rules))
     findings.sort(key=lambda finding: (files.index(finding.file), finding.line, KINDS.index(finding.kind)))
 
@@ -368,7 +368,9 @@ def _polarity_and_subject(rule: Rule) -> tuple[str, str]:
     return polarity, " ".join(words)
 
 
-def _contradictions(rules: Sequence[Rule]) -> list[Finding]:
+def contradictions(rules: Sequence[Rule]) -> list[Finding]:
+    """Pairs of rules with the same subject and opposite polarity (always / never). Brief
+    lint rule TF03 uses the same check."""
     seen: dict[str, tuple[str, Rule]] = {}
     findings = []
     for rule in rules:
