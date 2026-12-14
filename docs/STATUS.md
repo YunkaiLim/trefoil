@@ -59,3 +59,12 @@ Windows 11, CPython 3.12, pytest 9, run with `uv run --no-sync python -m pytest 
 - The effort streak is counted from the decision log (`[guards] effort_streak_at = "release"`). Moving or deleting `.trefoil/governor.jsonl` resets it; set `"submit"` when the owner's submit tool enforces the rule.
 - The first report covers the last `[report] first_window_hours`; `trefoil report --all` still lists everything on record. A daemon restart that resets parallel shows as a note every tick; restart `gov run` to re-apply the caps. A group parallel below the lane cap is left alone unless `raise_parallel = true`.
 - Keep test scratch folders outside enclosing Git repositories, or set `GIT_CEILING_DIRECTORIES`; otherwise Git can find a parent repository and break listing-based tests.
+
+## 2026-12-14 addendum: init and quickstart (issue #8, `duet/8-init-governor`)
+
+A short section instead of a full rewrite, because several branches change this file at once; fold it into the next full handoff.
+
+- **Done.** `trefoil init --governor [--map GROUP=LANE] [--pueue EXE] [--output FILE]` (`trefoil.onboarding`, `trefoil.cli_init`) writes a commented starter `trefoil.toml`: every `pueue status --json` group mapped to a lane only when the owner confirmed it (at a terminal, or with `--map`; a guess from the group's name or its task commands stays a commented line), lane caps from the groups' parallel setting, absolute RAM, VRAM and CPU limits from one hardware reading with a one-line reason each, the agent CLIs found on PATH, and shadow mode named as the first step. It reads the queue only and never replaces an existing file. New `docs/QUICKSTART-governor.md` and `README.zh-CN.md` (linked from the README).
+- **Evidence.** `tests/test_onboarding.py` and `tests/test_cli_init.py` with the synthetic queue in `tests/fixtures/init_governor/`, including `gov shadow --once` on the written file; see the PR for counts.
+- **Not done.** The quickstart was not run on a clean machine with a real pueue; see the PR for what was walked through instead. `gov agreement` (step 5) is not on this branch.
+- **Pitfalls.** The suggested limits are starting points (15 % of RAM kept free, within 2 to 8 GB; 85 % of the smallest card's VRAM; 85 % averaged CPU). A failed reading writes 0 (not checked) for RAM or VRAM and keeps the percent thresholds.
