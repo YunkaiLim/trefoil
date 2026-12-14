@@ -131,3 +131,99 @@ def test_check_descriptions_are_readable():
     assert descriptions[1] == "command exits 0: python -V"
     assert "at least 3 passed" in descriptions[4]
     assert descriptions[6] == "changes since main touch only: src/**, tests/**"
+
+
+# -- v1.1 optional fields --------------------------------------------------
+
+V11_EXTRA = """\
+effort: xhigh
+skills: [asset-review, " export-check "]
+resources:
+  - slot:engine
+  - {lock: engine}
+  - "ram_mb: 4000"
+  - vram_mb: 6000.0
+seat: executor
+owner_authorization: The system under test is the user's own.
+category: tooling
+time_box_minutes: 45
+rounds: 3
+"""
+
+
+def test_v11_fields_parse_normalize_and_round_trip():
+    card = parse_card(card_text(extra=V11_EXTRA), source="cards/v11.md")
+    assert card.effort == "xhigh" and card.seat == "executor"
+    assert card.skills == ("asset-review", "export-check")
+    assert card.resources == ("slot:engine", "lock:engine", "ram_mb:4000", "vram_mb:6000")
+    assert card.owner_authorization == "The system under test is the user's own."
+    assert (card.category, card.time_box_minutes, card.rounds) == ("tooling", 45, 3)
+    assert TaskCard.from_dict(card.to_dict()) == card
+
+
+def test_v11_fields_default_to_unset_and_old_snapshots_still_load():
+    card = parse_card(card_text())
+    assert (card.effort, card.seat, card.owner_authorization, card.category) == (None, None, None, None)
+    assert (card.skills, card.resources, card.time_box_minutes, card.rounds) == ((), (), None, None)
+    old = card.to_dict()
+    for key in ("effort", "skills", "resources", "seat", "owner_authorization", "category", "time_box_minutes", "rounds"):
+        del old[key]
+    assert TaskCard.from_dict(old) == card
+
+
+def test_every_bad_v11_field_is_reported_at_once():
+    extra = """\
+effort: huge
+seat: pilot
+skills: [ok, ""]
+resources: [gpu, "slot:", "ram_mb:-1", "disk:5", "slot:a b", "lock:x", "lock:x", "vram_mb:10", "vram_mb:20"]
+owner_authorization: ""
+category: 5
+time_box_minutes: 0
+rounds: 1.5
+"""
+    with pytest.raises(CardError) as caught:
+        parse_card(card_text(extra=extra), source="bad.md")
+    problems = caught.value.problems
+    expected = [
+        "effort must be one of: low, medium, high, xhigh, max, ultra, persistent (got 'huge')",
+        "seat must be one of: commander, executor, writer (got 'pilot')",
+        "skills must be a list of names",
+        "resources[1] 'gpu' is not 'kind:value' (kinds: slot, lock, ram_mb, vram_mb)",
+        "resources[2] 'slot:' needs a slot name of letters, digits, '.', '_' or '-'",
+        "resources[3] 'ram_mb:-1' needs a positive number of MB",
+        "resources[4] 'disk:5' has an unknown kind 'disk' (kinds: slot, lock, ram_mb, vram_mb)",
+        "resources[5] 'slot:a b' needs a slot name of letters, digits, '.', '_' or '-'",
+        "resources[7] repeats lock:x",
+        "resources[9] repeats vram_mb",
+        "owner_authorization must be text",
+        "category must be text",
+        "time_box_minutes must be a positive whole number",
+        "rounds must be a positive whole number",
+    ]
+    assert problems == expected
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ("efort: high", "unknown key 'efort'"),
+        ("resources: slot:engine", "resources must be a list"),
+        ("skills: [a, a]", "skills lists a more than once"),
+        ("time_box_minutes: true", "time_box_minutes must be a positive whole number"),
+        ("resources: [{ram_mb: true}]", "needs a positive number of MB"),
+    ],
+)
+def test_v11_typos_and_wrong_shapes_are_errors(extra, expected):
+    with pytest.raises(CardError) as caught:
+        parse_card(card_text(extra=extra), source="bad.md")
+    assert expected in str(caught.value)
+
+
+def test_parse_resource_is_usable_on_its_own():
+    from trefoil.cards import parse_resource
+
+    assert parse_resource("slot:gpu-heavy") == ("slot", "gpu-heavy")
+    assert parse_resource({"ram_mb": 1536.5}) == ("ram_mb", "1536.5")
+    with pytest.raises(ValueError, match="unknown kind"):
+        parse_resource("cpu:50")

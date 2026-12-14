@@ -17,6 +17,9 @@ WINDOW_POLICIES = ("normal", "backfill", "ignore")
 CHECK_KINDS = ("command", "file_exists", "file_matches", "test_report", "screenshot", "diff_paths")
 DEFAULT_TASK_TYPE = "general"
 DEFAULT_COMMAND_TIMEOUT_S = 600.0
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")  # lowest first
+SEATS = ("commander", "executor", "writer")
+RESOURCE_KINDS = ("slot", "lock", "ram_mb", "vram_mb")  # named kinds first, then amounts in MB
 
 _CARD_KEYS = {
     "goal",
@@ -29,7 +32,16 @@ _CARD_KEYS = {
     "context",
     "done_when",
     "handoff_to",
+    "effort",
+    "skills",
+    "resources",
+    "seat",
+    "owner_authorization",
+    "category",
+    "time_box_minutes",
+    "rounds",
 }
+_RESOURCE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
 
@@ -107,6 +119,14 @@ class TaskCard:
     body: str = ""
     source: str = ""
     priority: int = 0
+    effort: str | None = None  # one of EFFORTS; None leaves the choice to the planner
+    skills: tuple[str, ...] = ()
+    resources: tuple[str, ...] = ()  # normalized "kind:value" entries, e.g. "slot:engine", "ram_mb:4000"
+    seat: str | None = None  # one of SEATS
+    owner_authorization: str | None = None  # put at the top of the brief, e.g. "the device is the user's own"
+    category: str | None = None  # routing category; outcomes are kept per lane and category
+    time_box_minutes: int | None = None
+    rounds: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -124,6 +144,14 @@ class TaskCard:
             "context": list(self.context),
             "done_when": [{"kind": check.kind, "spec": dict(check.spec)} for check in self.done_when],
             "handoff_to": self.handoff_to,
+            "effort": self.effort,
+            "skills": list(self.skills),
+            "resources": list(self.resources),
+            "seat": self.seat,
+            "owner_authorization": self.owner_authorization,
+            "category": self.category,
+            "time_box_minutes": self.time_box_minutes,
+            "rounds": self.rounds,
             "body": self.body,
             "source": self.source,
         }
@@ -146,6 +174,14 @@ class TaskCard:
             context=tuple(data.get("context") or ()),
             done_when=tuple(Check(item["kind"], dict(item["spec"])) for item in data["done_when"]),
             handoff_to=data.get("handoff_to"),
+            effort=data.get("effort"),
+            skills=tuple(data.get("skills") or ()),
+            resources=tuple(data.get("resources") or ()),
+            seat=data.get("seat"),
+            owner_authorization=data.get("owner_authorization"),
+            category=data.get("category"),
+            time_box_minutes=data.get("time_box_minutes"),
+            rounds=data.get("rounds"),
             body=data.get("body", ""),
             source=data.get("source", ""),
         )
@@ -220,6 +256,15 @@ def parse_card(text: str, source: str = "<card>") -> TaskCard:
     if handoff_to is not None and (not isinstance(handoff_to, str) or not handoff_to.strip()):
         problems.append("handoff_to must be the path of a task card")
 
+    effort = _choice(meta, "effort", EFFORTS, problems)
+    seat = _choice(meta, "seat", SEATS, problems)
+    skills = _names(meta, "skills", problems)
+    resources = _resources(meta.get("resources"), problems)
+    owner_authorization = _text(meta, "owner_authorization", problems)
+    category = _text(meta, "category", problems)
+    time_box_minutes = _positive_int(meta, "time_box_minutes", problems)
+    rounds = _positive_int(meta, "rounds", problems)
+
     if problems:
         raise CardError(source, problems)
     return TaskCard(
@@ -232,9 +277,113 @@ def parse_card(text: str, source: str = "<card>") -> TaskCard:
         context=tuple(item.strip() for item in context),
         done_when=tuple(checks),
         handoff_to=handoff_to.strip() if handoff_to else None,
+        effort=effort,
+        skills=skills,
+        resources=resources,
+        seat=seat,
+        owner_authorization=owner_authorization,
+        category=category,
+        time_box_minutes=time_box_minutes,
+        rounds=rounds,
         body=body,
         source=source,
     )
+
+
+def parse_resource(entry: Any) -> tuple[str, str]:
+    """Split one resource entry into ``(kind, value)`` with the value normalized.
+
+    ``"slot:engine"`` and ``{"lock": "engine"}`` name a slot or a lock; ``"ram_mb:4000"``
+    and ``"vram_mb:6000"`` are amounts in MB. Raises ``ValueError`` saying what is wrong."""
+    if isinstance(entry, dict) and len(entry) == 1:
+        (kind, value), = entry.items()
+    elif isinstance(entry, str) and ":" in entry:
+        kind, value = entry.split(":", 1)
+    else:
+        raise ValueError(f"{entry!r} is not 'kind:value' (kinds: {', '.join(RESOURCE_KINDS)})")
+    kind = str(kind).strip()
+    if kind not in RESOURCE_KINDS:
+        raise ValueError(f"{entry!r} has an unknown kind {kind!r} (kinds: {', '.join(RESOURCE_KINDS)})")
+    if kind in ("slot", "lock"):
+        name = str(value).strip() if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+        if not _RESOURCE_NAME.fullmatch(name):
+            raise ValueError(f"{entry!r} needs a {kind} name of letters, digits, '.', '_' or '-'")
+        return kind, name
+    try:
+        amount = math.nan if isinstance(value, bool) else float(value)
+    except (TypeError, ValueError):
+        amount = math.nan
+    if not math.isfinite(amount) or amount <= 0:
+        raise ValueError(f"{entry!r} needs a positive number of MB")
+    return kind, str(int(amount)) if amount.is_integer() else repr(amount)
+
+
+def _choice(meta: Mapping[str, Any], key: str, choices: tuple[str, ...], problems: list[str]) -> str | None:
+    value = meta.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or value.strip() not in choices:
+        problems.append(f"{key} must be one of: {', '.join(choices)} (got {value!r})")
+        return None
+    return value.strip()
+
+
+def _text(meta: Mapping[str, Any], key: str, problems: list[str]) -> str | None:
+    value = meta.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        problems.append(f"{key} must be text")
+        return None
+    return value.strip()
+
+
+def _names(meta: Mapping[str, Any], key: str, problems: list[str]) -> tuple[str, ...]:
+    value = meta.get(key, [])
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        problems.append(f"{key} must be a list of names")
+        return ()
+    names = [item.strip() for item in value]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        problems.append(f"{key} lists {', '.join(repeated)} more than once")
+    return tuple(dict.fromkeys(names))
+
+
+def _resources(raw: Any, problems: list[str]) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        problems.append("resources must be a list such as [slot:engine, lock:engine, ram_mb:4000]")
+        return ()
+    entries: list[str] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw, start=1):
+        try:
+            kind, value = parse_resource(item)
+        except ValueError as exc:
+            problems.append(f"resources[{index}] {exc}")
+            continue
+        entry = f"{kind}:{value}"
+        key = kind if kind in ("ram_mb", "vram_mb") else entry  # one amount per kind, each name once
+        if key in seen:
+            problems.append(f"resources[{index}] repeats {key}")
+            continue
+        seen.add(key)
+        entries.append(entry)
+    return tuple(entries)
+
+
+def _positive_int(meta: Mapping[str, Any], key: str, problems: list[str]) -> int | None:
+    value = meta.get(key)
+    if value is None:
+        return None
+    if type(value) is not int or value <= 0:
+        problems.append(f"{key} must be a positive whole number")
+        return None
+    return value
 
 
 def _parse_lane(lane: Any, role: Any, problems: list[str]) -> tuple[str, str | None]:

@@ -100,6 +100,21 @@ Free-form Markdown: details the agent needs.
 
 `parse_card(text, source) -> TaskCard` returns a frozen dataclass or raises `CardError` listing every problem found. Validation: `goal`, `lane`, `resource_class` and a non-empty `done_when` are required (D8); unknown keys are errors so typos do not silently drop a check. The parsed card is stored in the queue at submit time; the gate later runs the stored copy, so an agent cannot weaken its own checks by editing the card file.
 
+Optional fields for governor mode (`GOVERNOR.md`). They are validated here; the modules named in `GOVERNOR.md` give them meaning.
+
+```yaml
+effort: high                 # low | medium | high | xhigh | max | ultra | persistent
+skills: [asset-review]       # skill names the brief should load
+resources: [slot:engine, lock:engine, ram_mb:4000, vram_mb:6000]   # also {lock: engine}
+seat: executor               # commander | executor | writer
+owner_authorization: "The system under test is the user's own."
+category: tooling            # routing category
+time_box_minutes: 45         # positive whole number
+rounds: 3                    # positive whole number
+```
+
+A resource is `kind:value`: `slot:NAME` and `lock:NAME` name a capacity, `ram_mb:N` and `vram_mb:N` are positive amounts in MB. Entries are normalized (`"ram_mb: 4000"` becomes `ram_mb:4000`), and a name or an amount kind may appear once. `cards.parse_resource(entry)` is the shared parser.
+
 ## 4. Configuration (`trefoil.config`)
 
 `trefoil.toml` at the project root. Everything has a default, so an empty or missing file is valid.
@@ -111,12 +126,21 @@ browser = 1
 cpu-heavy = 1
 light = 4
 
-[hardware.thresholds]         # admission stops above these
+[hardware]
+gpu_probe = "nvml"            # nvml | nvidia-smi | none
+cpu_samples = 3               # readings averaged for cpu_avg_percent_max
+disk_path = ""                # where free disk space is read; empty = the project root
+
+[hardware.thresholds]         # admission stops past these; 0 = not checked
 gpu_vram_percent = 90
 gpu_temperature_c = 85
-gpu_power_w = 0               # 0 = not checked
+gpu_power_w = 0
 cpu_percent = 90
 ram_percent = 90
+ram_free_mb_min = 0           # absolute limits (D34), all off by default
+gpu_vram_used_mb_max = 0      # GPU-wanting jobs only
+cpu_avg_percent_max = 0
+disk_free_mb_min = 0
 
 [hardware.estimates.gpu-heavy]   # what starting one job of this class is assumed to add (D5)
 gpu_vram_mb = 8000
@@ -137,6 +161,19 @@ backfill_minutes = 30         # tail of the window in which backfill jobs may us
 ```
 
 Built-in lanes `claude`, `codex` and `gemini` exist without configuration (adapter of the same name, no quota window, role `unassigned`).
+
+**Absolute hardware limits (D34).** The percent thresholds compare shares of a total; the absolute ones compare amounts, for a workstation where a share says little (a 16 GB card that idles at 91 % VRAM). Each is off at 0, and both kinds can be set together.
+
+| Threshold | Holds | Compared with |
+| --- | --- | --- |
+| `ram_free_mb_min` | every job | free RAM (total minus used) |
+| `gpu_vram_used_mb_max` | jobs that want a GPU (`gpu-heavy`, or a positive VRAM estimate) | used VRAM on each GPU |
+| `cpu_avg_percent_max` | every job | CPU averaged over the last `cpu_samples` readings |
+| `disk_free_mb_min` | every job | free space at `disk_path` |
+
+`[hardware] gpu_probe` picks how GPUs are read: NVML (default), the driver's `nvidia-smi` command, or `none` to skip GPU checks with a note.
+
+Top-level tables owned by other modules are accepted here and read by their module with `load_extension_table(root, name)`: `hygiene`, `map`, `crystallizer`, `canary`, and for governor mode `governor`, `resources`, `effort`, `guards`, `seats`, `policy`, `routing`, `report`, `methods`, `skills`.
 
 ## 5. State and queue (`trefoil.store`, `trefoil.jobqueue`)
 
@@ -189,26 +226,33 @@ def decide(job: JobView, snapshot: Snapshot, config: Config) -> Admission:
     """Admission(admit: bool, reasons: tuple[str, ...]). Pure; no I/O."""
 ```
 
+Before `decide`, the runner asks `cap_reasons(job, running, config, now, finished_runs) -> tuple[str, ...]` for the owner's hard caps, in order: a disabled lane, the lane's `max_parallel`, its account's `max_parallel` and the account's weighted budget. It is pure (running jobs are `JobView`s with `started_at`; `finished_runs(lane, since)` yields finished run times), lists every binding cap, and nothing on a card can raise these caps. The runner holds the job with the first one.
+
 Checks, in order; every failed check contributes a human-readable reason shown by `trefoil status`:
 
 1. **Concurrency.** `running[class] < limits[class]`.
-2. **Hardware guard.** CPU and RAM thresholds apply to all jobs. GPU thresholds apply to gpu-heavy or positive-VRAM estimates. Otherwise the job's class estimate is added to the current reading; if the sum crosses a threshold the job is held ("would push VRAM to 97% > 90%"). Missing GPU readings (no NVML) skip GPU checks and say so (D5).
+2. **Hardware guard.** CPU, RAM and disk thresholds apply to all jobs. GPU thresholds apply to gpu-heavy or positive-VRAM estimates. A reading already past a limit holds new jobs ("free RAM 3200 MB is below the 8192 MB minimum; not admitting new jobs"). Otherwise the job's class estimate, plus the estimates of jobs that started moments ago, is added to the current reading; if the sum crosses a percent or absolute limit the job is held ("would push VRAM to 97% > 90%", "would leave 6000 MB of free RAM (minimum 8192 MB)"). Missing GPU readings skip GPU checks and say so (D5); a missing disk reading skips the disk check and says so.
 3. **Quota window.** For lanes with a window: `used + estimate <= budget` for `normal` jobs; `backfill` jobs need the window to be inside its last `backfill_minutes`, leftover budget for their estimate, and no admissible normal job waiting on that lane; `ignore` skips the individual lane window only. `used` is Trefoil's own recorded run time on that lane within the window, or the vendor CLI's own usage figure when an adapter can read one (D6).
 
 Hardware interface (the small backend seam asked for by the requirements):
 
 ```python
 @dataclass(frozen=True)
-class GpuReading: index: int; name: str; vram_used_mb: float; vram_total_mb: float; temperature_c: float | None; power_w: float | None
+class GpuReading: index: int; name: str; vram_used_mb: float; vram_total_mb: float; temperature_c: float | None; power_w: float | None; utilization_percent: float | None
+    # properties: vram_percent, vram_free_mb
 @dataclass(frozen=True)
 class HardwareReading: cpu_percent: float; ram_used_mb: float; ram_total_mb: float; gpus: tuple[GpuReading, ...]; gpu_note: str  # why gpus is empty, if it is
+    disk_free_mb: float | None; cpu_avg_percent: float | None   # properties: ram_percent, ram_free_mb
+
+class GpuProbe(Protocol):
+    def read(self) -> tuple[tuple[GpuReading, ...], str]: ...   # (gpus, note)
 
 class HardwareBackend(Protocol):
     name: str
     def read(self) -> HardwareReading: ...
 ```
 
-`SystemBackend` composes psutil (CPU/RAM) with `NvmlProbe` (nvidia-ml-py; imported lazily, every failure becomes an empty GPU list plus a note). `FakeBackend` returns scripted readings for tests. A new OS or GPU vendor is a new class implementing `read()`.
+`SystemBackend` composes psutil (CPU, RAM, free disk at `disk_path`) with a GPU probe; `SystemBackend.from_config(config)` follows `[hardware]`. Probes: `NvmlProbe` (nvidia-ml-py; imported lazily), `NvidiaSmiProbe(run=subprocess.run, exe="nvidia-smi")` (one `--query-gpu=index,name,memory.used,memory.total,temperature.gpu,power.draw,utilization.gpu --format=csv,noheader,nounits` call with a timeout and no console window; `[N/A]` readings become `None`) and `NoGpuProbe`. For every probe a failure becomes an empty GPU list plus a note. `CpuAverager(window)` keeps the last `window` CPU samples: each read takes one non-blocking psutil sample, which covers the time since the previous one; the first sample in a thread blocks briefly because psutil's first non-blocking value means nothing. `FakeBackend` returns scripted readings for tests. A new OS or GPU vendor is a new class implementing `read()`.
 
 ## 7. Adapters (`trefoil.adapters`)
 
