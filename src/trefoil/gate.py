@@ -6,6 +6,8 @@ Missing evidence is a failed check, never a skipped one.
 from __future__ import annotations
 
 import hashlib
+import os
+import tempfile
 import re
 import subprocess
 import xml.etree.ElementTree as ElementTree
@@ -14,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from trefoil import procs
 from trefoil.cards import Check
 from trefoil.gitutil import changed_paths
 
@@ -76,26 +79,28 @@ def evaluate(checks: Sequence[Check], ctx: GateContext) -> GateResult:
 
 def _command(spec: dict[str, Any], ctx: GateContext) -> tuple[bool, str]:
     run = spec["run"]
-    try:
-        done = subprocess.run(
-            run,
-            shell=isinstance(run, str),
-            cwd=ctx.root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=spec["timeout_s"],
-            stdin=subprocess.DEVNULL,
-        )
-    except subprocess.TimeoutExpired:
-        return False, f"timed out after {spec['timeout_s']:.0f}s"
-    except OSError as exc:
-        return False, f"could not start: {exc}"
-    output = (done.stdout + done.stderr).strip()
-    tail = output[-_TAIL_CHARS:]
-    detail = f"exit code {done.returncode}" + (f"\n{tail}" if tail else "")
-    return done.returncode == 0, detail
+    # A descendant can keep inherited pipes open even after the shell exits.
+    # Spool to a file so collecting the tail never waits for EOF from a pipe.
+    with tempfile.TemporaryFile() as output:
+        try:
+            child = subprocess.Popen(
+                run, shell=isinstance(run, str), cwd=ctx.root,
+                stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                start_new_session=os.name != "nt",
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            )
+        except OSError as exc:
+            return False, f"could not start: {exc}"
+        try:
+            child.wait(timeout=spec["timeout_s"])
+        except subprocess.TimeoutExpired:
+            procs.terminate_own_child(child, grace_s=0.25)
+            child.wait(timeout=0.25)
+            return False, f"timed out after {spec['timeout_s']:.0f}s"
+        output.seek(max(0, output.tell() - 4 * _TAIL_CHARS))
+        tail = output.read(4 * _TAIL_CHARS).decode("utf-8", "replace").strip()[-_TAIL_CHARS:]
+    detail = f"exit code {child.returncode}" + (f"\n{tail}" if tail else "")
+    return child.returncode == 0, detail
 
 
 def _file_exists(spec: dict[str, Any], ctx: GateContext) -> tuple[bool, str]:

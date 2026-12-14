@@ -165,3 +165,25 @@ def test_a_crashing_check_fails_the_gate_instead_of_the_worker(root, monkeypatch
     monkeypatch.setitem(gate_module._RUNNERS, "file_exists", boom)
     result = gate(root, "- file_exists: a.txt")
     assert not result.passed and result.results[0].detail == "check could not run: RuntimeError: disk on fire"
+
+
+def test_shell_timeout_terminates_descendants(root, monkeypatch):
+    import time
+    import psutil
+    from trefoil import procs
+    observed = []
+    terminate = procs.terminate_own_child
+
+    def inspect(child, **kwargs):
+        observed.extend(psutil.Process(child.pid).children(recursive=True))
+        terminate(child, **kwargs)
+
+    monkeypatch.setattr(procs, "terminate_own_child", inspect)
+    command = "ping -n 12 127.0.0.1" if sys.platform == "win32" else "sleep 12; echo done"
+    start = time.monotonic()
+    result = gate(root, f"- command: {{run: '{command}', timeout_s: 2}}")
+    elapsed = time.monotonic() - start
+    alive = [p.pid for p in observed if p.is_running() and p.status() != psutil.STATUS_ZOMBIE]
+    print(command, round(elapsed, 3), "seconds, children", len(observed), "survivors", alive)
+    assert observed and not alive and elapsed < 3
+    assert result.failures[0].detail == "timed out after 2s"
