@@ -272,7 +272,7 @@ def config_from_dict(data: Mapping[str, Any], root: Path, source: Path | None = 
 # read them with ``load_extension_table``.
 _EXTENSION_TABLES = {
     "hygiene", "map", "crystallizer", "canary",
-    "governor", "resources", "effort", "guards", "seats", "policy", "routing", "report", "methods", "skills",
+    "governor", "resources", "effort", "guards", "seats", "policy", "routing", "report", "methods", "skills", "quick",
 }
 
 
