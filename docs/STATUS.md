@@ -18,6 +18,11 @@ The critique pass (#11) tried to break governor mode, safety invariants first. E
 
 Design questions are in [PROPOSALS.md](PROPOSALS.md) P20 to P24, two of them pinned by strict-xfail tests (a VRAM-only GPU task takes no `gpu-heavy` slot; a forward clock step ends the warm-up early).
 
+Review changes the lead asked for on the PRs, made on their own branches:
+
+- **#3 (`gov agreement`).** Each tick writes the hardware reading it decided on as one `event: reading` line, skipped while it stays within a small step of the last one; the agreement report shows that reading next to each disagreement.
+- **#5 (lane scale).** Lower fast, raise slow: a lower cap applies at once, a higher one only after the averaged reading has asked for it for `raise_after_s` (default 600 s). Each `event: scale` line names the averaging window. A free-RAM trace with a 42 GB spike between two dips stays at cap 1.
+
 ## Dogfood round 1 (before this session)
 
 The first `gov shadow` tick against a real production queue (three running, three paused and about nine stashed tasks in a group mapped to a lane with `max_parallel = 3`, RAM low) released nothing and refused every task. Five findings, each fixed in its own commit with regression tests:
@@ -42,7 +47,7 @@ The v1.1 owner requirements ([requirements](REQUIREMENTS.md), "v1.1 owner requir
 
 ## Evidence
 
-This session: Linux, CPython 3.12, `uv run pytest`. Baseline on `lead/production-1` before the round: 1001 passed. After the critique pass: **1132 passed, 6 skipped (the integration tests), 2 xfailed (P20, P21)**, `ruff check .` clean. CI runs the suite on Linux and Windows for Python 3.11 and 3.12 (#2); the `Integration` workflow runs the six real-daemon tests on Linux and Windows against pueue 3.4.1 and 4.0.1, all green on #7.
+This session: Linux, CPython 3.12, `uv run pytest`. Baseline on `lead/production-1` before the round: 1001 passed. After the critique pass and the lead's review changes on #3 and #5: **1142 passed, 6 skipped (the integration tests), 2 xfailed (P20, P21)**, `ruff check .` clean. CI runs the suite on Linux and Windows for Python 3.11 and 3.12 (#2); the `Integration` workflow runs the six real-daemon tests on Linux and Windows against pueue 3.4.1 and 4.0.1, all green on #7.
 
 Earlier rounds (Windows 11, CPython 3.12, pytest 9):
 
