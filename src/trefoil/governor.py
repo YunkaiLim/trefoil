@@ -60,6 +60,7 @@ EFFORT_REASON_FILE = "EFFORT_REASON.txt"
 RESOURCES_FILE = "RESOURCES.txt"
 DEFAULT_ANSWER_FILES = ("REPORT.md", "NEEDS_LEAD.md")
 DEFAULT_LOG_LINES = 200
+DEFAULT_TAKEOVER_AGREEMENT_MIN = 95.0  # percent; `gov agreement` says "ready to take over" only above it
 FINISHED = "finished"
 FAILED = "failed"
 _RELEASE_VIA = {STASHED: "enqueue", QUEUED: "start", PAUSED: "start"}
@@ -110,6 +111,7 @@ class GovernorSettings:
     answer_files: tuple[str, ...] = DEFAULT_ANSWER_FILES  # where a finished task's final answer is read
     log_lines: int = DEFAULT_LOG_LINES  # lines of a finished task's queue log read to classify it (0 = none)
     raise_parallel: bool = False  # run mode may also raise a group's parallel up to the lane cap (else only lower it)
+    takeover_agreement_min: float = DEFAULT_TAKEOVER_AGREEMENT_MIN  # percent shadow must agree before `gov agreement` says ready
 
 
 def governor_settings_from_table(
@@ -129,6 +131,7 @@ def governor_settings_from_table(
         answer_files = ["REPORT.md", "NEEDS_LEAD.md"]   # a finished task's final answer
         log_lines = 200            # lines of a finished task's queue log read to classify it
         raise_parallel = false     # true: run mode may raise a group's parallel up to the lane cap
+        takeover_agreement_min = 95   # percent of shadow decisions that must match reality (`gov agreement`)
 
         [governor.groups]          # external group -> Trefoil lane
         agents = "codex"
@@ -145,7 +148,8 @@ def governor_settings_from_table(
         raise ConfigError(["[governor] must be a table"])
     problems: list[str] = []
     known = {"groups", "folder_pattern", "brief_files", "infer", "warmup_seconds", "stash_held_queued", "paused_by_governor",
-             "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel"}
+             "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel",
+             "takeover_agreement_min"}
     for key in table:
         if key not in known:
             problems.append(f"[governor] unknown key {key!r}")
@@ -221,6 +225,10 @@ def governor_settings_from_table(
     if not isinstance(raise_parallel, bool):
         problems.append("[governor] raise_parallel must be true or false")
         raise_parallel = False
+    takeover = table.get("takeover_agreement_min", DEFAULT_TAKEOVER_AGREEMENT_MIN)
+    if not _is_number(takeover) or not math.isfinite(takeover) or not 0 <= takeover <= 100:
+        problems.append("[governor] takeover_agreement_min must be a percentage from 0 to 100")
+        takeover = DEFAULT_TAKEOVER_AGREEMENT_MIN
 
     if problems:
         raise ConfigError(problems)
@@ -239,6 +247,7 @@ def governor_settings_from_table(
         answer_files=tuple(answer_files),
         log_lines=log_lines,
         raise_parallel=raise_parallel,
+        takeover_agreement_min=float(takeover),
     )
 
 
@@ -648,6 +657,7 @@ class TickResult:
     errors: tuple[str, ...] = ()  # the queue or the hardware could not be read, or a command failed
     notes: tuple[str, ...] = ()
     outcomes: tuple[Outcome, ...] = ()  # finished tasks seen for the first time
+    reading: HardwareReading | None = None  # the hardware reading this tick decided on
 
     @property
     def released(self) -> tuple[int, ...]:
@@ -751,6 +761,7 @@ class Governor:
         self._released: dict[int, datetime] = {}  # task id -> when this governor released it (run mode)
         self._parallel_applied = False
         self._last_logged: dict[int, tuple[Any, ...]] = {}
+        self._last_reading: dict[str, dict[str, Any]] = {}  # mode -> the last reading row written
         self._running_profiles: dict[tuple[int, Any], TaskProfile] = {}
         self.outcome_hook = outcome_hook
         self.hold_lane = hold_lane
@@ -898,7 +909,8 @@ class Governor:
                 decision = replace(decision, via="stash" if done else "")
             decisions.append(decision)
             taken[task.id] = done
-        result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes))
+        result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes),
+                            reading)
         self._log_tick(result, taken, by_id)
         return result
 
@@ -1234,7 +1246,7 @@ class Governor:
         try:
             reading = self.backend.read()
         except Exception as exc:
-            errors.append(f"cannot read the hardware: {exc}")
+            errors.append(f"{_HARDWARE_ERROR}: {exc}")
             return None
         self.cpu.add(reading.cpu_percent)
         if reading.cpu_avg_percent is None:
@@ -1313,6 +1325,11 @@ class Governor:
     def _log_tick(self, result: TickResult, taken: Mapping[int, bool], by_id: Mapping[int, ExternalTask] | None = None) -> None:
         at = to_iso(result.at)
         records: list[dict[str, Any]] = []
+        if result.reading is not None or any(_HARDWARE_ERROR in error for error in result.errors):
+            reading = reading_record(result.reading, result.errors)
+            if reading_changed(self._last_reading.get(result.mode), reading):
+                self._last_reading[result.mode] = reading
+                records.append({"at": at, "mode": result.mode, "event": "reading", **reading})
         for action in result.actions_taken:
             if action.startswith("parallel "):
                 group, value = action[len("parallel "):].rsplit(" ", 1)
@@ -1338,7 +1355,11 @@ class Governor:
                 record["group"] = task.group
                 record["label"] = task.label
             records.append(record)
-        if not records or not self.record:
+        if not records:
+            # one line per tick even when nothing changed, so a reader can tell "the governor ran and
+            # nothing changed" from "the governor was not running" (`gov agreement` needs that)
+            records.append({"at": at, "mode": result.mode, "event": "tick", "candidates": len(result.decisions)})
+        if not self.record:
             return
         try:
             _ensure_state_dir(self.log_path.parent)
@@ -1347,6 +1368,51 @@ class Governor:
                     stream.write(json.dumps(record, ensure_ascii=False) + "\n")
         except OSError:
             pass  # the decisions are still returned; a full disk must not stop the governor
+
+
+_HARDWARE_ERROR = "cannot read the hardware"
+READING_STEP_RAM_MB = 256  # a reading row is written again only after a change of at least this much free RAM,
+READING_STEP_CPU = 5.0  # this many CPU percentage points (instant or average),
+READING_STEP_VRAM_MB = 256  # or this much used VRAM on any GPU; any change in GPUs or probe errors always counts
+
+
+def reading_record(reading: HardwareReading | None, errors: Sequence[str] = ()) -> dict[str, Any]:
+    """The hardware reading a tick decided on, as a compact decision-log row (``event: reading``)."""
+    probe = [error for error in errors if _HARDWARE_ERROR in error]
+    if reading is None:
+        return {"missing": True, "probe_errors": probe or ["no hardware reading"]}
+    row: dict[str, Any] = {
+        "ram_free_mb": round(reading.ram_free_mb),
+        "ram_total_mb": round(reading.ram_total_mb),
+        "cpu_percent": round(reading.cpu_percent, 1),
+        "cpu_avg_percent": None if reading.cpu_avg_percent is None else round(reading.cpu_avg_percent, 1),
+        "gpus": [{"index": gpu.index, "vram_used_mb": round(gpu.vram_used_mb), "vram_total_mb": round(gpu.vram_total_mb)}
+                 for gpu in reading.gpus],
+    }
+    if reading.gpu_note or probe:
+        row["probe_errors"] = [*probe, *([reading.gpu_note] if reading.gpu_note else [])]
+    return row
+
+
+def reading_changed(old: Mapping[str, Any] | None, new: Mapping[str, Any]) -> bool:
+    """Whether ``new`` differs from the last written reading row by more than a small step."""
+    if old is None or old.get("missing") or new.get("missing"):
+        return old != new
+    if old.get("probe_errors") != new.get("probe_errors") or old.get("ram_total_mb") != new.get("ram_total_mb"):
+        return True
+    if abs(new["ram_free_mb"] - old["ram_free_mb"]) >= READING_STEP_RAM_MB:
+        return True
+    for key in ("cpu_percent", "cpu_avg_percent"):
+        before, after = old.get(key), new.get(key)
+        if (before is None) != (after is None) or (after is not None and abs(after - before) >= READING_STEP_CPU):
+            return True
+    old_gpus = {gpu["index"]: gpu for gpu in old.get("gpus", ())}
+    new_gpus = {gpu["index"]: gpu for gpu in new.get("gpus", ())}
+    if old_gpus.keys() != new_gpus.keys():
+        return True
+    return any(new_gpus[index]["vram_total_mb"] != old_gpus[index]["vram_total_mb"]
+               or abs(new_gpus[index]["vram_used_mb"] - old_gpus[index]["vram_used_mb"]) >= READING_STEP_VRAM_MB
+               for index in new_gpus)
 
 
 class _TickState:

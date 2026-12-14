@@ -122,7 +122,7 @@ The modules above are wired together in `trefoil.wiring` (`build_governor`) and 
 
 A task that wants a GPU is held when there is no GPU reading (the probe failed or timed out) while a VRAM limit applies to it; only `[hardware] gpu_probe = "none"` turns that into a note. Each decision notes the model its tier becomes on the lane (`model: ...`); `gov explain` shows it too.
 
-Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome` lines). A decision that has not changed since the last tick is not written again.
+Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome | tick | reading` lines). A decision that has not changed since the last tick is not written again; a tick that writes nothing else writes one `event: tick` line (`at, mode, candidates`), so a reader can tell a quiet governor from one that was not running. Each tick also writes the hardware reading it decided on as one `event: reading` line (`ram_free_mb, ram_total_mb, cpu_percent, cpu_avg_percent`, `gpus` with `index, vram_used_mb, vram_total_mb` each, and `probe_errors` when a probe failed or noted a problem; `missing: true` when there was no reading). The line is skipped while the reading stays within a small step of the last one written (256 MB of free RAM, 5 points of CPU, 256 MB of VRAM on any GPU; any change in probe errors, totals or the set of GPUs counts), so the log stays small and the last `reading` line is the reading in force.
 
 ### 8.2 Effort in governor mode
 
@@ -172,6 +172,7 @@ A finished task is never restarted or resubmitted by the governor. Outcomes `ok`
 | `trefoil gov run [--once] [--interval S] [--ticks N]` | decide, log and release |
 | `trefoil gov status [--limit N] [--json]` | the last record per task, lane holds, full power |
 | `trefoil gov explain TASK_ID` | profile, effort, decision, guard hits or finished-task class; writes nothing |
+| `trefoil gov agreement [--since T] [--window-min N] [--tick-s S] [--json]` | shadow decisions against the queue's real start times (8.8); exit 0 only when ready to take over; reads only |
 | `trefoil quick BRIEF --area A --lane L --dir D [--why W] [--dry-run] [--force]` | a task folder from a short brief (`TASK.md` with Why, Your call, a blocker exit and the hard-limits block; `EFFORT.txt` with its reason, allowed writes, done criteria). A brief that matches a hard limit is refused; `TASK.md` is linted and a lint error refuses the folder unless `--force` |
 | `trefoil guards list \| test \| proposals \| accept NAME` | the guards in force, their examples, drafts from repeated unknown failures |
 | `trefoil lint BRIEF_FILE [--folder DIR] [--seat S] [--task-type T]` | brief lint (`seats/LINT.md`); exit 1 on errors |
@@ -188,3 +189,31 @@ A finished task is never restarted or resubmitted by the governor. Outcomes `ok`
 - Rerouting is a suggestion in the log and the report; nothing resubmits a declined task automatically.
 - The governor does not check quota windows at admission; quota comes in through lane holds after an exhausted run, through the planner's tier and through the candidate order (lanes under less quota pressure first).
 - The governor does not lint briefs at admission; `trefoil quick` lints what it writes and `trefoil lint` checks any brief. The fallback-lane effort check (`effort.fallback_check`) is not wired: cards name fallback models, not fallback lanes.
+
+### 8.8 Taking over: shadow-versus-actual agreement
+
+Before `gov run`, run `gov shadow` next to the existing scheduler, then `trefoil gov agreement`. It reads the shadow lines of the decision log and the start times in `pueue status --json` (tasks of governed groups only) and judges two kinds of item:
+
+- **Each task that really started** (`--since` and later). Shadow agrees when it said `release` for the task within one and a half ticks before the start, or held it only because its lane had already released a task in that pass (it would have gone at the next tick). Otherwise it is a *shadow too strict* disagreement with shadow's last reasons.
+- **Each shadow "would release"**: a run of consecutive `release` lines for one task counts once, from its first line. Shadow agrees when the task really started within `--window-min` minutes (default 10). Otherwise it is a *shadow too loose* disagreement with what really happened: still stashed or queued, started N minutes later, or gone from the queue.
+
+Not judged, and not counted: a start with no shadow tick within one and a half ticks of it (shadow was stopped, or the log has a gap), a task shadow never decided on before it started (the queue started it between two ticks), and a release whose window has not ended. Two shadow ticks more than three ticks apart are listed as a missing stretch; a restart shows as one, and decisions logged again after it do not start a new release run. The tick is the median gap between shadow lines, or `--tick-s`. Logs written before the `tick` heartbeat existed show quiet stretches as gaps, which only leaves more items unjudged.
+
+Agreement is agreements over judged items. A *too strict* disagreement whose reasons include a hard limit (`hard-limit [...]`), a hard cap (lane, account or resource-class `max_parallel`, `effort-cap`) or a hardware limit (RAM, VRAM, CPU, disk, GPU) means reality broke a limit shadow kept; these are listed first, as "reality was unsafe here". The other disagreements are grouped by reason. Each disagreement ends with `reading: ...`, the last `event: reading` line at or before its moment (free RAM, CPU average, VRAM per GPU, probe errors), so a hardware hold can be checked against what shadow saw; logs from before reading lines leave it out. The last line is the verdict: `ready to take over` only when agreement is at least `[governor] takeover_agreement_min` (default 95) and reality broke no limit; with nothing to compare it is not ready. The exit code is 0 when ready and 1 otherwise, so a script can gate `gov run` on it.
+
+Example (from `tests/fixtures/agreement`, shortened):
+
+```
+Shadow vs actual, over the whole decision log (now 2026-01-05T11:00:30.000+00:00)
+tick 30 s (measured from the log); a shadow release must be followed by a real start within 10 min
+compared 10: 4 agree, 6 disagree -> agreement 40.0%; not judged 3; shadow ticks 102
+
+Reality was unsafe here (shadow held these for a limit, the queue started them anyway):
+  - #4 [codex] at 2026-01-05T10:21:00.000+00:00: shadow said hold: lane codex max_parallel 2 reached; reality: started at ...
+
+Disagreements by reason:
+  shadow too loose, still Stashed (1):
+    - #5 [codex] at 2026-01-05T10:22:00.000+00:00: shadow would have released it at ...; reality: did not start: still Stashed
+
+verdict: not ready to take over: reality broke a hard cap, a hardware limit or a hard limit 3 times (listed first); agreement 40.0%
+```

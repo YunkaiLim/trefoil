@@ -60,6 +60,7 @@ brief_files = ["TASK.md", "BRIEF.md", "CARD.md"]   # the first one found is the 
 warmup_seconds = 60                 # a task started this recently still counts its expected memory
 stash_held_queued = true            # run mode: a queued task the governor holds or refuses is stashed again
 raise_parallel = false              # true: run mode may also raise a group's parallel up to the lane cap
+takeover_agreement_min = 95         # `gov agreement` says "ready to take over" only at or above this percent
 # ids of paused tasks the governor may resume, once, before any new release in their lane (no guards
 # are run on them again); other paused tasks are left alone, and no paused task holds a slot
 paused_by_governor = []

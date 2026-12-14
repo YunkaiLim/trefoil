@@ -1,0 +1,214 @@
+{
+ "tasks": {
+  "1": {
+   "id": 1,
+   "created_at": "2026-01-05T17:50:01+08:00",
+   "original_command": "python agent.py --task-dir work/t1",
+   "command": "python agent.py --task-dir work/t1",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "task-1",
+   "status": {
+    "Done": {
+     "enqueued_at": "2026-01-05T18:05:40+08:00",
+     "start": "2026-01-05T18:05:40+08:00",
+     "end": "2026-01-05T18:13:40+08:00",
+     "result": "Success"
+    }
+   }
+  },
+  "2": {
+   "id": 2,
+   "created_at": "2026-01-05T17:50:02+08:00",
+   "original_command": "python agent.py --task-dir work/t2",
+   "command": "python agent.py --task-dir work/t2",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "task-2",
+   "status": {
+    "Done": {
+     "enqueued_at": "2026-01-05T18:10:00+08:00",
+     "start": "2026-01-05T18:10:00+08:00",
+     "end": "2026-01-05T18:18:00+08:00",
+     "result": "Success"
+    }
+   }
+  },
+  "3": {
+   "id": 3,
+   "created_at": "2026-01-05T17:50:03+08:00",
+   "original_command": "python agent.py --task-dir work/t3",
+   "command": "python agent.py --task-dir work/t3",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "task-3",
+   "status": {
+    "Running": {
+     "enqueued_at": "2026-01-05T18:15:10+08:00",
+     "start": "2026-01-05T18:15:10+08:00"
+    }
+   }
+  },
+  "4": {
+   "id": 4,
+   "created_at": "2026-01-05T17:50:04+08:00",
+   "original_command": "python agent.py --task-dir work/t4",
+   "command": "python agent.py --task-dir work/t4",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "task-4",
+   "status": {
+    "Running": {
+     "enqueued_at": "2026-01-05T18:21:00+08:00",
+     "start": "2026-01-05T18:21:00+08:00"
+    }
+   }
+  },
+  "5": {
+   "id": 5,
+   "created_at": "2026-01-05T17:50:05+08:00",
+   "original_command": "python agent.py --task-dir work/t5",
+   "command": "python agent.py --task-dir work/t5",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "task-5",
+   "status": {
+    "Stashed": {
+     "enqueue_at": null
+    }
+   }
+  },
+  "6": {
+   "id": 6,
+   "created_at": "2026-01-05T17:50:06+08:00",
+   "original_command": "python agent.py --task-dir work/t6",
+   "command": "python agent.py --task-dir work/t6",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "task-6",
+   "status": {
+    "Running": {
+     "enqueued_at": "2026-01-05T18:50:00+08:00",
+     "start": "2026-01-05T18:50:00+08:00"
+    }
+   }
+  },
+  "7": {
+   "id": 7,
+   "created_at": "2026-01-05T17:50:07+08:00",
+   "original_command": "python agent.py --task-dir work/t7",
+   "command": "python agent.py --task-dir work/t7",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "task-7",
+   "status": {
+    "Running": {
+     "enqueued_at": "2026-01-05T18:35:00+08:00",
+     "start": "2026-01-05T18:35:00+08:00"
+    }
+   }
+  },
+  "8": {
+   "id": 8,
+   "created_at": "2026-01-05T18:45:05+08:00",
+   "original_command": "python agent.py --task-dir work/t8",
+   "command": "python agent.py --task-dir work/t8",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "task-8",
+   "status": {
+    "Running": {
+     "enqueued_at": "2026-01-05T18:45:10+08:00",
+     "start": "2026-01-05T18:45:10+08:00"
+    }
+   }
+  },
+  "9": {
+   "id": 9,
+   "created_at": "2026-01-05T17:50:09+08:00",
+   "original_command": "python agent.py --task-dir work/t9",
+   "command": "python agent.py --task-dir work/t9",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "task-9",
+   "status": {
+    "Stashed": {
+     "enqueue_at": null
+    }
+   }
+  },
+  "10": {
+   "id": 10,
+   "created_at": "2026-01-05T17:50:10+08:00",
+   "original_command": "python agent.py --task-dir work/t10",
+   "command": "python agent.py --task-dir work/t10",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "other",
+   "dependencies": [],
+   "priority": 0,
+   "label": "task-10",
+   "status": {
+    "Running": {
+     "enqueued_at": "2026-01-05T18:30:00+08:00",
+     "start": "2026-01-05T18:30:00+08:00"
+    }
+   }
+  },
+  "11": {
+   "id": 11,
+   "created_at": "2026-01-05T17:50:11+08:00",
+   "original_command": "python agent.py --task-dir work/t11",
+   "command": "python agent.py --task-dir work/t11",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "task-11",
+   "status": {
+    "Running": {
+     "enqueued_at": "2026-01-05T18:52:00+08:00",
+     "start": "2026-01-05T18:52:00+08:00"
+    }
+   }
+  }
+ },
+ "groups": {
+  "agents": {
+   "status": "Running",
+   "parallel_tasks": 2
+  },
+  "other": {
+   "status": "Running",
+   "parallel_tasks": 1
+  }
+ }
+}
