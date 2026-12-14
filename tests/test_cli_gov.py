@@ -420,6 +420,31 @@ def test_the_offline_guard_refuses_a_real_queue(tmp_path):
         subprocess.run(["pueue", "status"], capture_output=True)
 
 
+def test_integration_tests_are_skipped_without_real_pueue(monkeypatch):
+    import conftest
+
+    class Item:
+        def __init__(self, marked):
+            self.marked, self.markers = marked, []
+
+        def get_closest_marker(self, name):
+            return object() if self.marked and name == "integration" else None
+
+        def add_marker(self, marker):
+            self.markers.append(marker)
+
+    monkeypatch.delenv("TREFOIL_PUEUE_DIR", raising=False)
+    plain, integration = Item(False), Item(True)
+    conftest.pytest_collection_modifyitems(None, [plain, integration])
+    assert plain.markers == [] and len(integration.markers) == 1
+    assert "TREFOIL_PUEUE_DIR" in integration.markers[0].kwargs["reason"]
+
+    monkeypatch.setenv("TREFOIL_PUEUE_DIR", "/nowhere")
+    later = Item(True)
+    conftest.pytest_collection_modifyitems(None, [later])
+    assert later.markers == []
+
+
 # -- review fixes -----------------------------------------------------------------------------------
 
 

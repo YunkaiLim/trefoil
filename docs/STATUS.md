@@ -34,9 +34,21 @@ Windows 11, CPython 3.12, pytest 9, run with `uv run --no-sync python -m pytest 
 - Offline: `tests/conftest.py` has an autouse guard that refuses any `pueue`/`pueued` process and any non-loopback connection; `test_the_offline_guard_refuses_a_real_queue` proves it. Every governor test talks to a fake pueue (`FakePueue`, `LoggingPueue`), and `test_the_client_has_no_way_to_pause_kill_or_remove_a_task` checks that the client can only read and release.
 - Privacy scan over every tracked and untracked file: no personal names, e-mail addresses other than `example.invalid`, absolute user paths or project words; a few folder and file names in test data were made generic.
 
+## Integration tests (real pueue)
+
+`tests/test_pueue_integration.py` drives a real pueue daemon (issue #7). The tests are marked `integration` and are skipped unless `TREFOIL_PUEUE_DIR` names a folder with the `pueue` and `pueued` executables (`pueue.exe` and `pueued.exe` on Windows). Each test starts its own `pueued` with a temp config (a unix socket on Linux, TCP on loopback on Windows), adds `sleep` tasks, runs `trefoil gov run|shadow --once` in-process with the fake hardware backend, and stops the daemon it started. They check: never above the lane cap; holds on a hardware limit and releases once it clears; never pauses, kills or restarts a running task (only `status`, `log`, `enqueue`, `start`, `stash` and `parallel` are ever called); shadow mode changes nothing; held queued tasks are stashed again; a paused task outside `paused_by_governor` is left alone; this version's `pueue status --json` (Paused as a string in 3.x, an object in 4.x; Done results) and `pueue log --json --lines N` parse.
+
+To run them locally, download a release from the pueue project's GitHub releases page (CI pins v3.4.1 and v4.0.1 with SHA-256 checksums in `.github/workflows/integration.yml`), put both executables in one folder under the names above, then:
+
+```
+TREFOIL_PUEUE_DIR=/path/to/folder uv run pytest -m integration tests/test_pueue_integration.py
+```
+
+Set `TREFOIL_PUEUE_REQUIRED=1` as well to make missing executables fail instead of skip. CI runs the same tests on Linux and Windows, for both pueue versions, with the network blocked (workflow `Integration`).
+
 ## Not done
 
-- Nothing ran against a live pueue daemon, real hardware or a vendor CLI in this round; the fixes were not re-checked with a second shadow tick on the production queue. The JSON shape of `pueue log --json --lines N` is read tolerantly but is unverified against a real pueue 4.x.
+- The offline suite still runs no real hardware or vendor CLI, and the fixes were not re-checked with a second shadow tick on the production queue. A real pueue daemon is covered only by the `integration` tests above (pueue 3.4.1 and 4.0.1).
 - pueue itself still counts a paused task against its group's parallel limit. When the governor enqueues a task while paused tasks exist, pueue may keep it queued; after the warm-up the governor starts it by id if the caps (counted from running tasks) allow. Not tested against a real daemon.
 - By design (dogfood request F2) a relative path in a brief passes the scope guard whenever a task folder or an absolute write-list entry is known; only absolute paths outside the list and `..` escapes are refused. Write lists of only relative globs with no task folder are still matched as written.
 - In shadow mode the release streak rarely fires: shadow mode releases nothing, so each pass offers the same first task of a lane again.
