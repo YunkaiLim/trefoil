@@ -60,7 +60,7 @@ def decide(job: JobView, snapshot: Snapshot, config: Config) -> Admission:
     return Admission(admit=not reasons, reasons=tuple(reasons), notes=tuple(notes))
 
 
-def over_threshold(reading: HardwareReading, config: Config) -> list[str]:
+def over_threshold(reading: HardwareReading, config: Config, *, check_gpu: bool = True) -> list[str]:
     """Readings that are already past a configured threshold."""
     limits = config.thresholds
     over: list[str] = []
@@ -68,6 +68,8 @@ def over_threshold(reading: HardwareReading, config: Config) -> list[str]:
         over.append(f"CPU at {reading.cpu_percent:.0f}% is over the {limits.cpu_percent:.0f}% threshold")
     if limits.ram_percent and reading.ram_percent > limits.ram_percent:
         over.append(f"RAM at {reading.ram_percent:.0f}% is over the {limits.ram_percent:.0f}% threshold")
+    if not check_gpu:
+        return over
     for gpu in reading.gpus:
         label = f"GPU {gpu.index}"
         if limits.gpu_vram_percent and gpu.vram_percent > limits.gpu_vram_percent:
@@ -81,14 +83,15 @@ def over_threshold(reading: HardwareReading, config: Config) -> list[str]:
 
 def _hardware_reasons(job: JobView, snapshot: Snapshot, config: Config, notes: list[str]) -> list[str]:
     reading = snapshot.hardware
-    over = over_threshold(reading, config)
+    estimate = config.estimate(job.resource_class)
+    wants_gpu = estimate.gpu_vram_mb > 0 or job.resource_class == "gpu-heavy"
+    over = over_threshold(reading, config, check_gpu=wants_gpu)
     if over:
         return [f"{item}; not admitting new jobs" for item in over]
 
     # Projected load: this job's class estimate, plus the estimates of jobs that
     # started moments ago and whose load is not visible in the reading yet.
     limits = config.thresholds
-    estimate = config.estimate(job.resource_class)
     pending_ram = estimate.ram_mb
     pending_vram = estimate.gpu_vram_mb
     for resource_class, count in snapshot.warming.items():
@@ -103,7 +106,6 @@ def _hardware_reasons(job: JobView, snapshot: Snapshot, config: Config, notes: l
             reasons.append(
                 f"starting it would push RAM to {projected:.0f}% (threshold {limits.ram_percent:.0f}%)"
             )
-    wants_gpu = estimate.gpu_vram_mb > 0 or job.resource_class == "gpu-heavy"
     sized_gpus = [gpu for gpu in reading.gpus if gpu.vram_total_mb > 0]
     if wants_gpu and not sized_gpus:
         notes.append(f"GPU checks skipped: {reading.gpu_note or 'no GPU readings'}")

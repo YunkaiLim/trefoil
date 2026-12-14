@@ -12,7 +12,7 @@ def test_missing_file_gives_defaults(root):
     assert config.lanes["codex"].adapter == "codex"
     assert config.lanes["codex"].quota is None
     assert config.thresholds.gpu_vram_percent == 90.0
-    assert config.estimate("gpu-heavy").gpu_vram_mb == 0.0
+    assert config.estimate("gpu-heavy").gpu_vram_mb == 1024.0
     assert config.source is None
     assert config.db_path == root / ".trefoil" / "state.sqlite"
 

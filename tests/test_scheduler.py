@@ -48,9 +48,10 @@ def test_limits_are_per_class_and_configurable(root):
 # -- hardware guard --------------------------------------------------------
 
 
-def test_crossed_threshold_stops_all_admission(root):
+def test_crossed_gpu_threshold_only_holds_gpu_users(root):
     hot = HardwareReading(5.0, 4000.0, 32000.0, gpus=(GpuReading(0, "GPU", 1000.0, 24000.0, temperature_c=91.0, power_w=300.0),))
-    admission = decide(view("light"), snap(hardware=hot), make_config(root))
+    assert decide(view("light"), snap(hardware=hot), make_config(root)).admit
+    admission = decide(view("gpu-heavy"), snap(hardware=hot), make_config(root))
     assert not admission.admit
     assert admission.reasons == ("GPU 0 at 91 C is over the 85 C threshold; not admitting new jobs",)
 
@@ -181,3 +182,12 @@ def test_backfill_without_a_window_runs_when_no_normal_job_waits(root):
     assert decide(view(policy="backfill"), snap(), config).admit
     held = decide(view(policy="backfill"), snap(normal_waiting={"claude": True}), config)
     assert held.reasons == ("backfill job waits while normal jobs are queued on lane claude",)
+
+
+def test_high_vram_allows_only_non_gpu_work(root):
+    config = make_config(root, hardware={"estimates": {"browser": {"gpu_vram_mb": 1}}})
+    high = snap(hardware=HardwareReading(4, 1, 100, gpus=(GpuReading(0, "test", 99, 100),)))
+    assert decide(view("light"), high, config).admit
+    for cls in ("browser", "gpu-heavy"):
+        assert "VRAM" in decide(view(cls), high, config).summary
+    assert not decide(view("light"), snap(hardware=HardwareReading(98, 1, 100)), config).admit

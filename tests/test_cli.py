@@ -163,7 +163,7 @@ def test_run_with_an_empty_queue_says_so(cli):
 def test_run_says_why_a_job_is_still_queued(root):
     hot = HardwareReading(3.0, 2048.0, 16384.0, gpus=(GpuReading(0, "GPU", 1000.0, 24000.0, temperature_c=91.0),))
     cli = Cli(root, reading=hot)
-    cli("submit", cli.card())
+    cli("submit", cli.card(resource_class="gpu-heavy"))
     code, out, _ = cli("run")
     assert code == EXIT_OK
     assert "still queued" in out and "GPU 0 at 91 C is over the 85 C threshold" in out

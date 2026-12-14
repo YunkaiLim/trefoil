@@ -201,7 +201,7 @@ def test_hot_gpu_holds_the_queue_and_says_why(config):
     hot = HardwareReading(5.0, 4000.0, 32000.0, gpus=(GpuReading(0, "GPU", 1000.0, 24000.0, temperature_c=95.0),))
     fake = FakeAdapter("claude", write_evidence)
     worker, queue, _ = worker_for(config, {"claude": fake}, backend=FakeBackend(hot))
-    job = queue.submit(make_card(), role="r")
+    job = queue.submit(make_card(resource_class="gpu-heavy"), role="r")
     summary = worker.run()
     assert summary.started == 0 and fake.requests == []
     assert summary.held == [(job.id, "GPU 0 at 95 C is over the 85 C threshold; not admitting new jobs")]
@@ -211,7 +211,7 @@ def test_hot_gpu_holds_the_queue_and_says_why(config):
 def test_admission_resumes_when_the_machine_cools_down(config):
     hot = HardwareReading(5.0, 4000.0, 32000.0, gpus=(GpuReading(0, "GPU", 1000.0, 24000.0, temperature_c=95.0),))
     worker, queue, _ = worker_for(config, {"claude": FakeAdapter("claude", write_evidence)}, backend=FakeBackend([hot, hot, IDLE]))
-    job = queue.submit(make_card(), role="r")
+    job = queue.submit(make_card(resource_class="gpu-heavy"), role="r")
     summary = worker.run(watch=True, max_jobs=1)
     assert summary.finished == {job.id: DONE}
 

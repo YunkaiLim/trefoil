@@ -32,7 +32,9 @@ class NvmlProbe:
             gpus = []
             for index in range(int(nvml.nvmlDeviceGetCount())):
                 handle = nvml.nvmlDeviceGetHandleByIndex(index)
-                memory = nvml.nvmlDeviceGetMemoryInfo(handle)
+                memory = _optional(lambda: nvml.nvmlDeviceGetMemoryInfo(handle, version=nvml.nvmlMemory_v2))
+                if memory is None:  # older drivers and bindings
+                    memory = nvml.nvmlDeviceGetMemoryInfo(handle)
                 gpus.append(
                     GpuReading(
                         index=index,

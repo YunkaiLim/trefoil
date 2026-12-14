@@ -90,3 +90,10 @@ def test_fake_backend_scripts_readings():
     assert backend.reads == 3
     assert FakeBackend(NO_GPU).read().gpus == ()
     assert FakeBackend(lambda: busy).read() is busy
+
+
+def test_nvml_prefers_v2():
+    module = FakeNvml([{}])
+    module.nvmlMemory_v2 = 42
+    module.nvmlDeviceGetMemoryInfo = lambda handle, version: SimpleNamespace(used=version * GIB, total=64 * GIB)
+    assert NvmlProbe(module).read()[0][0].vram_used_mb == 42 * 1024

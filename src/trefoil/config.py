@@ -93,7 +93,7 @@ class Config:
         return self.lanes.get(name)
 
     def estimate(self, resource_class: str) -> Estimate:
-        return self.estimates.get(resource_class, Estimate())
+        return self.estimates.get(resource_class, Estimate(gpu_vram_mb=1024 if resource_class == "gpu-heavy" else 0))
 
 
 def find_root(start: Path | None = None, explicit: str | os.PathLike[str] | None = None) -> Path:
@@ -153,6 +153,8 @@ def config_from_dict(data: Mapping[str, Any], root: Path, source: Path | None = 
         elif not isinstance(raw, Mapping):
             problems.append(f"[hardware.estimates.{name}] must be a table")
         else:
+            if name == "gpu-heavy":
+                raw = {"gpu_vram_mb": 1024, **raw}
             estimates[name] = _dataclass_from(Estimate, raw, f"[hardware.estimates.{name}]", problems)
 
     lanes: dict[str, Lane] = {name: Lane(name=name, adapter=name) for name in BUILTIN_LANES}
