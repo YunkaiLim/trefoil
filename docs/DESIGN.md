@@ -324,3 +324,11 @@ Set account on every member lane and define [accounts.NAME] with max_parallel an
 The reader extracts literal command fields and literal calls to recorded exec_command helpers. Dynamic JavaScript, substitutions, redirections and directory changes are not executed. A simple pipeline counts as one step and uses subprocess pipes. Its programs must be executables on PATH. Shell-only cmdlets need a separate wrapper. Review pipelines and project-code runners before enabling them. Old automatically enabled tools reclassified as write return to proposed on migration. Replay compares arguments to recorded calls without starting any processes.
 
 Savings count call text, an estimated response envelope per round trip and intermediate outputs re-read on later turns. This assumes full context retention of the recorded output (clipped at 2000 characters). These are estimates and can overstate savings for cached or truncated contexts.
+
+### Canary comparisons in fix round 1
+
+Each answer uses the mean of three deterministic simulations (seed, seed + 1 and seed + 2). The rating task tests early placement, stable play and a mid-season strength change. New comparisons exclude legacy single-seed runs and different seeds. History retains all samples.
+
+Bootstrap bounds use a Bonferroni correction across the three tasks. For verdicts each interval extends at least 0.015 on either side of the mean. A change requires a gap of at least 0.03 between these bounds and the configured minimum sample counts. This limits sensitivity to small changes.
+
+Use trefoil canary baseline --model MODEL --tag NAME to freeze the latest comparison runs, or --reset to begin a new pool. One baseline is active per model. Calls run in separate temporary Git repositories outside the project. Above [canary] confirm_over (default 10), a live batch must be confirmed first. A scratch repository does not sandbox a vendor CLI or disable global instructions.

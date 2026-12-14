@@ -9,7 +9,7 @@ from pathlib import Path
 
 from trefoil.config import STATE_DIR
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -155,6 +155,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     try:
         if "tokens_used" not in {row[1] for row in conn.execute("PRAGMA table_info(outcomes)")}:
             conn.execute("ALTER TABLE outcomes ADD COLUMN tokens_used INTEGER")
+        if version < 8:
+            conn.execute("INSERT OR IGNORE INTO meta SELECT 'canary_v1_end', COALESCE(MAX(id),0) FROM canary_runs")
         if version < 7:
             from trefoil.crystallizer.classify import classify
             import json

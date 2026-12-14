@@ -24,6 +24,7 @@ class CanarySettings:
     confidence: float = 0.95
     seed: int = DEFAULT_SEED
     timeout_seconds: int = 600
+    confirm_over: int = 10
 
     @classmethod
     def from_table(cls, table: Mapping[str, Any]) -> CanarySettings:
@@ -139,19 +140,38 @@ class History:
             )
         return runs
 
+    def baseline(self, model: str, tag: str = "") -> None:
+        """Reset the comparison pool or freeze each task's latest run, retaining history."""
+        with open_db(self.db_path) as conn, transaction(conn):
+            latest = conn.execute("SELECT COALESCE(MAX(id), 0) FROM canary_runs WHERE model=?", (model,)).fetchone()[0]
+            conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+                         ("baseline:" + model, json.dumps({"boundary": latest, "tag": tag})))
+
     def report(self, settings: CanarySettings, model: str | None = None) -> list[Line]:
         """For every model and task: the latest run compared with all earlier runs of that model.
 
         Earlier runs are pooled, so one bad run in the past does not become the yardstick,
         and one bad run now is only called a regression when its interval clears the pool's.
         """
+        with open_db(self.db_path) as conn:
+            baselines = {row["key"][9:]: json.loads(row["value"]) for row in conn.execute(
+                "SELECT * FROM meta WHERE key LIKE 'baseline:%'")}
+            legacy = conn.execute("SELECT value FROM meta WHERE key='canary_v1_end'").fetchone()
+            cutoff = int(legacy[0]) if legacy else 0
         grouped: dict[tuple[str, str], list[Run]] = {}
         for run in self.runs(model=model):
+            boundary = baselines.get(run.model, {})
+            if run.id <= cutoff or (not boundary.get("tag") and run.id <= boundary.get("boundary", 0)):
+                continue
             grouped.setdefault((run.model, run.task), []).append(run)
         order = {task.id: index for index, task in enumerate(TASKS)}
         lines = []
         for (run_model, task), runs in sorted(grouped.items(), key=lambda item: (item[0][0], order.get(item[0][1], 99))):
             latest, earlier = runs[-1], runs[:-1]
+            boundary = baselines.get(run_model, {})
+            earlier = [run for run in earlier if run.seed == latest.seed]
+            if boundary.get("tag"):
+                earlier = [run for run in earlier if run.id <= boundary["boundary"]][-1:] if latest.id > boundary["boundary"] else []
             current = latest.interval(settings.confidence)
             pooled = stats.mean_interval([score for run in earlier for score in run.scores], settings.confidence)
             lines.append(

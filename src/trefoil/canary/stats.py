@@ -7,6 +7,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 RESAMPLES = 2000
+TASK_COUNT = 3
+MIN_EFFECT = 0.03
+WIDTH_FLOOR = 0.03
 _SEED = 12345  # the bootstrap is seeded so the same samples always give the same interval
 
 
@@ -36,7 +39,7 @@ def mean_interval(scores: Sequence[float], confidence: float = 0.95) -> Interval
         return Interval(1, mean, 0.0, 1.0)
     rng = random.Random(_SEED)
     means = sorted(sum(rng.choices(scores, k=n)) / n for _ in range(RESAMPLES))
-    tail = (1 - confidence) / 2
+    tail = (1 - confidence) / (2 * TASK_COUNT)  # Bonferroni across the task family
     low = means[int(tail * (RESAMPLES - 1))]
     high = means[int(round((1 - tail) * (RESAMPLES - 1)))]
     return Interval(n, mean, min(low, mean), max(high, mean))
@@ -55,8 +58,15 @@ def compare(current: Interval, baseline: Interval, min_samples: int) -> str:
         return NO_HISTORY
     if current.n < min_samples or baseline.n < min_samples:
         return TOO_FEW
-    if current.high < baseline.low:
+    if abs(current.mean - baseline.mean) < MIN_EFFECT:
+        return NO_CHANGE
+    # Impose a minimum uncertainty radius even on identical replies.
+    def bounds(interval):
+        return min(interval.low, interval.mean - WIDTH_FLOOR / 2), max(interval.high, interval.mean + WIDTH_FLOOR / 2)
+    lo, hi = bounds(current)
+    base_lo, base_hi = bounds(baseline)
+    if base_lo - hi >= MIN_EFFECT:
         return REGRESSION
-    if current.low > baseline.high:
+    if lo - base_hi >= MIN_EFFECT:
         return IMPROVEMENT
     return NO_CHANGE

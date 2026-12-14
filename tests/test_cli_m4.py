@@ -108,8 +108,8 @@ def test_run_asks_the_lane_n_times_per_task_and_records_model_and_settings(cli, 
     code, out, err = cli("canary", "run", "--lane", "codex", "--samples", "3", "--model", "fixture-codex-model")
     assert (code, err) == (EXIT_OK, "")
     adapter = cli.adapters["codex"]
-    assert len(adapter.requests) == 9
-    assert all(request.cwd != root and root in request.cwd.parents for request in adapter.requests)  # scratch folders, not the project
+    assert len(adapter.requests) == 9 and "[9/9]" in out
+    assert all(request.cwd != root and root not in request.cwd.parents for request in adapter.requests)  # scratch folders, not the project
     assert "fixture-codex-model" in out and "(n=3)" in out
     runs = json.loads(cli("canary", "history", "--json")[1])
     assert [(run["model"], run["source"], run["settings"]) for run in runs] == [
@@ -155,3 +155,39 @@ def test_score_rejects_files_it_cannot_use(cli, root):
         code, _, err = cli("canary", "score", write(document))
         assert code == EXIT_USAGE and problem in err
     assert "No canary runs recorded yet." in cli("canary", "report")[1]
+
+
+def test_tag_and_reset_leave_history_intact(cli):
+    cli("canary", "score", BASELINE)
+    args = ("canary", "baseline", "--model", "fixture-model-1")
+    assert cli(*args, "--tag", "release")[0] == 0
+    cli("canary", "score", REGRESSED)
+    cli("canary", "score", REGRESSED)
+    assert json.loads(cli("canary", "report", "--json")[1])[0]["history"]["runs"] == 1
+    assert cli(*args, "--reset")[0] == 0
+    assert json.loads(cli("canary", "report", "--json")[1]) == []
+    assert len(json.loads(cli("canary", "history", "--json")[1])) == 9
+
+
+def test_live_call_confirmation_precedes_launch_and_scratch_is_git(root, monkeypatch):
+    from trefoil.cli import _Context
+    calls = []
+    def inspect(request):
+        assert (request.cwd / ".git").is_dir() and root not in request.cwd.parents
+        calls.append(request.cwd)
+        return good_agent(request)
+
+    class Stub:
+        def find(self):
+            return "stub"
+        def run(self, request):
+            return RunResult(exit_code=0, final_text=inspect(request))
+
+    cli = Cli(root)
+    cli.adapters["codex"] = Stub()
+    questions = []
+    monkeypatch.setattr(_Context, "confirm", lambda self, q: questions.append(q) or False)
+    assert cli("canary", "run", "--lane", "codex")[0] == EXIT_PROBLEMS
+    assert "15 canary calls" in questions[0] and not calls
+    assert cli("canary", "run", "--lane", "codex", "--samples", "1")[0] == 0
+    assert len(calls) == 3 and all(not p.exists() for p in calls)

@@ -183,3 +183,17 @@ def test_canary_settings_are_validated():
         with pytest.raises(ConfigError) as caught:
             CanarySettings.from_table(table)
         assert any(problem in item for item in caught.value.problems)
+
+
+def test_floor_and_effect_guard_against_tiny_deterministic_changes():
+    for value in (0.971, 0.94):
+        assert stats.compare(stats.mean_interval([value] * 5), stats.mean_interval([0.976] * 5), 5) == stats.NO_CHANGE
+    assert stats.compare(stats.mean_interval([0.3] * 5), stats.mean_interval([0.9] * 5), 5) == stats.REGRESSION
+
+
+def test_multi_seed_and_bonferroni():
+    from dataclasses import replace
+    seen = []
+    task = replace(TASKS[0], simulate=lambda a, seed: seen.append(seed) or 0.5)
+    task.score({}, 8)
+    assert seen == [8, 9, 10] and stats.TASK_COUNT == len(TASKS)

@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 
+from trefoil.adapters import FakeAdapter
 from trefoil.adapters.base import RunRequest
 from trefoil.canary import stats
 from trefoil.canary.analyzer import CanarySettings, History, Line, Sample, score_answer
 from trefoil.canary.tasks import TASKS, CanaryTask, get_task
 from trefoil.config import load_extension_table
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
-from trefoil.timeutil import to_iso
+from trefoil.gitutil import git
 
 
 def register(commands: Any) -> None:
@@ -37,6 +39,12 @@ def register(commands: Any) -> None:
     report.add_argument("--model", help="only this model")
     report.add_argument("--json", action="store_true", help="machine-readable output")
     report.set_defaults(handler=_report)
+    baseline = actions.add_parser("baseline", help="reset comparisons or freeze the latest runs under a tag")
+    baseline.add_argument("--model", required=True)
+    choice = baseline.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--reset", action="store_true")
+    choice.add_argument("--tag")
+    baseline.set_defaults(handler=_baseline)
     history = actions.add_parser("history", help="every recorded run")
     history.add_argument("--model", help="only this model")
     history.add_argument("--task", help="only this task")
@@ -74,6 +82,16 @@ def _show(ctx: Any) -> int:
     return EXIT_OK
 
 
+def _baseline(ctx: Any) -> int:
+    history = _history_store(ctx)
+    if not ctx.args.reset and (not ctx.args.tag.strip() or not history.report(_settings(ctx), ctx.args.model)):
+        ctx.complain("a non-empty tag and a current baseline run are required")
+        return EXIT_USAGE
+    history.baseline(ctx.args.model, ctx.args.tag or "")
+    ctx.say(f"{ctx.args.model} baseline " + ("reset" if ctx.args.reset else f"tagged {ctx.args.tag}"))
+    return EXIT_OK
+
+
 def _run(ctx: Any) -> int:
     settings = _settings(ctx)
     lane = ctx.config.lane(ctx.args.lane)
@@ -82,7 +100,7 @@ def _run(ctx: Any) -> int:
         ctx.complain(f"unknown lane '{ctx.args.lane}' (configured lanes: {', '.join(sorted(ctx.config.lanes))})")
         return EXIT_USAGE
     tasks = [_task(ctx, task_id) for task_id in ctx.args.task] if ctx.args.task else list(TASKS)
-    count = ctx.args.samples or settings.samples
+    count = settings.samples if ctx.args.samples is None else ctx.args.samples
     if None in tasks or count < 1:
         if count < 1:
             ctx.complain("--samples must be at least 1")
@@ -90,7 +108,9 @@ def _run(ctx: Any) -> int:
     if not lane.enabled or lane.name in (ctx.queue.holds() if ctx.config.db_path.exists() else {}):
         ctx.complain(f"lane {lane.name} disabled or cooling down")
         return EXIT_PROBLEMS
-    if lane.requires_approval and not ctx.confirm(f"Approve this canary run on {lane.name}?"):
+    calls = count * len(tasks)
+    needs_confirmation = lane.requires_approval or (not isinstance(adapter, FakeAdapter) and calls > settings.confirm_over)
+    if needs_confirmation and not ctx.confirm(f"Approve {calls} canary calls on {lane.name}?"):
         ctx.complain("approval required")
         return EXIT_PROBLEMS
     if adapter.find() is None:
@@ -98,15 +118,33 @@ def _run(ctx: Any) -> int:
         return EXIT_PROBLEMS
     model = ctx.args.model or lane.model or "unknown"
     history = _history_store(ctx)
-    stamp = to_iso(ctx.services.clock()).replace(":", "").replace(".", "")
+    parent = Path(tempfile.gettempdir()).resolve()
+    if parent.is_relative_to(ctx.config.root):
+        parent = ctx.config.root.parent
+    if parent.is_relative_to(ctx.config.root):
+        ctx.complain("no scratch location outside the project")
+        return EXIT_PROBLEMS
+    progress = 0
     stopped = False
     for task in tasks:
         samples: list[Sample] = []
         problem = ""
         for index in range(count):
-            scratch = ctx.config.state_dir / "canary" / stamp / f"{task.id}-{index + 1}"
-            scratch.mkdir(parents=True, exist_ok=True)  # an empty folder: the agent has nothing of the project to change
-            result = adapter.run(RunRequest(canary=True, prompt=task.prompt, cwd=scratch, job_dir=scratch, timeout_s=settings.timeout_seconds, model=ctx.args.model or lane.model))
+            progress += 1
+            ctx.say(f"[{progress}/{calls}] {task.id} sample {index + 1}/{count}")
+            try:
+                with tempfile.TemporaryDirectory(prefix="trefoil-canary-", dir=parent) as temp:
+                    scratch = Path(temp)
+                    if git(scratch, "init", "-q")[0]:
+                        ctx.complain("cannot initialize canary scratch repository")
+                        return EXIT_PROBLEMS
+                    result = adapter.run(RunRequest(
+                        canary=True, prompt=task.prompt, cwd=scratch, job_dir=scratch,
+                        timeout_s=settings.timeout_seconds, model=ctx.args.model or lane.model,
+                    ))
+            except OSError as exc:
+                ctx.complain(f"canary scratch error: {exc}")
+                return EXIT_PROBLEMS
             if not result.ok:
                 problem = result.error or ("timed out" if result.timed_out else f"exit code {result.exit_code}")
                 break
@@ -191,7 +229,7 @@ def _print_report(ctx: Any, lines: list[Line], as_json: bool = False) -> int:
             past = f"history {pool.mean:.3f} [{pool.low:.3f}, {pool.high:.3f}] (n={pool.n}, {line.baseline_runs} run(s))"
         ctx.say(f"  {line.task}  {line.current.describe()}{invalid}  {past}  {line.verdict}")
     if regressed:
-        ctx.say("A regression is only reported when the intervals do not overlap and both sides have enough samples.")
+        ctx.say("Regression requires a gap of at least 0.03 after the interval floor and three-task correction.")
     return EXIT_PROBLEMS if regressed else EXIT_OK
 
 

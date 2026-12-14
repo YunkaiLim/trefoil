@@ -8,6 +8,8 @@ given answer and seed, always the same.
 from __future__ import annotations
 
 import json
+from bisect import bisect_left
+from functools import lru_cache
 import random
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -38,7 +40,7 @@ class CanaryTask:
     title: str
     rules: str
     fields: tuple[Field, ...]
-    simulate: Callable[[Mapping[str, float], random.Random], float]
+    simulate: Callable[[Mapping[str, float], int], float]
 
     @property
     def prompt(self) -> str:
@@ -72,7 +74,8 @@ class CanaryTask:
         return values
 
     def score(self, answer: Mapping[str, float], seed: int = DEFAULT_SEED) -> float:
-        return round(min(1.0, max(0.0, self.simulate(answer, random.Random(seed)))), 6)
+        results = [self.simulate(answer, seed + offset) for offset in range(3)]
+        return round(min(1.0, max(0.0, sum(results) / len(results))), 6)
 
 
 def _last_json_object(text: str) -> dict | None:
@@ -115,37 +118,72 @@ Score = (share of players whose win rate over matches 21 to 100 is from 0.40 to 
 So the opponent must keep every player near an even win rate and still play seriously in key rounds."""
 
 
-def _opponent(answer: Mapping[str, float], rng: random.Random) -> float:
-    players, matches, warmup, key_rounds = 30, 100, 20, (2, 5, 8)
-    in_band = key_total = key_serious = 0
-    for index in range(players):
-        skill = 0.2 + 0.7 * index / (players - 1)
-        recent: deque[int] = deque(maxlen=int(answer["window"]))
-        wins = 0
-        for match in range(matches):
-            rate = sum(recent) / len(recent) if recent else 0.5
-            effort = min(1.0, max(0.0, answer["base_effort"] + answer["gain"] * (rate - 0.5)))
-            ours = theirs = 0
-            for round_number in range(9):
-                key = round_number in key_rounds
-                player_hand = [rng.randint(1, 13) for _ in range(3)]
-                opponent_hand = [rng.randint(1, 13) for _ in range(3)]
-                player_card = max(player_hand) if rng.random() < skill else rng.choice(player_hand)
-                serious = rng.random() < (answer["key_round_effort"] if key else effort)
-                opponent_card = max(opponent_hand) if serious else min(opponent_hand)
-                if key:
-                    key_total += 1
-                    key_serious += serious
-                if player_card > opponent_card:
-                    theirs += 2 if key else 1
-                elif opponent_card > player_card:
-                    ours += 2 if key else 1
-            won = theirs > ours or (theirs == ours and rng.random() < 0.5)
-            recent.append(int(won))
-            if match >= warmup:
+@lru_cache(maxsize=6)
+def _deals(seed):
+    """Common random deals keep different strategies directly comparable."""
+    rng = random.Random(seed)
+    deals = []
+    for index in range(30):
+        skill = 0.2 + 0.7 * index / 29
+        for _ in range(100):
+            rounds = []
+            for number in range(9):
+                hand = [rng.randint(1, 13) for _ in range(3)]
+                other = [rng.randint(1, 13) for _ in range(3)]
+                card = max(hand) if rng.random() < skill else rng.choice(hand)
+                def margin(value):
+                    return int(card > value) - int(card < value)
+                rounds.append((number in (2, 5, 8), rng.random(), margin(min(other)), margin(max(other))))
+            deals.append((rounds, rng.random() < 0.5))
+    return deals
+
+
+@lru_cache(maxsize=48)
+def _win_limits(seed, key_effort):
+    # Choosing a stronger card can only reduce the player's lead. Cache the
+    # highest effort that still wins each match, independent of the feedback rule.
+    limits, serious = [], 0
+    for rounds, wins_ties in _deals(seed):
+        lead = 0 if wins_ties else -1
+        changes = []
+        for key, threshold, weak, strong in rounds:
+            if key:
+                serious += threshold < key_effort
+                lead += 2 * (strong if threshold < key_effort else weak)
+            else:
+                lead += weak
+                changes.append((threshold, strong - weak))
+        limit = -1 if lead < 0 else 1
+        if lead >= 0:
+            for threshold, change in sorted(changes):
+                lead += change
+                if lead < 0:
+                    limit = threshold
+                    break
+        limits.append(limit)
+    return limits, serious
+
+
+def _opponent(answer: Mapping[str, float], seed: int) -> float:
+    limits, serious = _win_limits(seed, answer["key_round_effort"])
+    window = int(answer["window"])
+    base, gain = answer["base_effort"], answer["gain"]
+    in_band = 0
+    for start in range(0, 3000, 100):
+        recent = deque()
+        wins = count = 0
+        for match, limit in enumerate(limits[start:start+100]):
+            rate = count / len(recent) if recent else 0.5
+            effort = min(1, max(0, base + gain * (rate - 0.5)))
+            won = effort <= limit
+            recent.append(won)
+            count += won
+            if len(recent) > window:
+                count -= recent.popleft()
+            if match >= 20:
                 wins += won
-        in_band += 0.40 <= wins / (matches - warmup) <= 0.60
-    return (in_band / players) * min(1.0, (key_serious / key_total) / 0.9)
+        in_band += 32 <= wins <= 48
+    return (in_band / 30) * min(1.0, serious / 8100)
 
 
 # -- 2. pity curve for rare drops -----------------------------------------------------------
@@ -163,19 +201,29 @@ The simulation makes pulls until 4000 drops have happened and scores three goals
 - no long droughts: 1 if no drop needed more than 80 pulls, otherwise 1 - (longest - 80) / 40, at least 0."""
 
 
-def _pity(answer: Mapping[str, float], rng: random.Random) -> float:
-    drops, total, early, longest = 4000, 0, 0, 0
+@lru_cache(maxsize=6)
+def _drop_draws(seed):
+    rng = random.Random(seed)
+    return sorted(rng.random() for _ in range(4000))
+
+
+def _pity(answer: Mapping[str, float], seed: int) -> float:
+    # Inverse CDF sampling, grouping identical pull counts.
+    draws = _drop_draws(seed)
+    drops, total, early, longest = len(draws), 0, 0, 0
     soft, hard = int(answer["soft_pity_start"]), int(answer["hard_pity"])
-    for _ in range(drops):
-        pull = 0
-        while True:
-            pull += 1
-            chance = answer["base_rate"] if pull < soft else answer["base_rate"] + answer["ramp"] * (pull - soft + 1)
-            if pull >= hard or rng.random() < chance:
-                break
-        total += pull
-        early += pull <= 39
-        longest = max(longest, pull)
+    survival, previous = 1.0, 0
+    for pull in range(1, hard + 1):
+        chance = answer["base_rate"] + answer["ramp"] * max(0, pull - soft + 1)
+        survival *= max(0, 1 - chance)
+        count = drops if pull == hard else bisect_left(draws, 1 - survival)
+        total += pull * (count - previous)
+        if pull <= 39:
+            early = count
+        if count == drops:
+            longest = pull
+            break
+        previous = count
     pace = max(0.0, 1 - abs(total / drops - 50) / 10)
     luck = min(1.0, (early / drops) / 0.30)
     drought = 1.0 if longest <= 80 else max(0.0, 1 - (longest - 80) / 40)
@@ -193,30 +241,50 @@ all start at rating 1500. 3000 matches are played between random pairs. A beats 
 from the current ratings with the same formula, then updates both ratings by K * (result - prediction),
 where each player uses their own K = k_final + (k_initial - k_final) * max(0, 1 - games_played / settle_games).
 
-The score compares the mean squared error of your predictions with a coin flip (0.25) and with an
-oracle that knows the true strengths: score = (0.25 - yours) / (0.25 - oracle), clipped to 0..1, then
-squared. Ratings must settle fast for new players and stay steady once known."""
+Halfway through, every fifth player gains 150 strength and the next player loses 150.
+The score is the fraction of the oracle's improvement over coin-flip squared error,
+clipped to 0..1, averaged over the first 600 matches, the next 900 and the last 1500
+with weights 0.3, 0.3 and 0.4. The weighted gain is squared. Balance fast placement,
+steady ratings and adapting to changing opponents."""
 
 
-def _rating(answer: Mapping[str, float], rng: random.Random) -> float:
-    players, matches = 60, 3000
-    strength = [rng.gauss(1500, 200) for _ in range(players)]
-    rating = [1500.0] * players
-    games = [0] * players
-    ours = oracle = 0.0
-    for _ in range(matches):
-        a, b = rng.sample(range(players), 2)
+@lru_cache(maxsize=6)
+def _matches(seed):
+    rng = random.Random(seed)
+    strength = [rng.gauss(1500, 200) for _ in range(60)]
+    games = [0] * 60
+    rows = []
+    for i in range(3000):
+        if i == 1500:
+            for player in range(0, 60, 5):
+                strength[player] += 150
+                strength[player + 1] -= 150
+        a, b = rng.sample(range(60), 2)
         truth = 1 / (1 + 10 ** ((strength[b] - strength[a]) / 400))
-        predicted = 1 / (1 + 10 ** ((rating[b] - rating[a]) / 400))
-        result = 1.0 if rng.random() < truth else 0.0
-        ours += (result - predicted) ** 2
-        oracle += (result - truth) ** 2
-        for player, sign in ((a, 1), (b, -1)):
-            k = answer["k_final"] + (answer["k_initial"] - answer["k_final"]) * max(0.0, 1 - games[player] / answer["settle_games"])
-            rating[player] += sign * k * (result - predicted)
-            games[player] += 1
-    gain = (0.25 - ours / matches) / (0.25 - oracle / matches)
-    return min(1.0, max(0.0, gain)) ** 2
+        result = float(rng.random() < truth)
+        rows.append((a, b, games[a], games[b], result, (result - truth) ** 2))
+        games[a] += 1
+        games[b] += 1
+    return rows
+
+
+def _rating(answer: Mapping[str, float], seed: int) -> float:
+    rows = _matches(seed)
+    rating = [1500.0] * 60
+    initial, final = answer["k_initial"], answer["k_final"]
+    schedule = [final + (initial - final) * max(0, 1 - i / answer["settle_games"]) for i in range(501)]
+    gain = 0.0
+    for start, end, weight in ((0, 600, 0.3), (600, 1500, 0.3), (1500, 3000, 0.4)):
+        ours = oracle = 0.0
+        for a, b, na, nb, result, loss in rows[start:end]:
+            error = result - 1 / (1 + 10 ** ((rating[b] - rating[a]) / 400))
+            ours += error * error
+            oracle += loss
+            rating[a] += schedule[min(na, 500)] * error
+            rating[b] -= schedule[min(nb, 500)] * error
+        coin = 0.25 * (end - start)
+        gain += weight * min(1.0, max(0.0, (coin - ours) / max(1e-9, coin - oracle)))
+    return gain ** 2
 
 
 TASKS: tuple[CanaryTask, ...] = (
