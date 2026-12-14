@@ -28,6 +28,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from trefoil import danger
+from trefoil.danger import DangerSettings
 from trefoil.config import Config, load_extension_table
 from trefoil.quota import QuotaState
 
@@ -71,6 +73,7 @@ class ReportSettings:
     dir: str = ".trefoil/reports"  # relative to the project root
     first_window_hours: float = 24.0  # the first report covers this many hours; 0 = everything on record
     list_limit: int = 30  # lines per list in the Markdown report, then "and N more"; 0 = no limit
+    danger: DangerSettings = DangerSettings()  # danger_* keys: memory alerts (trefoil.danger)
 
     @classmethod
     def from_table(cls, table: Mapping[str, Any]) -> "ReportSettings":
@@ -79,7 +82,8 @@ class ReportSettings:
         if not isinstance(table, Mapping):
             raise ReportError(["[report] must be a table"])
         known = {"idle_minutes", "suggest_reset_minutes", "suggest_unused_percent", "every_minutes", "hook",
-                 "hook_timeout_s", "dir", "first_window_hours", "list_limit"}
+                 "hook_timeout_s", "dir", "first_window_hours", "list_limit",
+                 *danger.KEYS}
         for key in table:
             if key not in known:
                 problems.append(f"[report] unknown key {key!r}")
@@ -118,6 +122,7 @@ class ReportSettings:
                 problems.append("[report] dir must be a path")
             else:
                 values["dir"] = table["dir"].strip()
+        values["danger"] = danger.settings_from_table(table, problems)
         if problems:
             raise ReportError(problems)
         return cls(**values)
