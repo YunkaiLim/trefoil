@@ -289,7 +289,9 @@ def build_report(
     _require_aware(now, "now")
     if since is not None:
         _require_aware(since, "since")
+    decision_log_rows = list(decision_log_rows or ())
     rows, skipped = _read_rows(decision_log_rows)
+    cap_changes = _scale_changes(decision_log_rows, since)
     tasks = _tasks(external_tasks_summary)
     known = {task.id: task for task in tasks}
     latest: dict[str, Mapping[str, Any]] = {}
@@ -369,6 +371,7 @@ def build_report(
         "lanes": {name: counts[name] for name in sorted(counts)},
         "idle": [lane.to_dict() for lane in idle],
         "quota": quota,
+        "lane_caps": cap_changes,
         "suggestions": all_suggestions,
         "notes": notes,
     }
@@ -629,6 +632,12 @@ def _render(data: Mapping[str, Any], finished, held, failed, idle, limit: int = 
                 f"| {entry['lane']} | {entry['left_minutes']:g} min ({entry['left_percent']:.0f}%) | "
                 f"{entry['budget_minutes']:g} min | {_short(entry['resets_at'])} | {entry['minutes_to_reset']:.0f} min |"
             )
+    if data["lane_caps"]:
+        lines += ["", f"## Lane caps ({len(data['lane_caps'])} changes)"]
+        for change in data["lane_caps"]:
+            before = "start" if change["previous"] is None else change["previous"]
+            lines.append(f"- {_short(change['at'])} {change['lane']}: {before} -> {change['cap']} "
+                         f"(max_parallel {change['max_parallel']}, {change['mode']}): {change['why']}")
     if data["suggestions"]:
         lines += ["", "## Suggestions"]
         lines += [f"- {text}" for text in data["suggestions"]]
@@ -643,6 +652,22 @@ def _capped(lines: list[str], limit: int) -> list[str]:
     if not limit or len(lines) <= limit:
         return lines
     return lines[:limit] + [f"- and {len(lines) - limit} more (every one is in the JSON report)"]
+
+
+def _scale_changes(rows: Iterable[Any], since: datetime | None) -> list[dict[str, Any]]:
+    """The governor's ``event: scale`` rows (lane caps that follow free memory) since the last report."""
+    changes = []
+    for row in rows:
+        if not isinstance(row, Mapping) or row.get("event") != "scale" or not isinstance(row.get("lane"), str):
+            continue
+        moment = _moment(_first(row, "time", "at", "ts"))
+        if moment is None or (since is not None and moment < since):
+            continue
+        changes.append({"at": _iso(moment), "lane": row["lane"], "mode": str(row.get("mode") or "?"),
+                        "previous": row.get("previous"), "cap": row.get("cap"),
+                        "max_parallel": row.get("max_parallel"), "why": str(row.get("why") or "")})
+    changes.sort(key=lambda change: change["at"])
+    return changes
 
 
 def _task_line(task: TaskSummary) -> str:
