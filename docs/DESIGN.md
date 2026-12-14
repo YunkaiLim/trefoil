@@ -126,7 +126,7 @@ ram_mb = 4000
 adapter = "claude"            # claude | codex | gemini | fake
 role = "design-review"
 model = ""                    # optional, recorded with outcomes
-command = []                  # optional override of the adapter's argv
+command = []                  # optional executable and base arguments
 
 [lanes.claude.quota]
 window_minutes = 300
@@ -145,10 +145,10 @@ A built-in SQLite queue (D1). One table drives scheduling:
 ```
 jobs(
   id TEXT PRIMARY KEY,          -- short random id
-  seq INTEGER UNIQUE,           -- FIFO order
+  seq INTEGER UNIQUE,           -- submit order for priority ties
   card_path TEXT, card_json TEXT,   -- snapshot of the parsed card
   lane, role, task_type, resource_class,
-  state TEXT,                   -- queued | running | done | needs-work | failed
+  state TEXT,                   -- awaiting-approval | queued | running | done | needs-work | failed | cancelled
   hold_reason TEXT,             -- why a queued job was not admitted last time it was considered
   attempts INTEGER,
   submitted_at, started_at, finished_at,      -- UTC ISO-8601
@@ -159,16 +159,18 @@ jobs(
   handoff_from TEXT,            -- job whose packet this job receives
   result_json, evidence_json
 )
-outcomes(job_id, lane, role, task_type, model, passed, duration_s, finished_at)
+outcomes(job_id, attempt, lane, role, task_type, model, state, passed, started_at, finished_at, duration_s, quota_minutes, tokens_used)
+approvals(job_id, approved_at)
+lane_holds(lane, until_at)
 meta(key, value)
 ```
 
 Key operations, each one transaction (`BEGIN IMMEDIATE`, WAL mode), so several `trefoil run` processes are safe together:
 
 - `submit(card) -> job_id`
-- `claim_next(decide) -> Job | None`: walks queued jobs in FIFO order, asks the scheduler about each against a snapshot that is updated as jobs are admitted, marks the first admissible one `running`, and stores a fresh `hold_reason` on each job it skipped. A held job does not block admissible jobs behind it.
+- `claim_next(decide) -> Job | None`: walks eligible jobs by descending integer priority, then submission order, asks the scheduler about each against a snapshot that is updated as jobs are admitted, marks the first admissible one `running`, and stores a fresh `hold_reason` on each job it skipped. A held job does not block admissible jobs behind it.
 - `heartbeat(job_id)`, `finish(job_id, state, result, evidence)`
-- `recover()`: handles jobs left `running` by a worker that no longer exists (process identity = pid + start time, via psutil). If the agent process Trefoil started is still alive, the job stays `running` and keeps its concurrency slot (reported as orphaned in `status`). Once it is gone, the job is re-queued, or marked `failed` after `max_attempts`. Recovery never signals any process.
+- `recover()`: handles jobs left `running` by a worker that no longer exists (process identity = pid + start time, via psutil). If the agent process Trefoil started is still alive, the job stays `running` and keeps its concurrency slot (reported as orphaned in `status`). After an orphan exits, the worker checks its evidence before retrying. Passing evidence completes the job. Failed evidence at the attempt limit leaves it in needs-work. Recovery never signals any process.
 
 **Hands off other processes.** The only processes Trefoil ever terminates are children it spawned itself in the current worker (timeouts and Ctrl-C), found through the `Popen` handle and that child's own descendants.
 
@@ -190,8 +192,8 @@ def decide(job: JobView, snapshot: Snapshot, config: Config) -> Admission:
 Checks, in order; every failed check contributes a human-readable reason shown by `trefoil status`:
 
 1. **Concurrency.** `running[class] < limits[class]`.
-2. **Hardware guard.** If any current reading is already over a threshold, nothing is admitted. Otherwise the job's class estimate is added to the current reading; if the sum crosses a threshold the job is held ("would push VRAM to 97% > 90%"). Missing GPU readings (no NVML) skip GPU checks and say so (D5).
-3. **Quota window.** For lanes with a window: `used + estimate <= budget` for `normal` jobs; `backfill` jobs need the window to be inside its last `backfill_minutes`, leftover budget for their estimate, and no admissible normal job waiting on that lane; `ignore` skips quota checks. `used` is Trefoil's own recorded run time on that lane within the window, or the vendor CLI's own usage figure when an adapter can read one (D6).
+2. **Hardware guard.** CPU and RAM thresholds apply to all jobs. GPU thresholds apply to gpu-heavy or positive-VRAM estimates. Otherwise the job's class estimate is added to the current reading; if the sum crosses a threshold the job is held ("would push VRAM to 97% > 90%"). Missing GPU readings (no NVML) skip GPU checks and say so (D5).
+3. **Quota window.** For lanes with a window: `used + estimate <= budget` for `normal` jobs; `backfill` jobs need the window to be inside its last `backfill_minutes`, leftover budget for their estimate, and no admissible normal job waiting on that lane; `ignore` skips the individual lane window only. `used` is Trefoil's own recorded run time on that lane within the window, or the vendor CLI's own usage figure when an adapter can read one (D6).
 
 Hardware interface (the small backend seam asked for by the requirements):
 
@@ -249,6 +251,7 @@ Missing evidence is a failed check, never a skipped one. The runner marks a job 
 | Command | Milestone | Purpose |
 | --- | --- | --- |
 | `trefoil submit CARD...` | M1 | validate cards and queue them |
+| `trefoil approve ID` / `cancel ID` / `retry ID` | M1 | release approval, request cancellation or submit another attempt |
 | `trefoil status [--json]` | M1 | queue view: state, hold reasons, limits, orphaned jobs |
 | `trefoil run [--watch] [--max-jobs N]` | M1 | worker: drain the queue under admission control |
 | `trefoil doctor [--json]` | M1 | GPU/CPU/RAM readings, agent CLIs found, config and state checks |
@@ -260,7 +263,7 @@ Missing evidence is a failed check, never a skipped one. The runner marks a job 
 | `trefoil mcp serve [--domain D]` / `config` | M3 | the shared MCP server (stdio), and the entry to add to a CLI's MCP settings |
 | `trefoil canary list` / `show TASK` / `run --lane L` / `score FILE` / `report` / `history` | M4 | canary analyzer |
 
-Exit codes: 0 success; 1 a job ended `needs-work`/`failed` or a check found problems; 2 usage or validation error.
+Exit 0 indicates success. Exit 1 indicates failed work or a finding. Exit 2 indicates invalid input. The worker exits 3 when work remains held and it started no jobs.
 
 ## 10. Handoffs and project map (M2)
 
@@ -278,7 +281,7 @@ Pipeline: `redact -> read transcripts -> shape commands -> mine sequences -> pro
 
 - **Redaction** (`redact.py`) runs on each raw line before it is parsed, so nothing downstream ever holds a secret. Replacements keep a JSON line valid.
 - **Readers** (`transcripts.py`) turn Claude Code project logs and Codex rollout logs into a common `Session(vendor, session_id, model, actions)`. An `Action` is one shell command the assistant ran plus its recorded result. Only structured shell calls are read as actions; message text and tool output are data and are kept only as the recorded result of a command. A Gemini reader is not part of v1.
-- **Shapes** (`mining.shape_of`): the program, its subcommand words and its flags are literal; every other token is a slot. Commands that need a shell (pipes, `&&`, redirects, expansions, globs), failed commands and commands holding a redaction marker have no shape and end a sequence.
+- **Shapes** (`mining.shape_of`): the program, its subcommand words and its flags are literal; every other token is a slot. A pipeline counts as a single step. Simple double-ampersand chains expand into successive steps. Unsupported commands (redirects, expansions, globs), failed commands and commands holding a redaction marker have no shape and end a sequence.
 - **Mining** (`mining.mine`): runs of 2 to 6 consecutive shaped commands whose shapes repeat at least 3 times in at least 2 sessions (all configurable). Longest first, and an action is used by at most one proposal. Slots whose value never changes become literals, unless the value is free text; slots that vary become inputs, and slots that always vary together share one input.
 - **Proposal**: a name built from program and subcommand words, a JSON input schema (string inputs, no extras), a description generated from structure only, steps as argv templates, up to 5 replay cases (recorded inputs, commands and results), and evidence (occurrences, sessions, vendors, models, token estimates).
 - **Classification** (`classify.py`): an allowlist; `read-only` only when every step is a known read-only form, otherwise `write` with a reason per step.
@@ -298,10 +301,10 @@ A canary task (`canary/tasks.py`) is a prompt, a short JSON answer (a few bounde
 | `pity-curve` | base rate, soft pity start, ramp, hard pity | pulls until 4000 rare drops; scores pace, early luck and absence of droughts |
 | `rating-schedule` | initial K, final K, games to settle | 3000 rated matches among 60 players; scores prediction error between a coin flip and an oracle |
 
-- **Samples.** `canary run --lane L` asks a lane for N answers per task (each in an empty scratch folder under `.trefoil/canary/`), `canary score FILE` takes recorded answers. A reply that holds no usable answer is a valid sample with score 0; an agent run that fails (CLI missing, quota, timeout) records nothing, because it says nothing about the model.
+- **Samples.** `canary run --lane L` asks a lane for N answers per task (each in a fresh temporary Git repository outside the project), `canary score FILE` takes recorded answers. A reply that holds no usable answer is a valid sample with score 0; an agent run that fails (CLI missing, quota, timeout) records nothing, because it says nothing about the model.
 - **History** (tables `canary_runs`, `canary_samples`): every run keeps task, model identifier, settings, seed, source (`lane` or `recorded`) and each sample's answer and score.
-- **Report** (`analyzer.History.report`): per model and task, the latest run's mean with a seeded percentile-bootstrap confidence interval, next to the pooled interval of all earlier runs of the same model.
-- **Regression rule** (`stats.compare`): `regression` only when both sides have at least `min_samples` samples and the latest interval lies entirely below the history's. Otherwise `no clear change`, `not enough samples`, `no history yet` or `improvement`. `canary report` exits 1 only on a regression.
+- **Report** (`analyzer.History.report`): per model and task, the latest run's mean with a seeded percentile-bootstrap confidence interval, next to the pooled interval of eligible earlier runs of the same model and seed.
+- **Regression rule** (`stats.compare`): `regression` only when both sides have at least `min_samples` samples and the latest adjusted interval lies at least 0.03 below the baseline interval. Otherwise `no clear change`, `not enough samples`, `no history yet` or `improvement`. `canary report` exits 1 only on a regression.
 
 ## 14. Testing strategy
 
