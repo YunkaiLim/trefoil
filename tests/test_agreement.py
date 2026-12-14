@@ -234,8 +234,8 @@ def test_the_governor_writes_a_heartbeat_when_nothing_changed(root, clock):
     clock.advance(seconds=30)
     gov.tick("shadow")
     rows = read_decision_log(root / ".trefoil" / "governor.jsonl")
-    assert [row.get("event") or row.get("decision") for row in rows] == ["hold", "tick"]
-    assert rows[1]["candidates"] == 1
+    assert [row.get("event") or row.get("decision") for row in rows] == ["reading", "hold", "tick"]
+    assert rows[2]["candidates"] == 1
 
 
 def test_takeover_agreement_min_is_read_and_checked(root):
