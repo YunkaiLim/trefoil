@@ -136,7 +136,7 @@ def governor_settings_from_table(
         log_lines = 200            # lines of a finished task's queue log read to classify it
         raise_parallel = false     # true: run mode may raise a group's parallel up to the lane cap
         takeover_agreement_min = 95   # percent of shadow decisions that must match reality (`gov agreement`)
-        order_file = ""            # "release-order.toml": order = [12, "level-07"]; listed tasks go first
+        order_file = ""            # "release-order.toml": order = [12, "level-07"]; listed tasks go first, unlisted = "hold" or "after"
 
         [governor.groups]          # external group -> Trefoil lane
         agents = "codex"
@@ -1005,6 +1005,9 @@ class Governor:
             return replace(base, reasons=(
                 f"after: cycle {ordering.describe_cycle(cycle)}; none of these is released until an AFTER.txt or a "
                 f"card's after list on the cycle changes",), notes=tuple(notes))
+        unlisted = None if paused else self._unlisted_reason(task, tick)
+        if unlisted is not None:
+            return replace(base, action=HOLD, reasons=(unlisted,), notes=tuple(notes))
         if paused:
             # admitted before it was paused: the admission checks (guards, dependencies, the brief)
             # are not run again; only what resuming changes now is checked (caps, hardware, locks)
@@ -1126,10 +1129,12 @@ class Governor:
             path = path if path.is_absolute() else self.config.root / path
             result.source = self.settings.order_file
             try:
-                entries = ordering.load_order(path)
+                order_file = ordering.read_order_file(path)
             except ordering.OrderError as exc:
                 notes.append(f"{exc}; the usual order is used")
                 return result
+            entries = order_file.entries
+            result.unlisted = order_file.unlisted
             position = 0
             for entry in entries:
                 dep, problem = aliases.resolve(entry, ids)
@@ -1142,6 +1147,25 @@ class Governor:
                     result.positions[dep] = position
             result.size = len(entries)
         return result
+
+    @staticmethod
+    def _unlisted_reason(task: ExternalTask, tick: _TickState) -> str | None:
+        """Why a candidate the order file does not list is held, or None. A paused task was
+        admitted before and is not asked again."""
+        order = tick.order
+        if not order.unlisted or task.id in order.positions:
+            return None
+        if order.unlisted == ordering.UNLISTED_HOLD:
+            return f"not in the order file ({order.source}); unlisted tasks are held (unlisted = \"hold\")"
+        waiting = sorted((task_id for task_id in order.positions
+                          if task_id not in tick.started_ids
+                          and (listed := tick.by_id.get(task_id)) is not None and listed.status in (QUEUED, STASHED)),
+                         key=lambda task_id: order.positions[task_id])
+        if not waiting:
+            return None
+        named = ", ".join(f"#{task_id}" for task_id in waiting[:5]) + (" ..." if len(waiting) > 5 else "")
+        return (f"not in the order file ({order.source}); released after every listed task, and {named} "
+                f"{'has' if len(waiting) == 1 else 'have'} not started yet (unlisted = \"after\")")
 
     def _after_reasons(self, task: ExternalTask, tick: _TickState) -> list[str]:
         reasons = []
@@ -1567,6 +1591,7 @@ class _Ordering:
     positions: dict[int, int] = field(default_factory=dict)  # task id -> 1-based place in the order file
     size: int = 0
     source: str = ""
+    unlisted: str = ""  # the order file's rule for candidates it does not list; empty: no order file in use
 
 
 class _TickState:

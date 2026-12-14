@@ -3,10 +3,12 @@
 Two owner tools, both read every tick:
 
 - ``[governor] order_file``: a TOML (``order = [...]``) or JSON (a list, or ``{"order": [...]}``)
-  file listing task ids or card ids. Listed candidates are considered first, in that order;
-  the others keep their usual order (priority, quota pressure, id) after them. The order only
-  decides who goes first: a listed task that is held does not stop the next one. Use ``after``
-  to make one task wait for another.
+  file listing task ids or card ids. Listed candidates are considered first, in that order.
+  The order only decides who goes first: a listed task that is held does not stop the next one.
+  Use ``after`` to make one task wait for another. The file's ``unlisted`` key says what happens
+  to a candidate it does not list: ``"hold"`` (the default: it is never released while the file
+  is in use) or ``"after"`` (released only once no listed task is still waiting to start; it
+  then keeps its usual place: priority, quota pressure, id).
 - ``after``: a card field (``after: [12, "level-07"]`` in the brief's front matter) or an
   ``AFTER.txt`` in the task folder (one entry per line). The task is never released before
   every task it names finished with success. A failed or killed predecessor keeps it held
@@ -32,12 +34,28 @@ _ID = re.compile(r"^#?(\d+)$")
 _READ_LIMIT = 256 * 1024
 
 
+UNLISTED_HOLD = "hold"
+UNLISTED_AFTER = "after"
+UNLISTED = (UNLISTED_HOLD, UNLISTED_AFTER)
+
+
 class OrderError(ValueError):
     """The order file cannot be used; the governor falls back to its usual order and says why."""
 
 
+@dataclass(frozen=True)
+class OrderFile:
+    entries: tuple[str, ...]  # as strings ("12" for a task id), without repeats
+    unlisted: str = UNLISTED_HOLD  # what happens to a candidate the file does not list
+
+
 def load_order(path: Path) -> tuple[str, ...]:
     """The entries of an order file, as strings (``"12"`` for a task id). Raises ``OrderError``."""
+    return read_order_file(path).entries
+
+
+def read_order_file(path: Path) -> OrderFile:
+    """An order file's entries and its ``unlisted`` rule. Raises ``OrderError``."""
     try:
         with path.open("rb") as stream:
             raw = stream.read(_READ_LIMIT + 1)
@@ -54,7 +72,14 @@ def load_order(path: Path) -> tuple[str, ...]:
     except (ValueError, tomllib.TOMLDecodeError) as exc:
         raise OrderError(f"order file {path} is not valid {'JSON' if path.suffix.lower() == '.json' else 'TOML'}: "
                          f"{exc}") from exc
+    unlisted = UNLISTED_HOLD
     if isinstance(data, Mapping):
+        unknown = [key for key in data if key not in ("order", "unlisted")]
+        if unknown:
+            raise OrderError(f"order file {path} has an unknown key {unknown[0]!r} (use order and unlisted)")
+        unlisted = data.get("unlisted", UNLISTED_HOLD)
+        if unlisted not in UNLISTED:
+            raise OrderError(f"order file {path}: unlisted must be \"hold\" or \"after\", not {unlisted!r}")
         data = data.get("order")
     if not isinstance(data, list):
         raise OrderError(f"order file {path} must hold a list of task ids or card ids (TOML: order = [...])")
@@ -64,7 +89,7 @@ def load_order(path: Path) -> tuple[str, ...]:
         if entry is None:
             raise OrderError(f"order file {path}: {item!r} is not a task id or a card id")
         entries.append(entry)
-    return tuple(dict.fromkeys(entries))
+    return OrderFile(tuple(dict.fromkeys(entries)), unlisted)
 
 
 def normalize(item: Any) -> str | None:

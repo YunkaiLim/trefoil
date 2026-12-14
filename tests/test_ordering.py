@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -37,12 +38,19 @@ def test_order_files_in_toml_and_json(tmp_path):
     as_table = tmp_path / "table.json"
     as_table.write_text('{"order": ["#4"]}', encoding="utf-8")
     assert ordering.load_order(as_table) == ("4",)
+    assert ordering.read_order_file(as_list).unlisted == "hold"  # the default, also for a bare list
+    toml.write_text('order = [1]\nunlisted = "after"\n', encoding="utf-8")
+    assert ordering.read_order_file(toml) == ordering.OrderFile(("1",), "after")
+    example = Path(__file__).parent.parent / "docs" / "examples" / "release-order.toml"
+    assert ordering.read_order_file(example).unlisted == "hold"
 
 
 @pytest.mark.parametrize("name, text, message", [
     ("bad.toml", "order = [", "is not valid TOML"),
     ("bad.json", "{", "is not valid JSON"),
-    ("none.toml", "first = 1\n", "must hold a list"),
+    ("none.toml", 'unlisted = "after"\n', "must hold a list"),
+    ("extra.toml", "order = [1]\nfirst = 1\n", "unknown key 'first'"),
+    ("rule.json", '{"order": [1], "unlisted": "release"}', "unlisted must be \"hold\" or \"after\", not 'release'"),
     ("odd.json", "[1, true]", "True is not a task id or a card id"),
     ("neg.json", "[-3]", "-3 is not a task id"),
 ])
@@ -112,6 +120,51 @@ def test_a_held_listed_task_does_not_block_the_next_one(root, clock, pueue):
                    lanes={"codex": {"max_parallel": 3}}, table={"order_file": "order.json"})
     result = gov.tick("shadow")
     assert result.decision(2).action == HOLD and result.released == (1,)
+
+
+def test_unlisted_tasks_are_held_by_default_so_they_never_take_a_listed_tasks_turn(root, clock, pueue):
+    # a slot frees; the oldest candidate is a task the lead parked outside the order file
+    (root / "release-order.toml").write_text("order = [12, 13]\n", encoding="utf-8")
+    pueue.add(5, root=root)
+    pueue.add(12, root=root)
+    pueue.add(13, root=root)
+    gov = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 1}}, table={"order_file": "release-order.toml"})
+    result = gov.tick("run")
+    assert result.released == (12,)
+    assert result.decision(5).action == HOLD
+    assert result.decision(5).reasons == (
+        'not in the order file (release-order.toml); unlisted tasks are held (unlisted = "hold")',)
+    pueue.set(12, status="Done", result="Success")
+    pueue.set(13, status="Done", result="Success")
+    later = gov.tick("run")
+    assert later.released == () and later.decision(5).action == HOLD  # held while the file is in use
+    (root / "release-order.toml").unlink()
+    assert gov.tick("run").released == (5,)  # no order file: the usual order again
+
+
+def test_unlisted_after_waits_for_every_listed_task_then_keeps_its_usual_place(root, clock, pueue):
+    (root / "release-order.toml").write_text('order = [12, 13]\nunlisted = "after"\n', encoding="utf-8")
+    pueue.add(5, root=root)
+    pueue.add(6, priority=3, root=root)
+    pueue.add(12, root=root)
+    pueue.add(13, folder=folder(root, "eng", ["slot:engine"]), root=root)
+    pueue.add(9, "Running", folder=folder(root, "busy", ["slot:engine"]), started=clock() - timedelta(minutes=5),
+              root=root)
+    gov = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 4}}, table={"order_file": "release-order.toml"})
+    result = gov.tick("shadow")
+    assert result.released == (12,)  # 13 is held for its slot, so the unlisted tasks still wait for it
+    assert result.decision(5).reasons == ('not in the order file (release-order.toml); released after every listed '
+                                          'task, and #13 has not started yet (unlisted = "after")',)
+    assert result.decision(6).action == HOLD
+    pueue.set(9, status="Done", result="Success")
+    pueue.set(12, status="Running", started=clock())
+    second = gov.tick("shadow")
+    assert second.released == (13,)  # the last listed task goes first; one release per lane per pass
+    assert "lane codex already released task 13 in this pass" in second.decision(6).reasons
+    pueue.set(13, status="Running", started=clock())
+    assert gov.tick("shadow").released == (6,)  # every listed task started: the rest by priority, then id
+    pueue.set(6, status="Running", started=clock())
+    assert gov.tick("shadow").released == (5,)
 
 
 def test_a_broken_or_missing_order_file_falls_back_and_says_so(root, clock, pueue):

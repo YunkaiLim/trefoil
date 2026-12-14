@@ -183,7 +183,7 @@ def test_gov_explain_shows_after_waits_and_the_order_position(cli):
     toml = cli.root / "trefoil.toml"
     toml.write_text(toml.read_text(encoding="utf-8").replace(
         "[governor.groups]", '[governor]\norder_file = "release-order.toml"\n\n[governor.groups]'), encoding="utf-8")
-    (cli.root / "release-order.toml").write_text("order = [3]\n", encoding="utf-8")
+    (cli.root / "release-order.toml").write_text("order = [3, 2]\n", encoding="utf-8")
     add(cli, 1, "first", f"Build it.\n{TIME_BOX}\n", status="Running", started=cli.clock())
     add(cli, 2, "second", f"Use the build.\n{TIME_BOX}\n")
     (cli.root / "work" / "second" / "AFTER.txt").write_text("1\n", encoding="utf-8")
@@ -192,7 +192,7 @@ def test_gov_explain_shows_after_waits_and_the_order_position(cli):
     assert code == EXIT_OK and "after: 1 (released only once each of these succeeded)" in out
     assert "decision now: hold" in out and "  - waiting for #1 (Running)" in out
     code, out, _ = cli("gov", "explain", "3")
-    assert code == EXIT_OK and "  note: order position 1 of 1 (release-order.toml)" in out
+    assert code == EXIT_OK and "  note: order position 1 of 2 (release-order.toml)" in out
 
 
 # -- quick, guards, lint ------------------------------------------------------------------------------

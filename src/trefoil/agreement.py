@@ -62,6 +62,7 @@ _GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("slot or lock", re.compile(r"^slot |^lock |lock file")),
     ("group paused or full", re.compile(r"^group \S+ (is paused|runs \d+ of)")),
     ("dependency", re.compile(r"dependenc|depends on")),
+    ("release order or after", re.compile(r"not in the order file|^after: |^waiting for #\d+")),
     ("one release per lane per tick", re.compile(r"already released task \d+ in this pass")),
     ("guard", re.compile(r"guard")),
     ("task folder", re.compile(r"folder")),
