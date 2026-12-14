@@ -12,9 +12,9 @@ from collections.abc import Callable
 from typing import Any
 
 from trefoil.hardware.base import GpuReading
+from trefoil.hardware.tool import run_tool
 
 QUERY_FIELDS = ("index", "name", "memory.used", "memory.total", "temperature.gpu", "power.draw", "utilization.gpu")
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console window flashing up on Windows
 
 
 class NvidiaSmiProbe:
@@ -33,27 +33,10 @@ class NvidiaSmiProbe:
         return [self.exe, f"--query-gpu={','.join(QUERY_FIELDS)}", "--format=csv,noheader,nounits"]
 
     def read(self) -> tuple[tuple[GpuReading, ...], str]:
-        try:
-            completed = self._run(
-                self.argv,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=self.timeout_s,
-                check=False,
-                creationflags=_NO_WINDOW,
-            )
-        except FileNotFoundError:
-            return (), f"{self.exe} not found (is the NVIDIA driver installed?)"
-        except subprocess.TimeoutExpired:
-            return (), f"{self.exe} did not answer within {self.timeout_s:g} s"
-        except Exception as exc:
-            return (), f"{self.exe} could not run: {exc}"
-        if completed.returncode != 0:
-            detail = _first_line(completed.stderr) or _first_line(completed.stdout) or "no output"
-            return (), f"{self.exe} failed with exit code {completed.returncode}: {detail}"
-        return parse_query_output(completed.stdout or "")
+        stdout, note = run_tool(self._run, self.argv, timeout_s=self.timeout_s, missing_hint="is the NVIDIA driver installed?")
+        if stdout is None:
+            return (), note
+        return parse_query_output(stdout)
 
 
 def parse_query_output(text: str) -> tuple[tuple[GpuReading, ...], str]:
@@ -108,9 +91,3 @@ def _value(text: str, numeric: bool = True) -> Any:
         return None
     return number if math.isfinite(number) else None
 
-
-def _first_line(text: str | None) -> str:
-    for line in (text or "").splitlines():
-        if line.strip():
-            return line.strip()
-    return ""
