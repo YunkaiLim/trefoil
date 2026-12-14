@@ -17,6 +17,7 @@ from trefoil.hardware.fake import FakeBackend
 
 from conftest import make_config
 
+from test_cli_gov import CONFIG, Cli
 from test_governor import FakePueue, governor
 from test_ordering import card
 from test_scale import LANES, Machine, scaled
@@ -158,3 +159,23 @@ def test_a_torn_seen_file_does_not_replay_old_outcomes(root, clock):
     assert result.outcomes == ()
     assert routing.load_history(root / ".trefoil").outcomes == ()
     assert any(seen.name in error for error in result.errors)
+
+
+# -- C8: a decision log with odd values ----------------------------------------------------------
+
+
+def test_gov_status_reads_a_row_whose_reasons_are_not_text(root):
+    (root / "trefoil.toml").write_text(CONFIG, encoding="utf-8")
+    cli = Cli(root)
+    (root / ".trefoil").mkdir()
+    rows = [
+        {"at": "2026-01-05T11:00:00.000+00:00", "mode": "shadow", "task": 1, "decision": "hold", "lane": "codex",
+         "status": "Stashed", "reasons": ["lane codex max_parallel 2 reached"], "notes": []},
+        {"at": "2026-01-05T11:00:30.000+00:00", "mode": "shadow", "task": 2, "decision": "hold", "lane": "codex",
+         "status": "Stashed", "reasons": [3], "notes": "one note"},
+    ]
+    (root / ".trefoil" / "governor.jsonl").write_text(
+        "not json at all\n" + "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    code, out, err = cli("gov", "status")
+    assert code == 0, err
+    assert "lane codex max_parallel 2 reached" in out and " 3" in out
