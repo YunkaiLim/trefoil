@@ -36,7 +36,7 @@ from typing import Any
 from trefoil import failures, planner, preflight, routing
 from trefoil.config import Config
 from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
-from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, ExternalTask
+from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask
 from trefoil.governor import (
     FAILED,
     FINISHED,
@@ -767,8 +767,9 @@ def read_decision_log(path: Path, limit: int = LOG_READ_LIMIT) -> list[dict[str,
 
 
 def task_summaries(tasks: Iterable[ExternalTask], settings: GovernorSettings) -> list[TaskSummary]:
-    """The governed tasks of the external queue as the report sees them."""
-    states = {RUNNING: "running", QUEUED: "queued"}
+    """The governed tasks of the external queue as the report sees them: running, paused,
+    queued, stashed, done or failed (a locked task counts as held)."""
+    states = {RUNNING: "running", QUEUED: "queued", STASHED: "stashed", PAUSED: "paused"}
     result = []
     for task in tasks:
         lane = settings.groups.get(task.group)

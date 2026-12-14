@@ -161,7 +161,7 @@ A finished task is never restarted or resubmitted by the governor. Outcomes `ok`
 - `GuardContext` also carries `records` (review record, manifest) and `settings` (the `[guards]` keys), so examples state the settings they need.
 - Routing is `routing.next_lane(category, history, candidates, policy, *, card, text)` and returns `RouteDecision(lane, reason, refused, limit, scores)`. Results are `passed`, `failed`, `declined`, `punted` and `limit`; a decline can carry a class (`hard-limit`, `fit`, `capacity`, `rule-conflict`).
 - The preflight verdict is `go` or `blocked: <why>`; `GO-WITH-NOTES` and `HOLD` are also read.
-- `trefoil report` builds the report from the decision log, the external queue and the quota left, adds a "Modes" section (full power, dated effort caps and their end, lane holds) and delivers it to `[report] dir` plus the optional hook. `gov shadow` and `gov run` do the same every `[report] every_minutes`, and call `FullPower.sweep()` on every loop so the end of full power is logged.
+- `trefoil report` builds the report from the decision log, the external queue and the quota left, adds a "Modes" section (full power, dated effort caps and their end, lane holds) and delivers it to `[report] dir` plus the optional hook. `gov shadow` and `gov run` do the same every `[report] every_minutes`, and call `FullPower.sweep()` on every loop so the end of full power is logged. A report covers the time since the previous report; with none on record, and for the first report a `gov` loop writes, it covers the last `[report] first_window_hours` (24; never back past the previous report; 0 = everything on record). A "Now" table counts each lane's tasks as running, paused, held (waiting with a reason on record, guard refusals included), stashed (no hold on record) and queued; the Markdown lists are capped at `[report] list_limit` lines (30) plus "and N more", while the JSON keeps every entry.
 - The pueue client gained one read-only call, `log` (`pueue log ID --json --lines N`), for classifying finished tasks.
 
 ### 8.6 Commands
@@ -175,7 +175,7 @@ A finished task is never restarted or resubmitted by the governor. Outcomes `ok`
 | `trefoil quick BRIEF --area A --lane L --dir D [--why W] [--dry-run] [--force]` | a task folder from a short brief (`TASK.md` with Why, Your call, a blocker exit and the hard-limits block; `EFFORT.txt` with its reason, allowed writes, done criteria). A brief that matches a hard limit is refused; `TASK.md` is linted and a lint error refuses the folder unless `--force` |
 | `trefoil guards list \| test \| proposals \| accept NAME` | the guards in force, their examples, drafts from repeated unknown failures |
 | `trefoil lint BRIEF_FILE [--folder DIR] [--seat S] [--task-type T]` | brief lint (`seats/LINT.md`); exit 1 on errors |
-| `trefoil report [--since TIME \| --all] [--json] [--no-deliver]` | the owner's report |
+| `trefoil report [--since TIME \| --all] [--json] [--no-deliver]` | the owner's report, since the previous one (the first covers `[report] first_window_hours`) |
 | `trefoil power full --until 2h \| off \| status` | full power after the owner types the confirmation with its one-time code at an interactive terminal (D40); at most `[power] max_hours` ahead |
 | `trefoil route explain CATEGORY [--card ID] [--text TEXT]` | lane scores and the next lane, or the hard limit that blocks the card |
 | `trefoil method suggest 3d\|video --need key=value...` | production methods scored from measured hardware |

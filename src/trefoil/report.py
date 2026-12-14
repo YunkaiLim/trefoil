@@ -23,7 +23,7 @@ import shlex
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -31,10 +31,10 @@ from typing import Any
 from trefoil.config import Config, load_extension_table
 from trefoil.quota import QuotaState
 
-TASK_STATES = ("running", "queued", "held", "done", "failed")
+TASK_STATES = ("running", "paused", "queued", "held", "stashed", "done", "failed")
+WAITING_STATES = ("queued", "held", "stashed", "paused")  # a lane's backlog
+COUNT_STATES = ("running", "paused", "held", "stashed", "queued")  # the per-lane counts, in report order
 _STATE_ALIASES = {
-    "stashed": "held",
-    "paused": "held",
     "waiting": "queued",
     "success": "done",
     "finished": "done",
@@ -69,6 +69,8 @@ class ReportSettings:
     hook: tuple[str, ...] = ()  # command run with the report path; ``{path}`` marks where it goes
     hook_timeout_s: float = 60.0
     dir: str = ".trefoil/reports"  # relative to the project root
+    first_window_hours: float = 24.0  # the first report covers this many hours; 0 = everything on record
+    list_limit: int = 30  # lines per list in the Markdown report, then "and N more"; 0 = no limit
 
     @classmethod
     def from_table(cls, table: Mapping[str, Any]) -> "ReportSettings":
@@ -77,12 +79,13 @@ class ReportSettings:
         if not isinstance(table, Mapping):
             raise ReportError(["[report] must be a table"])
         known = {"idle_minutes", "suggest_reset_minutes", "suggest_unused_percent", "every_minutes", "hook",
-                 "hook_timeout_s", "dir"}
+                 "hook_timeout_s", "dir", "first_window_hours", "list_limit"}
         for key in table:
             if key not in known:
                 problems.append(f"[report] unknown key {key!r}")
         values: dict[str, Any] = {}
-        for key in ("idle_minutes", "suggest_reset_minutes", "suggest_unused_percent", "every_minutes", "hook_timeout_s"):
+        for key in ("idle_minutes", "suggest_reset_minutes", "suggest_unused_percent", "every_minutes", "hook_timeout_s",
+                    "first_window_hours"):
             if key not in table:
                 continue
             value = table[key]
@@ -104,6 +107,12 @@ class ReportSettings:
                 values["hook"] = tuple(hook)
             else:
                 problems.append("[report] hook must be a command line or a non-empty list of arguments")
+        if "list_limit" in table:
+            limit = table["list_limit"]
+            if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
+                problems.append("[report] list_limit must be a whole number of 0 or more")
+            else:
+                values["list_limit"] = limit
         if "dir" in table:
             if not isinstance(table["dir"], str) or not table["dir"].strip():
                 problems.append("[report] dir must be a path")
@@ -117,6 +126,21 @@ class ReportSettings:
 def load_settings(root: Path) -> ReportSettings:
     """Read ``[report]`` from ``<root>/trefoil.toml``; defaults when it is missing."""
     return ReportSettings.from_table(load_extension_table(root, "report"))
+
+
+def report_since(now: datetime, last: datetime | None, settings: ReportSettings = ReportSettings(), *,
+                 first: bool = False) -> datetime | None:
+    """Where a report starts. With no earlier report on record, or for the first report a
+    process writes (``first``), the last ``first_window_hours``, but never before the previous
+    report; later reports start at the previous report. ``None`` (everything on record) only
+    when there is no previous report and ``first_window_hours`` is 0."""
+    _require_aware(now, "now")
+    window = now - timedelta(hours=settings.first_window_hours) if settings.first_window_hours > 0 else None
+    if last is None:
+        return window
+    if first and window is not None:
+        return max(last, window)
+    return last
 
 
 @dataclass(frozen=True)
@@ -292,14 +316,22 @@ def build_report(
 
     held: list[TaskSummary] = []
     queued = 0
+    counts: dict[str, dict[str, int]] = {name: dict.fromkeys(COUNT_STATES, 0) for name in (lanes or ())}
     for task in tasks:
-        if task.state not in ("held", "queued"):
+        if task.state not in COUNT_STATES:
             continue
         row = latest.get(task.id)
         reasons = task.reasons or (row["reasons"] if row is not None and row["decision"] in HOLD_DECISIONS else ())
-        if task.state == "held" or reasons:
-            held.append(replace(task, reasons=tuple(reasons)))
+        if task.state in ("running", "paused"):
+            column = task.state
+        elif task.state == "held" or reasons:
+            column = "held"
         else:
+            column = task.state  # stashed or queued, with no hold on record
+        counts.setdefault(task.lane, dict.fromkeys(COUNT_STATES, 0))[column] += 1
+        if task.state == "held" or (reasons and task.state != "running"):
+            held.append(replace(task, reasons=tuple(reasons)))  # a paused task waiting to resume says why too
+        elif task.state == "queued":
             queued += 1
     for task_id, row in latest.items():
         if task_id not in known and row["decision"] in HOLD_DECISIONS:
@@ -334,12 +366,13 @@ def build_report(
         "failed_by_class": {name: by_class[name] for name in sorted(by_class)},
         "queued": queued,
         "running": dict(sorted(running.items())),
+        "lanes": {name: counts[name] for name in sorted(counts)},
         "idle": [lane.to_dict() for lane in idle],
         "quota": quota,
         "suggestions": all_suggestions,
         "notes": notes,
     }
-    return Report(markdown=_render(data, finished, held, failed, idle), data=MappingProxyType(data))
+    return Report(markdown=_render(data, finished, held, failed, idle, settings.list_limit), data=MappingProxyType(data))
 
 
 def idle_lanes(
@@ -393,7 +426,7 @@ def _idle_lanes(
         moments = [m for m in moments if m <= now]
         last_active = max(moments) if moments else since
         minutes = None if last_active is None else max(0.0, (now - last_active).total_seconds() / 60.0)
-        backlog = sum(1 for task in lane_tasks if task.state in ("queued", "held"))
+        backlog = sum(1 for task in lane_tasks if task.state in WAITING_STATES)
         result.append(IdleLane(name, minutes, max(moments) if moments else None, left, backlog))
     return tuple(result)
 
@@ -553,24 +586,38 @@ def split_command(text: str) -> list[str]:
 # --- rendering --------------------------------------------------------------------
 
 
-def _render(data: Mapping[str, Any], finished, held, failed, idle) -> str:
+def _render(data: Mapping[str, Any], finished, held, failed, idle, limit: int = 0) -> str:
     lines = [f"# Trefoil report {_short(data['generated_at'])}", ""]
     lines.append(f"Since {_short(data['since'])}." if data["since"] else "Everything on record.")
-    running = data["running"]
-    summary = f"Running: {sum(running.values())}" + (
-        " (" + ", ".join(f"{lane} {count}" for lane, count in running.items()) + ")" if running else "")
-    lines += ["", summary + f". Queued without a hold: {data['queued']}.", ""]
+    lines += ["", "## Now", ""]
+    lanes = data["lanes"]
+    if lanes:
+        lines += ["| lane | " + " | ".join(COUNT_STATES) + " |", "| --- " * (len(COUNT_STATES) + 1) + "|"]
+        lines += [f"| {lane or '?'} | " + " | ".join(str(counts[name]) for name in COUNT_STATES) + " |"
+                  for lane, counts in lanes.items()]
+        if len(lanes) > 1:
+            totals = [str(sum(counts[name] for counts in lanes.values())) for name in COUNT_STATES]
+            lines.append("| all | " + " | ".join(totals) + " |")
+        lines += ["", "Held: waiting with a reason on record (a guard refusal too); stashed and queued: no hold on record."]
+    else:
+        lines.append("No unfinished tasks in the queue.")
+    lines.append("")
 
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    newest_first = sorted(finished, key=lambda task: task.finished_at or oldest, reverse=True)
     lines.append(f"## Finished ({len(finished)})")
-    lines += [f"- {_task_line(task)}" + (f", finished {_short(_iso(task.finished_at))}" if task.finished_at else "")
-              for task in finished] or ["- none"]
+    lines += _capped([f"- {_task_line(task)}" + (f", finished {_short(_iso(task.finished_at))}" if task.finished_at else "")
+                      for task in newest_first], limit) or ["- none"]
     lines += ["", f"## Held ({len(held)})"]
-    lines += [f"- {_task_line(task)}: " + ("; ".join(task.reasons) or "no reason recorded") for task in held] or ["- none"]
+    lines += _capped([f"- {_task_line(task)}" + (" (paused)" if task.state == "paused" else "") + ": "
+                      + ("; ".join(task.reasons) or "no reason recorded") for task in held], limit) or ["- none"]
     lines += ["", f"## Failed ({len(failed)})"]
     if failed:
         for name in data["failed_by_class"]:
             members = [task for task in failed if (task.failure_class or UNKNOWN_CLASS) == name]
-            lines.append(f"- {name}: " + ", ".join(_task_line(task) for task in members))
+            shown = ", ".join(_task_line(task) for task in (members[:limit] if limit else members))
+            more = len(members) - limit if limit and len(members) > limit else 0
+            lines.append(f"- {name}: {shown}" + (f" and {more} more" if more else ""))
     else:
         lines.append("- none")
     lines += ["", f"## Idle lanes ({len(idle)})"]
@@ -589,6 +636,13 @@ def _render(data: Mapping[str, Any], finished, held, failed, idle) -> str:
         lines += ["", "## Notes"]
         lines += [f"- {text}" for text in data["notes"]]
     return "\n".join(lines) + "\n"
+
+
+def _capped(lines: list[str], limit: int) -> list[str]:
+    """At most ``limit`` lines, then one line saying how many more there are (0 = all)."""
+    if not limit or len(lines) <= limit:
+        return lines
+    return lines[:limit] + [f"- and {len(lines) - limit} more (every one is in the JSON report)"]
 
 
 def _task_line(task: TaskSummary) -> str:

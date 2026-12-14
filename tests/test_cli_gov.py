@@ -2,6 +2,7 @@
 No test reaches a real queue: every pueue call goes to the fake, and an unexpected one fails."""
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -246,6 +247,31 @@ def test_report_prints_writes_and_remembers_when(cli):
     assert "report written to" in err
     assert len(list((cli.root / ".trefoil" / "reports").glob("report-*.md"))) == 1
     assert (cli.root / ".trefoil" / "report_state.json").is_file()
+
+
+def test_the_first_report_of_a_loop_covers_the_last_day_and_counts_states_per_lane(root):
+    (root / "trefoil.toml").write_text(CONFIG + "\n[report]\nevery_minutes = 60\n", encoding="utf-8")
+    cli = Cli(root)
+    for task_id in range(1, 41):  # finished weeks ago
+        add(cli, task_id, f"old{task_id}", f"Old.\n{TIME_BOX}\n", status="Done")
+        cli.pueue.tasks[task_id]["ended"] = cli.clock() - timedelta(days=20)
+    add(cli, 41, "recent", f"Recent.\n{TIME_BOX}\n", status="Done")
+    add(cli, 42, "running", f"Run.\n{TIME_BOX}\n", status="Running", started=cli.clock())
+    add(cli, 43, "paused", f"Paused.\n{TIME_BOX}\n", status="Paused", started=cli.clock())
+    add(cli, 44, "waiting", f"Wait.\n{TIME_BOX}\n")
+    state = root / ".trefoil" / "report_state.json"
+    state.parent.mkdir()
+    state.write_text('{"last": "2025-12-01T00:00:00+00:00"}\n', encoding="utf-8")  # a report made long ago
+    code, _, err = cli("gov", "shadow", "--once")
+    assert code == EXIT_OK, err
+    (written,) = (root / ".trefoil" / "reports").glob("report-*.json")
+    data = json.loads(written.read_text(encoding="utf-8"))
+    assert [task["id"] for task in data["finished"]] == ["41"] and data["since"] == "2026-01-04T12:00:00+00:00"
+    assert data["lanes"]["codex"] == {"running": 1, "paused": 1, "held": 0, "stashed": 1, "queued": 0}
+    assert "| codex | 1 | 1 | 0 | 1 | 0 |" in written.with_suffix(".md").read_text(encoding="utf-8")
+    cli.clock.advance(minutes=5)
+    code, out, _ = cli("report", "--json", "--no-deliver")  # later reports start at the previous one
+    assert code == EXIT_OK and json.loads(out)["finished"] == [] and json.loads(out)["since"] == "2026-01-05T12:00:00+00:00"
 
 
 def typed_code(prompt):

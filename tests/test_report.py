@@ -20,6 +20,7 @@ from trefoil.report import (
     idle_lanes,
     load_settings,
     report_path,
+    report_since,
     split_command,
 )
 
@@ -307,3 +308,74 @@ def test_report_is_json_safe_and_empty_report_says_none():
     json.dumps(report.to_dict())
     assert report.markdown.count("- none") == 4
     assert "Everything on record." in report.markdown
+
+
+# -- a bounded report: first window, capped lists, counts per lane (first shadow run, F5) --------
+
+
+def test_the_first_report_covers_the_first_window_and_later_ones_start_at_the_last():
+    day = timedelta(hours=24)
+    assert report_since(NOW, None) == NOW - day  # nothing on record: the last 24 h, not weeks of history
+    assert report_since(NOW, ago(60)) == ago(60)
+    assert report_since(NOW, NOW - timedelta(days=30), first=True) == NOW - day  # a loop's first report
+    assert report_since(NOW, ago(60), first=True) == ago(60)  # never back past the previous report
+    assert report_since(NOW, None, ReportSettings(first_window_hours=6)) == NOW - timedelta(hours=6)
+    assert report_since(NOW, None, ReportSettings(first_window_hours=0)) is None  # everything on record
+    old = [{"id": n, "lane": "alpha", "state": "done", "label": f"old {n}", "finished_at": iso(NOW - timedelta(days=20))}
+           for n in range(1, 41)]
+    recent = [{"id": 99, "lane": "alpha", "state": "done", "label": "recent", "finished_at": iso(ago(30))}]
+    report = build_report([], old + recent, {}, [], NOW, since=report_since(NOW, None))
+    assert [task["id"] for task in report.to_dict()["finished"]] == ["99"]
+    assert "## Finished (1)" in report.markdown and "Since 2026-03-01 12:00 UTC." in report.markdown
+
+
+def test_long_lists_are_capped_with_and_n_more():
+    finished = [{"id": n, "lane": "alpha", "state": "done", "finished_at": iso(ago(200 - n))} for n in range(1, 46)]
+    failed = [{"id": 100 + n, "lane": "alpha", "state": "failed", "finished_at": iso(ago(5))} for n in range(1, 41)]
+    held = [TaskSummary(str(200 + n), "beta", "stashed", reasons=("lane beta max_parallel 2 reached",)) for n in range(1, 36)]
+    report = build_report([], [*finished, *failed, *held], {}, [], NOW, since=ago(300))
+    text = report.markdown
+    finished_lines = text.split("## Finished (45)\n")[1].split("\n\n")[0].splitlines()
+    assert len(finished_lines) == 31 and finished_lines[-1] == "- and 15 more (every one is in the JSON report)"
+    assert finished_lines[0].startswith("- 45 [alpha]")  # newest first
+    assert "## Held (35)" in text and "- and 5 more (every one is in the JSON report)" in text
+    failed_line = next(line for line in text.splitlines() if line.startswith("- unknown: "))
+    assert failed_line.startswith("- unknown: 101 [alpha], 102 [alpha]") and failed_line.endswith("130 [alpha] and 10 more")
+    assert failed_line.count("[alpha]") == 30
+    assert len(report.to_dict()["finished"]) == 45 and len(report.to_dict()["held"]) == 35  # the JSON keeps all
+    uncapped = build_report([], finished, {}, [], NOW, since=ago(300), settings=ReportSettings(list_limit=0)).markdown
+    assert "more (every one is in the JSON report)" not in uncapped
+
+
+def test_running_paused_held_and_stashed_are_counted_separately_per_lane():
+    tasks = ([{"id": n, "lane": "codex", "state": "running", "started_at": iso(ago(30))} for n in (1, 2, 3)]
+             + [{"id": n, "lane": "codex", "state": "paused"} for n in (4, 5, 6)]
+             + [{"id": n, "lane": "codex", "state": "stashed"} for n in range(7, 18)]
+             + [{"id": 18, "lane": "codex", "state": "queued"}, {"id": 19, "lane": "writers", "state": "running"}])
+    rows = ([{"time": iso(ago(2)), "task": n, "lane": "codex", "decision": "hold", "reasons": ["lane codex max_parallel 3 reached"]}
+             for n in (4, *range(7, 11))]
+            + [{"time": iso(ago(2)), "task": n, "lane": "codex", "decision": "skip", "reasons": ["refused by a guard: x"]}
+               for n in range(11, 16)])
+    report = build_report(rows, tasks, {}, [], NOW, since=ago(60), lanes=["codex", "writers", "idle"])
+    data = report.to_dict()
+    assert data["lanes"] == {
+        "codex": {"running": 3, "paused": 3, "held": 9, "stashed": 2, "queued": 1},
+        "idle": {"running": 0, "paused": 0, "held": 0, "stashed": 0, "queued": 0},
+        "writers": {"running": 1, "paused": 0, "held": 0, "stashed": 0, "queued": 0},
+    }
+    assert data["running"] == {"codex": 3, "writers": 1} and data["queued"] == 1
+    text = report.markdown
+    assert "| lane | running | paused | held | stashed | queued |" in text
+    assert "| codex | 3 | 3 | 9 | 2 | 1 |" in text and "| all | 4 | 3 | 9 | 2 | 1 |" in text
+    assert "## Held (10)" in text and "- 4 [codex] (paused): lane codex max_parallel 3 reached" in text
+    assert "No unfinished tasks in the queue." in build_report([], [], {}, [], NOW).markdown
+
+
+def test_report_window_and_list_settings_are_validated():
+    with pytest.raises(ReportError) as info:
+        ReportSettings.from_table({"first_window_hours": -1, "list_limit": 2.5})
+    assert info.value.problems == ["[report] first_window_hours must be a number of 0 or more",
+                                   "[report] list_limit must be a whole number of 0 or more"]
+    settings = ReportSettings.from_table({"first_window_hours": 12, "list_limit": 0})
+    assert (settings.first_window_hours, settings.list_limit) == (12.0, 0)
+    assert (ReportSettings().first_window_hours, ReportSettings().list_limit) == (24.0, 30)

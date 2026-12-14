@@ -204,6 +204,8 @@ idle_minutes = 10
 suggest_reset_minutes = 60
 suggest_unused_percent = 50
 dir = ".trefoil/reports"
+first_window_hours = 24             # the first report covers this much; later ones start at the previous report
+list_limit = 30                     # lines per list in the Markdown report, then "and N more" (0 = no limit)
 # hook = ["notify-tool", "--file", "{path}"]   # run with the report path; no shell
 
 [quick]

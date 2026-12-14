@@ -101,7 +101,8 @@ def register(commands: Any) -> None:
     lint.set_defaults(handler=_lint)
 
     owner_report = commands.add_parser("report", help="a short report: finished, held, failed, idle lanes, quota, suggestions")
-    owner_report.add_argument("--since", metavar="TIME", help="ISO time with an offset (default: the last report)")
+    owner_report.add_argument("--since", metavar="TIME", help="ISO time with an offset (default: the last report; "
+                              "with none, the last [report] first_window_hours)")
     owner_report.add_argument("--all", action="store_true", help="everything on record")
     owner_report.add_argument("--json", action="store_true", help="print the data instead of the Markdown")
     owner_report.add_argument("--no-deliver", action="store_true", help="print only: write no file and run no hook")
@@ -195,9 +196,10 @@ def _gov_loop(ctx: Any) -> int:
             if report_settings.every_minutes > 0:
                 now = ctx.services.clock()
                 if next_report is None or now >= next_report:
+                    first = next_report is None
                     next_report = now + _minutes(report_settings.every_minutes)
                     try:
-                        _deliver_report(ctx, governor=governor, quiet=True)
+                        _deliver_report(ctx, governor=governor, quiet=True, first=first)
                     except (OSError, sqlite3.Error) as exc:  # a full disk or a locked file must not stop the governor
                         failed = True
                         _log(ctx, f"error: the periodic report could not be written: {exc}")
@@ -454,14 +456,16 @@ def _report(ctx: Any) -> int:
         except ValueError as exc:
             ctx.complain(f"trefoil: --since: {exc}")
             return EXIT_USAGE
-    elif not ctx.args.all:
-        since = _last_report(ctx)
+    elif not ctx.args.all:  # since the last report; the first one covers [report] first_window_hours
+        since = report.report_since(ctx.services.clock(), _last_report(ctx), report.load_settings(ctx.config.root))
     built = _deliver_report(ctx, since=since, deliver=not ctx.args.no_deliver, as_json=ctx.args.json)
     return EXIT_OK if built else EXIT_PROBLEMS
 
 
 def _deliver_report(ctx: Any, *, governor: Governor | None = None, since: datetime | None = None,
-                    deliver: bool = True, as_json: bool = False, quiet: bool = False) -> bool:
+                    deliver: bool = True, as_json: bool = False, quiet: bool = False, first: bool = False) -> bool:
+    """``first``: the first report of a ``gov`` loop, which covers at most the last
+    ``[report] first_window_hours`` (never back to a report made long before the loop started)."""
     now = ctx.services.clock()
     settings = load_governor_settings(ctx.config)
     report_settings = report.load_settings(ctx.config.root)
@@ -469,7 +473,7 @@ def _deliver_report(ctx: Any, *, governor: Governor | None = None, since: dateti
     notes: list[str] = []
     if governor is not None:
         tasks = list(governor.tasks)
-        since = since or _last_report(ctx)
+        since = since or report.report_since(now, _last_report(ctx), report_settings, first=first)
     elif settings.groups:
         try:
             tasks = make_client(ctx.config, settings, ctx.services.pueue_run or subprocess.run).status()
