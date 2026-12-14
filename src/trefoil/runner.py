@@ -89,7 +89,9 @@ class Worker:
                 finished, _ = wait(active, timeout=poll, return_when=FIRST_COMPLETED)
                 for future in finished:
                     job = active.pop(future)
-                    summary.finished[job.id] = future.result()
+                    state = future.result()
+                    if state != QUEUED:
+                        summary.finished[job.id] = state
                 self.queue.heartbeat([job.id for job in active.values()])
         except KeyboardInterrupt:
             summary.interrupted = True
@@ -253,6 +255,16 @@ class Worker:
             "final_text": result.final_text[-_FINAL_TEXT_LIMIT:],
         }
         if not result.ok:
+            diagnostic = "\n".join((result.error, result.diagnostics, result.final_text)).casefold()
+            if not result.timed_out and any(p.casefold() in diagnostic for p in lane.exhaustion_patterns):
+                now = self._clock()
+                if lane.quota and lane.cooldown_minutes is None:
+                    until = window_bounds(lane.quota, now)[1]
+                else:
+                    until = now + timedelta(minutes=lane.cooldown_minutes or 15)
+                self.queue.exhausted(job, until)
+                self._log(f"lane {job.lane} out until {until:%H:%M} UTC")
+                return QUEUED
             if not result_doc["error"]:
                 result_doc["error"] = f"agent run failed with exit code {result.exit_code}"
             self._finish(job, FAILED, result_doc, None, result.final_text)

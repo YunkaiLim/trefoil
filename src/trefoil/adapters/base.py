@@ -31,6 +31,7 @@ class RunResult:
     error: str = ""
     model: str = ""
     tokens_used: int | None = None
+    diagnostics: str = ""
 
     @property
     def ok(self) -> bool:

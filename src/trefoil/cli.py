@@ -216,9 +216,12 @@ _RECENT_FINISHED = 10
 def _status(ctx: _Context) -> int:
     jobs = ctx.queue.list() if ctx.config.db_path.exists() else []
     now = ctx.services.clock()
+    holds = ctx.queue.holds() if jobs else {}
     if ctx.args.json:
-        ctx.say(json.dumps({"jobs": [_job_dict(job) for job in jobs], "limits": _limit_usage(ctx.config, jobs)}, indent=2))
+        ctx.say(json.dumps({"holds": {k: to_iso(v) for k, v in holds.items()}, "jobs": [_job_dict(job) for job in jobs], "limits": _limit_usage(ctx.config, jobs)}, indent=2))
         return EXIT_OK
+    for lane, until in holds.items():
+        ctx.say(f"lane {lane} out until {until:%H:%M} UTC")
     if not jobs:
         ctx.say("The queue is empty. Queue a task card with: trefoil submit CARD")
         return EXIT_OK

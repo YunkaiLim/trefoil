@@ -128,8 +128,12 @@ class JobQueue:
                 queued=_jobs(conn, "SELECT * FROM jobs WHERE state = ? ORDER BY seq", (QUEUED,)),
                 finished_runs=lambda lane, since: _finished_runs(conn, lane, since),
             )
+            holds = _holds(conn, self._clock())
             for job in facts.queued:
-                verdict = decide(job, facts)
+                if job.lane in holds:
+                    verdict = Verdict(False, _out_message(job.lane, holds[job.lane]))
+                else:
+                    verdict = decide(job, facts)
                 if not verdict.admit:
                     if verdict.reason != job.hold_reason:
                         conn.execute("UPDATE jobs SET hold_reason = ? WHERE id = ?", (verdict.reason, job.id))
@@ -191,6 +195,23 @@ class JobQueue:
                 ),
             )
             return _job(_require(conn, job_id))
+
+    def holds(self) -> dict[str, datetime]:
+        with open_db(self._db_path) as conn:
+            return _holds(conn, self._clock())
+
+    def exhausted(self, job: Job, until: datetime) -> None:
+        with open_db(self._db_path) as conn, transaction(conn):
+            conn.execute(
+                "INSERT INTO lane_holds VALUES (?, ?) ON CONFLICT(lane) DO UPDATE SET "
+                "until_at = MAX(until_at, excluded.until_at)", (job.lane, to_iso(until)),
+            )
+            conn.execute(
+                "UPDATE jobs SET state=?, attempts=attempts-1, hold_reason=?, started_at=NULL,"
+                " worker_pid=NULL, worker_started=NULL, child_pid=NULL, child_started=NULL, heartbeat_at=NULL"
+                " WHERE id=? AND state=? AND attempts=?",
+                (QUEUED, _out_message(job.lane, until), job.id, RUNNING, job.attempts),
+            )
 
     def release(self, job_id: str, reason: str) -> None:
         """Put a running job back in the queue (the worker is stopping)."""
@@ -314,3 +335,13 @@ def _identity(pid: int | None, started: float | None) -> ProcessIdentity | None:
     if pid is None or started is None:
         return None
     return ProcessIdentity(pid=pid, started=started)
+
+
+def _holds(conn, now):
+    return {row["lane"]: from_iso(row["until_at"]) for row in conn.execute(
+        "SELECT * FROM lane_holds WHERE until_at > ?", (to_iso(now),)
+    )}
+
+
+def _out_message(lane, until):
+    return f"lane {lane} out until {until:%H:%M} UTC ({until:%Y-%m-%d})"

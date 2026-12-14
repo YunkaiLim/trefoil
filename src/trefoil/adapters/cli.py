@@ -146,6 +146,7 @@ class CliAdapter:
             timed_out=timed_out,
             cancelled=cancelled,
             error=error,
+            diagnostics=stderr + "\n" + stdout if child.returncode else "",
         )
 
 

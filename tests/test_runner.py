@@ -357,3 +357,28 @@ def test_b2_noignore(root, config):
     from trefoil.gitutil import changed_paths, head_commit
     assert changed_paths(root, head_commit(root)) == (["src/a.txt"], "")
     assert queue.get(job.id).state == DONE and ignore.read_text() == "# custom"
+
+
+def test_exhaustion_replay_survives_restart(root, clock):
+    cfg = make_config(root, limits={"light": 1}, lanes={"agy": {"adapter": "gemini", "cooldown_minutes": 5}})
+    ran = []
+
+    def vendor(req):
+        ran.append(req)
+        if len(ran) > 2 and len(ran) <= 3:
+            return RunResult(exit_code=1, error="RESOURCE_EXHAUSTED")
+        return write_evidence(req)
+
+    adapters = {"agy": FakeAdapter("agy", vendor)}
+    worker, queue, _ = worker_for(cfg, adapters, clock=clock)
+    for i in range(13):
+        queue.submit(make_card(lane="agy", goal=str(i) + " bulk"), role="r")
+    first = worker.run()
+    assert len(first.finished) == 2 and len(first.held) == 11
+    assert all("lane agy out until 12:05" in reason for _, reason in first.held)
+    assert all(j.attempts == 0 for j in queue.list([QUEUED]))
+    other, _, _ = worker_for(cfg, adapters, clock=clock)
+    assert other.run().started == 0 and len(ran) == 3
+    clock.advance(minutes=5)
+    assert other.run().started == 11 and len(queue.list([DONE])) == 13
+    assert len(outcomes.list_outcomes(cfg.db_path)) == 13

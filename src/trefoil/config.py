@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import tomllib
 from collections.abc import Mapping
@@ -18,6 +19,7 @@ RESOURCE_CLASSES = ("gpu-heavy", "browser", "cpu-heavy", "light")
 DEFAULT_LIMITS = {"gpu-heavy": 1, "browser": 1, "cpu-heavy": 1, "light": 4}
 ADAPTER_KINDS = ("claude", "codex", "gemini", "fake")
 BUILTIN_LANES = ("claude", "codex", "gemini")
+EXHAUSTION = ("RESOURCE_EXHAUSTED", "429", "rate limit", "usage limit")
 DEFAULT_ROLE = "unassigned"
 
 
@@ -68,6 +70,8 @@ class Lane:
     permission_mode: str = ""
     sandbox: str = ""
     extra_args: tuple[str, ...] = ()
+    exhaustion_patterns: tuple[str, ...] = EXHAUSTION
+    cooldown_minutes: float | None = None
 
 
 @dataclass(frozen=True)
@@ -224,7 +228,7 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     where = f"[lanes.{name}]"
     before = len(problems)
     for key in raw:
-        if key not in {"adapter", "role", "model", "command", "quota", "permission_mode", "sandbox", "extra_args"}:
+        if key not in {"adapter", "role", "model", "command", "quota", "permission_mode", "sandbox", "extra_args", "exhaustion_patterns", "cooldown_minutes"}:
             problems.append(f"{where} unknown key {key!r}")
     adapter = raw.get("adapter", name if name in BUILTIN_LANES else None)
     if adapter not in ADAPTER_KINDS:
@@ -238,6 +242,12 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
         problems.append(f"{where} model must be a string")
     if not isinstance(command, list) or not all(isinstance(part, str) and part for part in command):
         problems.append(f"{where} command must be a list of non-empty strings")
+    patterns = raw.get("exhaustion_patterns", list(EXHAUSTION))
+    if not isinstance(patterns, list) or not all(isinstance(p, str) and p.strip() for p in patterns):
+        problems.append(f"{where} exhaustion_patterns must be a list of non-empty strings")
+    cooldown = raw.get("cooldown_minutes")
+    if cooldown is not None and (not _is_number(cooldown) or not math.isfinite(cooldown) or cooldown <= 0):
+        problems.append(f"{where} cooldown_minutes must be positive")
     extra = raw.get("extra_args", [])
     if not isinstance(extra, list) or not all(isinstance(a, str) and a for a in extra):
         problems.append(f"{where} extra_args must be a list of non-empty strings")
@@ -255,7 +265,7 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
         return None
     return Lane(name=name, adapter=adapter, role=role.strip(), model=model, command=tuple(command), quota=quota,
                 permission_mode=raw.get("permission_mode", ""), sandbox=raw.get("sandbox", ""),
-                extra_args=tuple(extra))
+                extra_args=tuple(extra), exhaustion_patterns=tuple(patterns), cooldown_minutes=cooldown)
 
 
 def _quota_from(raw: Any, where: str, problems: list[str]) -> QuotaWindow | None:

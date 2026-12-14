@@ -310,3 +310,7 @@ A canary task (`canary/tasks.py`) is a prompt, a short JSON answer (a few bounde
 - Transcript tests read only `tests/fixtures/`, which holds synthetic data.
 - No test opens a socket or imports `pynvml` hardware calls; the NVML probe is tested through an injected fake module.
 - Each requirement in the v1 definition of done has a named test (listed in `STATUS.md`).
+
+## Vendor throttling
+
+A lane budget_minutes is a self-declared throttle based on elapsed and reserved minutes. It cannot measure subscription balances. Failed CLI calls matching a case-insensitive substring in exhaustion_patterns (RESOURCE_EXHAUSTED, 429, rate limit, usage limit by default) return to the queue without consuming an attempt. An empty list disables matching. The hold lasts until the quota window resets, or 15 minutes without a window. Set cooldown_minutes to override either. Workers share the hold in SQLite. Already running calls can finish. Use run --watch for automatic resumption.
