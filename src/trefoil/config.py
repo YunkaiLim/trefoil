@@ -12,6 +12,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from trefoil.scale import LaneScale, parse_scale
+
 CONFIG_FILE = "trefoil.toml"
 STATE_DIR = ".trefoil"
 
@@ -101,6 +103,7 @@ class Lane:
     requires_approval: bool = False
     account: str = ""
     cost_weight: float = 1.0
+    scale: LaneScale | None = None  # [lanes.X.scale]: caps that follow free memory (trefoil.scale)
 
 
 @dataclass(frozen=True)
@@ -318,7 +321,7 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     before = len(problems)
     for key in raw:
         if key not in {"adapter", "role", "model", "command", "quota", "permission_mode", "sandbox", "extra_args", "exhaustion_patterns", "cooldown_minutes",
-                        "max_parallel", "enabled", "requires_approval", "account", "cost_weight"}:
+                        "max_parallel", "enabled", "requires_approval", "account", "cost_weight", "scale"}:
             problems.append(f"{where} unknown key {key!r}")
     adapter = raw.get("adapter", name if name in BUILTIN_LANES else None)
     if adapter not in ADAPTER_KINDS:
@@ -362,12 +365,16 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     quota = None
     if "quota" in raw:
         quota = _quota_from(raw["quota"], f"[lanes.{name}.quota]", problems)
+    scale = None
+    if "scale" in raw:
+        scale = parse_scale(raw["scale"], f"[lanes.{name}.scale]", cap if _is_int(cap) and cap >= 1 else None, problems)
     if len(problems) > before:
         return None
     return Lane(name=name, adapter=adapter, role=role.strip(), model=model, command=tuple(command), quota=quota,
                 permission_mode=raw.get("permission_mode", ""), sandbox=raw.get("sandbox", ""),
                 extra_args=tuple(extra), exhaustion_patterns=tuple(patterns), cooldown_minutes=cooldown,
-                account=account, cost_weight=weight, max_parallel=cap, enabled=raw.get("enabled", True), requires_approval=raw.get("requires_approval", False))
+                account=account, cost_weight=weight, max_parallel=cap, enabled=raw.get("enabled", True), requires_approval=raw.get("requires_approval", False),
+                scale=scale)
 
 
 def _quota_from(raw: Any, where: str, problems: list[str]) -> QuotaWindow | None:
