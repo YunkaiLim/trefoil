@@ -263,3 +263,25 @@ The task is held with the rule's name while any `HELD_*.txt` is in its folder, a
 Unlike pueue's own `--after`, a failed predecessor never fails the task on its behalf: the task stays held until the owner reruns the predecessor or edits the list. Tasks seen finishing with success are kept in `.trefoil/governor_succeeded.json` (the newest 5000), so an `after` on a task removed by `pueue clean` still holds after a restart. A paused task the governor resumes was admitted before, so its `after` list is not checked again. A task id the queue reuses for new work is read live and dropped from that record. `gov explain` writes nothing there.
 
 Names resolve to queue tasks by card `id` (front matter), task label or task folder name. A number is always a task id. Tasks whose `after` lists form a cycle are skipped with the cycle spelled out (`after: cycle #1 -> #2 -> #1; none of these is released until ...`); a task waiting on a cycle member is held, waiting for it.
+
+### 8.10 Lane caps that follow free memory: `[lanes.X.scale]`
+
+`max_parallel` is the owner's hard cap. A lane can also give bands that lower it while memory is short (code: `trefoil.scale`):
+
+```toml
+[lanes.codex]
+max_parallel = 2
+scale = [
+    { ram_free_mb_below = 12288, cap = 1 },
+    { ram_free_mb_at_least = 16384, cap = 2 },
+]
+```
+
+`[lanes.codex.scale]` with `bands = [...]` is the same. Each band has `cap` and exactly one of `ram_free_mb_below`, `ram_free_mb_at_least`, `vram_free_mb_below` or `vram_free_mb_at_least` (free VRAM is that of the GPU with the least free). A band's cap must be 1 or more and at most the lane's `max_parallel`, which a scaled lane must have.
+
+- **Averaged.** The bands are checked against free RAM and VRAM averaged over the last `[hardware] cpu_samples` readings (default 3, one per tick), so one noisy sample does not move the cap.
+- **Hysteresis.** When several bands match, the lowest cap wins. When none matches (between bands), the current cap is kept. Before any band has matched, the lane starts at the lowest band cap. A tick without a hardware reading keeps the cap.
+- **Admission.** A lane at its scaled cap holds new releases with `lane X scaled cap N reached (...)`, next to the usual `max_parallel` reason.
+- **Run mode** sets the mapped queue group's parallel to the cap. A lower cap only stops new starts: running tasks go on, nothing is paused or stopped (D35). The parallel is raised again only where the scaling lowered it, and never above the group's own value from before (an owner's lower limit stays, unless `[governor] raise_parallel = true`). If the owner changes the group's parallel meanwhile, that value counts as the owner's from then on. A scaled lane's group is left out of the first-tick `max_parallel` adjustment (8.1); the scaling does it.
+- **Shadow mode** works out and logs the same caps and holds, and changes nothing in the queue.
+- **Record.** Each change is one decision-log line, `event: scale` with the lane, the previous and new cap, `max_parallel`, the reason and the averaged reading. `gov status` shows each scaled lane's current cap and why (`lane_caps` in `--json`); the report lists the changes since the last report under "Lane caps". The current caps are kept per mode in `.trefoil/governor_scale.json`, so a restart between bands keeps the cap it had.

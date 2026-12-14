@@ -15,6 +15,12 @@
 adapter = "codex"
 max_parallel = 2            # governor mode lowers the mapped queue group's parallel to this (never raises it)
 cost_weight = 1
+# optional: the cap follows free memory, averaged over [hardware] cpu_samples readings (GOVERNOR.md 8.10).
+# Below 12 GB free one agent runs; from 16 GB free two do; in between the current cap is kept.
+scale = [
+    { ram_free_mb_below = 12288, cap = 1 },
+    { ram_free_mb_at_least = 16384, cap = 2 },
+]
 
 [lanes.claude]
 adapter = "claude"
