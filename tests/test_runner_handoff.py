@@ -170,3 +170,15 @@ def test_a_card_asking_for_context_without_a_map_is_told_so(config):
     worker.queue.submit(make_card(extra="context: [architecture]"), role="r")
     worker.run()
     assert "No readable project map was found" in fake.requests[0].prompt
+
+
+def test_reencoded_followup_preserves_one_passed_outcome(root, config):
+    from trefoil.outcomes import list_outcomes
+    path = chain(root)
+    worker, queue, lines = worker_for(config, {"claude": FakeAdapter("claude", reporting_agent)})
+    first = queue.submit(load_card(path), role="r", card_path=str(path))
+    path.with_name("review.md").write_bytes(card_text(goal="中文").encode("gbk"))
+    assert worker.run().finished == {first.id: DONE}
+    assert queue.get(first.id).state == DONE
+    assert [o.passed for o in list_outcomes(config.db_path)] == [True]
+    assert any("card must be UTF-8" in line for line in lines)

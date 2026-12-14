@@ -260,7 +260,11 @@ class Worker:
         (job_dir / "evidence.json").write_text(json.dumps(gate.to_list(), indent=2), encoding="utf-8")
         state = DONE if gate.passed else NEEDS_WORK
         finished = self._finish(job, state, result_doc, gate.to_list(), result.final_text)
-        self.after_job(finished, result, gate)
+        try:
+            self.after_job(finished, result, gate)
+        except Exception as exc:
+            # The outcome is committed. A broken next card cannot undo it.
+            self._log(f"{job.id} handoff not queued: {type(exc).__name__}: {exc}")
         return state
 
     def _finish(self, job: Job, state: str, result: dict, evidence: list | None, final_text: str = "") -> Job:

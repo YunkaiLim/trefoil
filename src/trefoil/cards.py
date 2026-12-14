@@ -133,7 +133,13 @@ class TaskCard:
 def load_card(path: Path) -> TaskCard:
     path = Path(path)
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
+        encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        text = raw.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+        if "\x00" in text:
+            raise CardError(str(path), ["card must be UTF-8 (re-save as UTF-8)"])
+    except UnicodeDecodeError as exc:
+        raise CardError(str(path), ["card must be UTF-8 (re-save as UTF-8)"]) from exc
     except OSError as exc:
         raise CardError(str(path), [f"cannot read the file: {exc.strerror or exc}"]) from exc
     return parse_card(text, source=str(path))

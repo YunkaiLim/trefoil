@@ -202,3 +202,14 @@ def test_unknown_command_is_a_usage_error(cli):
 def test_version_flag(cli, capsys):
     assert cli("--version")[0] == EXIT_OK
     assert capsys.readouterr().out.startswith("trefoil ")
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-8-sig", "utf-8", "gbk"])
+def test_card_encodings(cli, encoding):
+    path = cli.root / ("u16.md" if encoding == "utf-16" else encoding + ".md")
+    path.write_bytes(card_text(goal="中文").encode(encoding))
+    code, out, err = cli("submit", str(path))
+    if encoding == "gbk":
+        assert code == 2 and "card must be UTF-8 (re-save as UTF-8)" in err
+    else:
+        assert code == 0 and "queued" in out.lower()
