@@ -35,6 +35,7 @@ class RunSummary:
     finished: dict[str, str] = field(default_factory=dict)  # job id -> final state (or "released")
     held: list[tuple[str, str]] = field(default_factory=list)  # (job id, reason) still queued at exit
     interrupted: bool = False
+    orphans: int = 0
 
     @property
     def all_done(self) -> bool:
@@ -84,7 +85,7 @@ class Worker:
         pool = ThreadPoolExecutor(max_workers=max(1, sum(self.config.limits.values())), thread_name_prefix="trefoil-job")
         try:
             while True:
-                self._recover()
+                self._recover(summary)
                 while max_jobs is None or summary.started < max_jobs:
                     job = self.claim()
                     if job is None:
@@ -160,9 +161,33 @@ class Worker:
         approval = [name for name, lane in self.config.lanes.items() if lane.requires_approval]
         return self.queue.claim_next(verdict, self._identity, approval)
 
-    def _recover(self) -> None:
-        for note in self.queue.recover(is_alive, self.config.max_attempts):
+    def _recover(self, summary: RunSummary) -> None:
+        notes = self.queue.recover(is_alive, self.config.max_attempts, self._identity)
+        summary.orphans = sum(note.action == "orphaned" for note in notes)
+        for note in notes:
             self._log(f"{note.job_id} {note.action}: {note.detail}")
+            if note.action != "checking":
+                continue
+            job = self.queue.get(note.job_id)
+            gate = evaluate(job.card.done_when, GateContext(self.config.root, job.start_commit, self.config.state_dir))
+            directory = self.config.job_dir(job.id)
+            try:
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / "evidence.json").write_text(json.dumps(gate.to_list(), indent=2), encoding="utf-8")
+            except OSError as exc:
+                self._log(f"{job.id} cannot save evidence file: {exc}")
+            if self.queue.get(job.id).hold_reason == STOPPING:
+                state = CANCELLED
+            elif gate.passed:
+                state = DONE
+            elif job.attempts < self.config.max_attempts:
+                self.queue.release(job.id, "re-queued: orphan evidence did not pass")
+                continue
+            else:
+                state = NEEDS_WORK
+            finished = self._finish(job, state, {"recovered": True, "exit_code": None}, gate.to_list())
+            summary.finished[job.id] = state
+            self._follow_up(finished, RunResult(exit_code=None), gate)
 
     # -- scheduling inputs -------------------------------------------------
 
@@ -286,12 +311,15 @@ class Worker:
         (job_dir / "evidence.json").write_text(json.dumps(gate.to_list(), indent=2), encoding="utf-8")
         state = DONE if gate.passed else NEEDS_WORK
         finished = self._finish(job, state, result_doc, gate.to_list(), result.final_text)
+        self._follow_up(finished, result, gate)
+        return state
+
+    def _follow_up(self, finished: Job, result: RunResult, gate: GateResult) -> None:
         try:
             self.after_job(finished, result, gate)
         except Exception as exc:
             # The outcome is committed. A broken next card cannot undo it.
-            self._log(f"{job.id} handoff not queued: {type(exc).__name__}: {exc}")
-        return state
+            self._log(f"{finished.id} handoff not queued: {type(exc).__name__}: {exc}")
 
     def _finish(self, job: Job, state: str, result: dict, evidence: list | None, final_text: str = "") -> Job:
         lane = self.config.lane(job.lane)

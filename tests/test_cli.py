@@ -282,3 +282,21 @@ def test_readme_offline_example(root):
     assert cli("submit", str(root / "first.md"))[0] == 0
     assert "1 done" in cli("run")[1]
     assert "all 1 checks passed" in cli("status")[1]
+
+
+def test_orphan_slot_then_gate_without_launch(cli, root, monkeypatch):
+    from trefoil.jobqueue import JobQueue, Verdict
+    from trefoil.procs import ProcessIdentity
+    cli("submit", cli.card())
+    queue = JobQueue(root / ".trefoil/state.sqlite")
+    dead = ProcessIdentity(999999, 0)
+    child = ProcessIdentity(999998, 0)
+    job = queue.claim_next(lambda *_: Verdict(True), dead)
+    queue.set_child(job.id, child)
+    monkeypatch.setattr("trefoil.runner.is_alive", lambda p: p == child)
+    assert "1 job still running as an orphan" in cli("run")[1]
+    (root / "out.txt").write_text("orphan completed")
+    monkeypatch.setattr("trefoil.runner.is_alive", lambda p: False)
+    assert "1 done" in cli("run")[1]
+    assert queue.get(job.id).attempts == 1 and not cli.adapters["claude"].requests
+    assert queue.get(job.id).evidence[0]["passed"]

@@ -281,7 +281,8 @@ class JobQueue:
                 (QUEUED, reason, job_id, RUNNING),
             )
 
-    def recover(self, is_alive: Callable[[ProcessIdentity | None], bool], max_attempts: int) -> list[Recovery]:
+    def recover(self, is_alive: Callable[[ProcessIdentity | None], bool], max_attempts: int,
+                takeover: ProcessIdentity | None = None) -> list[Recovery]:
         """Deal with jobs left ``running`` by a worker that no longer exists.
 
         Nothing is signalled here. A job whose agent process is still alive keeps
@@ -301,6 +302,11 @@ class JobQueue:
                     conn.execute("UPDATE jobs SET state=?, finished_at=?, hold_reason='' WHERE id=?",
                                  (CANCELLED, to_iso(self._clock()), job.id))
                     notes.append(Recovery(job.id, CANCELLED, STOPPING))
+                elif takeover and job.child is not None:
+                    # Reserve the slot while the new owner checks evidence outside the transaction.
+                    conn.execute("UPDATE jobs SET worker_pid=?, worker_started=?, heartbeat_at=? WHERE id=?",
+                                 (takeover.pid, takeover.started, to_iso(self._clock()), job.id))
+                    notes.append(Recovery(job.id, "checking", "orphan exited, checking evidence"))
                 elif job.attempts >= max_attempts:
                     detail = f"worker exited during attempt {job.attempts} of {max_attempts}"
                     conn.execute(

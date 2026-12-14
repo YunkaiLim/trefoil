@@ -407,8 +407,11 @@ def _run(ctx: _Context) -> int:
         counts[state] = counts.get(state, 0) + 1
     if summary.finished:
         _log(ctx, "Finished: " + ", ".join(f"{count} {state}" for state, count in sorted(counts.items())))
-    elif not summary.held:
+    elif not summary.held and not summary.orphans:
         _log(ctx, "Nothing to run: the queue has no waiting jobs.")
+    if summary.orphans:
+        _log(ctx, "1 job still running as an orphan" if summary.orphans == 1
+             else f"{summary.orphans} jobs still running as orphans")
     for job_id, reason in summary.held:
         _log(ctx, f"still queued {job_id}: {reason or 'not considered yet'}")
     if any(state in (NEEDS_WORK, FAILED) for state in summary.finished.values()):
