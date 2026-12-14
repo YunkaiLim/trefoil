@@ -21,7 +21,7 @@ from trefoil.jobqueue import AWAITING, CANCELLED, STOPPING, DONE, FAILED, NEEDS_
 from trefoil.procs import ProcessIdentity, is_alive
 from trefoil.prompts import build_prompt
 from trefoil.quota import QuotaState, estimate_minutes, overlap_minutes, window_bounds
-from trefoil.scheduler import JobView, Snapshot, decide
+from trefoil.scheduler import JobView, Snapshot, cap_reasons, decide
 from trefoil.timeutil import Clock, utcnow
 
 RELEASED = "released"
@@ -127,32 +127,10 @@ class Worker:
         cache: dict[str, object] = {}
 
         def verdict(job: Job, facts: QueueFacts) -> Verdict:
-            lane = self.config.lane(job.lane)
-            if lane and not lane.enabled:
-                return Verdict(False, f"lane {job.lane} disabled")
-            if lane and lane.max_parallel and sum(j.lane == job.lane for j in facts.running) >= lane.max_parallel:
-                return Verdict(False, f"lane {job.lane} max_parallel {lane.max_parallel} reached")
-            if lane and lane.account:
-                account = self.config.accounts[lane.account]
-                members = {k: v for k, v in self.config.lanes.items() if v.account == lane.account}
-                running = [j for j in facts.running if j.lane in members]
-                if account.max_parallel and len(running) >= account.max_parallel:
-                    return Verdict(False, f"account {lane.account} max_parallel {account.max_parallel} reached")
-                if account.quota:
-                    now = self._clock()
-                    start, end = window_bounds(account.quota, now)
-                    spent = sum(
-                        member.cost_weight * overlap_minutes(begin, finish, start, end)
-                        for name, member in members.items() for begin, finish in facts.finished_runs(name, start)
-                    )
-                    reserved = sum(
-                        members[j.lane].cost_weight * max(
-                            self._view(j).estimate_minutes, overlap_minutes(j.started_at or now, now, start, end)
-                        ) for j in running
-                    )
-                    left = max(0, account.quota.budget_minutes - spent - reserved)
-                    if self._view(job).estimate_minutes * lane.cost_weight > left:
-                        return Verdict(False, f"account {lane.account} has {left:g} weighted min left (resets {end.isoformat()})")
+            running = [self._view(other) for other in facts.running]
+            caps = cap_reasons(self._view(job), running, self.config, self._clock(), facts.finished_runs)
+            if caps:
+                return Verdict(False, caps[0])  # the first binding cap, as before
             if "snapshot" not in cache:
                 cache["snapshot"] = self._snapshot(facts, reading, usage)
             admission = decide(self._view(job), cache["snapshot"], self.config)  # type: ignore[arg-type]
@@ -198,6 +176,7 @@ class Worker:
             resource_class=job.resource_class,
             window_policy=job.card.quota.window_policy,
             estimate_minutes=estimate_minutes(job.card.quota, self.config.lane(job.lane)),
+            started_at=job.started_at,
         )
 
     def _vendor_usage(self) -> dict[str, float]:

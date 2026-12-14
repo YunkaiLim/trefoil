@@ -191,3 +191,118 @@ def test_high_vram_allows_only_non_gpu_work(root):
     for cls in ("browser", "gpu-heavy"):
         assert "VRAM" in decide(view(cls), high, config).summary
     assert not decide(view("light"), snap(hardware=HardwareReading(98, 1, 100)), config).admit
+
+
+# -- v1.1: absolute limits (D34) -------------------------------------------
+
+
+def absolute(root, **thresholds):
+    return make_config(root, hardware={"thresholds": thresholds, "estimates": {"gpu-heavy": {"gpu_vram_mb": 4000, "ram_mb": 2000}}})
+
+
+def test_free_ram_below_the_minimum_holds_every_job(root):
+    low = HardwareReading(5.0, 28800.0, 32000.0)  # 90% used: the percent threshold is not crossed
+    config = absolute(root, ram_free_mb_min=8192)
+    admission = decide(view("light"), snap(hardware=low), config)
+    assert admission.reasons == ("free RAM 3200 MB is below the 8192 MB minimum; not admitting new jobs",)
+    assert decide(view("light"), snap(hardware=low), make_config(root)).admit  # 0 = off
+
+
+def test_used_vram_above_the_maximum_holds_only_gpu_jobs(root):
+    idle_card = HardwareReading(5.0, 4000.0, 32000.0, gpus=(GpuReading(0, "GPU", 7000.0, 16000.0),))
+    config = absolute(root, gpu_vram_used_mb_max=6000)
+    assert decide(view("light"), snap(hardware=idle_card), config).admit
+    admission = decide(view("gpu-heavy"), snap(hardware=idle_card), config)
+    assert admission.reasons == ("GPU 0 VRAM used 7000 MB is over the 6000 MB maximum; not admitting new jobs",)
+
+
+def test_absolute_projections_count_the_estimate_and_warming_jobs(root):
+    config = absolute(root, gpu_vram_used_mb_max=6000, ram_free_mb_min=8192)
+    reading = HardwareReading(5.0, 20000.0, 32000.0, gpus=(
+        GpuReading(0, "A", 5000.0, 24000.0),
+        GpuReading(1, "B", 1500.0, 24000.0),
+    ))
+    assert decide(view("gpu-heavy"), snap(hardware=reading), config).admit  # GPU 1 has room, 10000 MB RAM left
+    admission = decide(view("gpu-heavy"), snap(hardware=reading, warming={"gpu-heavy": 1}), config)
+    assert admission.reasons == (
+        "starting it would leave 8000 MB of free RAM (minimum 8192 MB)",
+        "starting it would push used VRAM to 9500 MB on the least-loaded GPU (maximum 6000 MB)",
+    )
+
+
+def test_averaged_cpu_is_used_when_the_backend_keeps_one(root):
+    config = absolute(root, cpu_avg_percent_max=85, cpu_percent=0)
+    spike = HardwareReading(99.0, 4000.0, 32000.0, cpu_avg_percent=60.0)
+    steady = HardwareReading(70.0, 4000.0, 32000.0, cpu_avg_percent=92.0)
+    single = HardwareReading(88.0, 4000.0, 32000.0)
+    assert decide(view(), snap(hardware=spike), config).admit
+    assert decide(view(), snap(hardware=steady), config).reasons == (
+        "average CPU 92% is over the 85% maximum; not admitting new jobs",
+    )
+    assert "average CPU 88%" in decide(view(), snap(hardware=single), config).summary
+
+
+def test_free_disk_below_the_minimum_holds_and_a_missing_reading_is_noted(root):
+    config = absolute(root, disk_free_mb_min=1024)
+    full = HardwareReading(5.0, 4000.0, 32000.0, disk_free_mb=500.0)
+    assert decide(view(), snap(hardware=full), config).reasons == (
+        "free disk 500 MB is below the 1024 MB minimum; not admitting new jobs",
+    )
+    unknown = decide(view(), snap(hardware=IDLE), config)
+    assert unknown.admit and unknown.notes == ("disk check skipped: no free-space reading",)
+
+
+def test_percent_and_absolute_limits_are_all_named(root):
+    config = absolute(root, ram_free_mb_min=8192, gpu_vram_used_mb_max=6000)
+    reading = HardwareReading(97.0, 31000.0, 32000.0, gpus=(GpuReading(0, "GPU", 23500.0, 24000.0),))
+    assert over_threshold(reading, config) == [
+        "CPU at 97% is over the 90% threshold",
+        "RAM at 97% is over the 90% threshold",
+        "free RAM 1000 MB is below the 8192 MB minimum",
+        "GPU 0 VRAM at 98% is over the 90% threshold",
+        "GPU 0 VRAM used 23500 MB is over the 6000 MB maximum",
+    ]
+
+
+# -- v1.1: hard caps as a pure function ------------------------------------
+
+
+def running_view(lane, minutes=20.0, started=NOW):
+    return JobView(id=f"run-{lane}", lane=lane, resource_class="light", window_policy="normal",
+                   estimate_minutes=minutes, started_at=started)
+
+
+def test_cap_reasons_lists_every_binding_cap_in_order(root):
+    from trefoil.scheduler import cap_reasons
+
+    config = make_config(
+        root,
+        accounts={"shared": {"max_parallel": 1, "budget_minutes": 60}},
+        lanes={"a": {"adapter": "fake", "account": "shared", "max_parallel": 1, "enabled": False, "cost_weight": 2},
+               "b": {"adapter": "fake", "account": "shared"}},
+    )
+    job = view(lane="a", minutes=20.0)
+    assert cap_reasons(job, [], config, NOW) == ("lane a disabled",)
+    reasons = cap_reasons(job, [running_view("a")], config, NOW)
+    assert reasons[:3] == ("lane a disabled", "lane a max_parallel 1 reached", "account shared max_parallel 1 reached")
+    assert reasons[3].startswith("account shared has 20 weighted min left (resets ")
+    assert cap_reasons(view(lane="unknown"), [running_view("a")], config, NOW) == ()
+    assert cap_reasons(view(lane="claude"), [running_view("a")], config, NOW) == ()
+
+
+def test_cap_reasons_weighs_finished_runs_and_reservations(root):
+    from trefoil.scheduler import cap_reasons
+
+    config = make_config(
+        root,
+        accounts={"shared": {"budget_minutes": 60, "window_minutes": 300, "anchor": "2026-01-05T10:00:00+00:00"}},
+        lanes={"a": {"adapter": "fake", "account": "shared", "cost_weight": 2},
+               "b": {"adapter": "fake", "account": "shared"}},
+    )
+    finished = {"b": [(NOW - timedelta(minutes=30), NOW - timedelta(minutes=10))]}
+    runs = lambda lane, since: finished.get(lane, [])  # noqa: E731
+    assert cap_reasons(view(lane="b", minutes=20.0), [], config, NOW, runs) == ()
+    # 20 spent on b, plus a running job on a reserving 2 x 15 = 30 weighted minutes: 10 left
+    held = cap_reasons(view(lane="b", minutes=20.0), [running_view("a", minutes=15.0)], config, NOW, runs)
+    assert held == ("account shared has 10 weighted min left (resets 2026-01-05T15:00:00+00:00)",)
+    assert cap_reasons(view(lane="b", minutes=10.0), [running_view("a", minutes=15.0)], config, NOW, runs) == ()
