@@ -38,7 +38,7 @@ Rules:
 2. **Held means stashed.** A governed group keeps its parallel setting at the lane cap. New work is submitted stashed. The governor enqueues one task per release, so the external queue can never start more than the governor admitted.
 3. **One source of truth per fact.** Task state comes from the external queue. Admission reasons and history come from Trefoil's decision log. Trefoil writes nothing into the external queue except release commands and parallel settings for governed groups.
 4. **Shadow first.** `trefoil gov shadow` computes and logs every decision without acting. `trefoil gov run` acts. Switching needs no restart of the external queue. Both take `--once`, `--interval S` (default 30) and `--ticks N`; `trefoil gov status` shows the last decision per task and `trefoil gov explain TASK_ID` shows why a task is released, held or skipped right now, without writing anything.
-5. **Warm-up.** A task the external queue started less than `warmup_seconds` ago counts as "warming": its expected RAM/VRAM is added to the reading (the load is not visible yet).
+5. **Warm-up.** A task the external queue started less than `warmup_seconds` ago (0 to 86400) counts as "warming": its expected RAM/VRAM is added to the reading (the load is not visible yet).
 
 ### 2.1 Task profile
 
@@ -307,6 +307,6 @@ After each tick of `gov shadow` or `gov run`, a crossed line writes `alert-<time
 - what Trefoil is doing: how many tasks the last tick held for a hardware limit, and that it does not stop, pause or signal any process (D35);
 - what the owner could do: check the named tasks (and stop one themselves if it is stuck), close large processes outside the queue, lower `max_parallel` or add `[lanes.X.scale]` bands (8.10).
 
-There is at most one alert per `danger_cooldown_minutes` while the danger lasts, and a new crossing inside that time does not alert again. The time of the last alert is kept in `.trefoil/danger_state.json`, so a restart does not repeat it. The process table is read only when an alert is due.
+There is at most one alert per `danger_cooldown_minutes` (at most 10080, one week) while the danger lasts, and a new crossing inside that time does not alert again. The time of the last alert is kept in `.trefoil/danger_state.json`, so a restart does not repeat it. The process table is read only when an alert is due.
 
 Commit charge: on Linux `Committed_AS` of `CommitLimit` in `/proc/meminfo`; elsewhere RAM in use plus page file in use, of RAM plus page file, from psutil (close to the Windows commit charge). When it cannot be read, that line is not checked.

@@ -52,6 +52,7 @@ SKIP = "skip"
 DEFAULT_FOLDER_PATTERN = r"""--task-dir[ =](?:"([^"]+)"|'([^']+)'|(\S+))"""
 DEFAULT_BRIEF_FILES = ("TASK.md", "BRIEF.md", "CARD.md")
 DEFAULT_WARMUP_SECONDS = 60.0
+MAX_WARMUP_SECONDS = 86400  # one day; larger values only overflow the clock arithmetic
 LOG_FILE = "governor.jsonl"
 SEEN_FILE = "governor_seen.json"  # finished tasks whose outcome run mode already handled
 SHADOW_SEEN_FILE = "governor_seen.shadow.json"  # the same for shadow mode, so shadow never uses up run's outcomes
@@ -191,8 +192,8 @@ def governor_settings_from_table(
         brief_files = list(DEFAULT_BRIEF_FILES)
 
     warmup = table.get("warmup_seconds", DEFAULT_WARMUP_SECONDS)
-    if not _is_number(warmup) or not math.isfinite(warmup) or warmup < 0:
-        problems.append("[governor] warmup_seconds must be a number of 0 or more")
+    if not _is_number(warmup) or not math.isfinite(warmup) or not 0 <= warmup <= MAX_WARMUP_SECONDS:
+        problems.append(f"[governor] warmup_seconds must be a number from 0 to {MAX_WARMUP_SECONDS}")
         warmup = DEFAULT_WARMUP_SECONDS
 
     stash = table.get("stash_held_queued", True)

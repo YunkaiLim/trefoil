@@ -27,6 +27,7 @@ from trefoil.timeutil import from_iso, to_iso
 
 STATE_FILE = "danger_state.json"
 DEFAULT_COOLDOWN_MINUTES = 30.0
+MAX_COOLDOWN_MINUTES = 10080  # one week; larger values only overflow the clock arithmetic
 DEFAULT_TOP = 5
 _MB = 1024 * 1024
 
@@ -57,6 +58,8 @@ def settings_from_table(table: Mapping[str, Any], problems: list[str]) -> Danger
             value = table[key]
             if not _number(value) or value < 0:
                 problems.append(f"[report] {key} must be a number of 0 or more")
+            elif name == "cooldown_minutes" and value > MAX_COOLDOWN_MINUTES:
+                problems.append(f"[report] {key} must be at most {MAX_COOLDOWN_MINUTES}")
             else:
                 values[name] = float(value)
     if "danger_commit_percent" in table:

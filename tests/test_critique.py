@@ -9,7 +9,10 @@ import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from trefoil import danger, ordering, routing, seats
+from trefoil.config import ConfigError
 from trefoil.executors import PueueClient
 from trefoil.governor import RELEASE, SKIP, Governor, governor_settings_from_table
 from trefoil.hardware import HardwareReading
@@ -191,3 +194,24 @@ def test_a_last_alert_in_the_future_does_not_silence_alerts(tmp_path):
     assert watch.check(danger.Memory(ram_free_mb=1500), now, lambda: [], [], []) is not None
     # the alert it just sent starts a normal cool-down again
     assert watch.check(danger.Memory(ram_free_mb=1500), now + timedelta(minutes=5), lambda: [], [], []) is None
+
+
+# C10: a warm-up or a danger cool-down too large for a timedelta passed validation and then
+# crashed every tick with OverflowError. Both are refused at load, with a message.
+@pytest.mark.parametrize("value", [1e15, 86401])
+def test_a_huge_warmup_is_refused_at_load(root, value):
+    config = make_config(root, lanes={"codex": {"max_parallel": 2}})
+    with pytest.raises(ConfigError, match="warmup_seconds must be a number from 0 to 86400"):
+        governor_settings_from_table({"groups": {"agents": "codex"}, "warmup_seconds": value}, config)
+
+
+def test_the_largest_allowed_warmup_still_ticks(root, clock):
+    pueue = FakePueue(clock)
+    pueue.add(1, root=root)
+    governor(root, clock, pueue, table={"warmup_seconds": 86400}).tick("shadow")
+
+
+def test_a_huge_danger_cooldown_is_refused_at_load():
+    problems: list[str] = []
+    danger.settings_from_table({"danger_cooldown_minutes": 1e15}, problems)
+    assert problems == ["[report] danger_cooldown_minutes must be at most 10080"]
