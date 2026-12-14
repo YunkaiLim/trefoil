@@ -22,7 +22,7 @@ from trefoil.hardware.fake import FakeBackend
 from conftest import make_config
 
 from test_cli_gov import CONFIG, Cli
-from test_governor import FakePueue, governor
+from test_governor import FakePueue, folder, governor
 from test_ordering import card
 from test_scale import LANES, Machine, scaled
 from test_wiring import LIMITS, TIME_BOX, LoggingPueue, task_folder, wired, write_config
@@ -247,3 +247,47 @@ def test_a_write_after_a_prohibition_in_the_same_clause_still_counts():
 def test_a_scaled_cap_hold_is_a_hard_cap_in_agreement():
     reason = "lane codex scaled cap 1 reached (max_parallel 2; [lanes.codex.scale] follows free memory)"
     assert agreement.reason_group([reason]) == (agreement.HARD_CAP, True)
+
+
+# P20 (proposed, not fixed): a task that wants a GPU only through a VRAM amount does not take
+# the gpu-heavy slot, so two of them run together when VRAM allows it. Declaring slot:gpu-heavy
+# serializes them today.
+def _two_gpu_tasks(root, clock, resources):
+    pueue = FakePueue(clock, {"agents": 4, "writers": 4})
+    lanes = {"codex": {"max_parallel": 4}, "claude": {"max_parallel": 4}}
+    pueue.add(1, "Running", folder=folder(root, "render-a", resources=resources),
+              started=clock() - timedelta(minutes=10), root=root)
+    pueue.add(2, folder=folder(root, "render-b", resources=resources), group="writers", root=root)
+    gov = governor(root, clock, pueue, groups={"agents": "codex", "writers": "claude"}, lanes=lanes)
+    return gov.tick("run")
+
+
+def test_a_declared_gpu_slot_serializes_gpu_tasks(root, clock):
+    result = _two_gpu_tasks(root, clock, ["slot:gpu-heavy", "vram_mb:2000"])
+    assert result.released == ()
+    assert "slot gpu-heavy is full (1 of 1 in use)" in result.decision(2).reasons
+
+
+@pytest.mark.xfail(strict=True, reason="P20: a VRAM amount alone does not take the gpu-heavy slot")
+def test_a_vram_amount_alone_takes_the_gpu_slot(root, clock):
+    assert _two_gpu_tasks(root, clock, ["vram_mb:2000"]).released == ()
+
+
+# P21 (proposed, not fixed): warm-up is measured on the wall clock, so a forward clock step
+# between two ticks drops a just-started task's memory from the projection.
+@pytest.mark.parametrize("step", [
+    pytest.param({"seconds": 30}, id="normal-tick"),
+    pytest.param({"hours": 2}, id="clock-steps-forward",
+                 marks=pytest.mark.xfail(strict=True, reason="P21: warm-up follows the wall clock")),
+])
+def test_a_just_started_task_keeps_its_warming_estimate(root, clock, step):
+    pueue = FakePueue(clock)
+    pueue.add(1, folder=folder(root, "a", resources=["ram_mb:6000"]), root=root)
+    pueue.add(2, folder=folder(root, "b", resources=["ram_mb:6000"]), root=root)
+    # 10 GB free and a 2 GB floor: room for one 6 GB task, not two
+    gov = governor(root, clock, pueue, thresholds={"ram_free_mb_min": 2000},
+                   readings=HardwareReading(5.0, 22000.0, 32000.0))
+    assert gov.tick("run").released == (1,)
+    pueue.schedule()  # task 1 starts; its memory is not in the reading yet
+    clock.advance(**step)
+    assert gov.tick("run").released == ()
