@@ -17,7 +17,7 @@ dependencies = [
 trefoil = "trefoil.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.6"]
 
 [build-system]
 requires = ["hatchling"]
@@ -32,3 +32,12 @@ packages = ["src/trefoil"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+# The pyflakes rules and the E4/E7/E9 errors: a fixed, explicit set, so a new ruff
+# release with wider defaults does not turn CI red on its own.
+select = ["E4", "E7", "E9", "F"]
