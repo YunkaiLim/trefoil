@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from trefoil import outcomes
 from trefoil.cards import TaskCard
 from trefoil.procs import ProcessIdentity
 from trefoil.store import open_db, transaction
@@ -166,16 +167,24 @@ class JobQueue:
         state: str,
         result: dict[str, Any] | None = None,
         evidence: list[dict[str, Any]] | None = None,
+        *,
+        outcome: outcomes.Outcome | None = None,
     ) -> Job:
         if state not in FINAL_STATES:
             raise ValueError(f"not a final state: {state}")
         with open_db(self._db_path) as conn, transaction(conn):
+            if outcome is not None:
+                current = _require(conn, job_id)
+                if (current["state"] != RUNNING or current["attempts"] != outcome.attempt
+                        or outcome.job_id != job_id or outcome.state != state):
+                    raise ValueError("outcome does not match the running attempt")
+                outcomes.insert(conn, outcome)
             conn.execute(
                 "UPDATE jobs SET state = ?, finished_at = ?, result_json = ?, evidence_json = ?, hold_reason = ''"
                 " WHERE id = ?",
                 (
                     state,
-                    to_iso(self._clock()),
+                    to_iso(outcome.finished_at if outcome else self._clock()),
                     json.dumps(result) if result is not None else None,
                     json.dumps(evidence) if evidence is not None else None,
                     job_id,

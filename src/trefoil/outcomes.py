@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -45,24 +46,29 @@ class OutcomeSummary:
 
 def record(db_path: Path, outcome: Outcome) -> None:
     with open_db(db_path) as conn, transaction(conn):
-        conn.execute(
-            "INSERT INTO outcomes (job_id, attempt, lane, role, task_type, model, state, passed,"
-            " started_at, finished_at, duration_s, quota_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                outcome.job_id,
-                outcome.attempt,
-                outcome.lane,
-                outcome.role,
-                outcome.task_type,
-                outcome.model,
-                outcome.state,
-                int(outcome.passed),
-                to_iso(outcome.started_at),
-                to_iso(outcome.finished_at),
-                outcome.duration_s,
-                outcome.quota_minutes,
-            ),
-        )
+        insert(conn, outcome)
+
+
+def insert(conn: sqlite3.Connection, outcome: Outcome) -> None:
+    """Record an attempt inside the caller's transaction."""
+    conn.execute(
+        "INSERT INTO outcomes (job_id, attempt, lane, role, task_type, model, state, passed,"
+        " started_at, finished_at, duration_s, quota_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            outcome.job_id,
+            outcome.attempt,
+            outcome.lane,
+            outcome.role,
+            outcome.task_type,
+            outcome.model,
+            outcome.state,
+            int(outcome.passed),
+            to_iso(outcome.started_at),
+            to_iso(outcome.finished_at),
+            outcome.duration_s,
+            outcome.quota_minutes,
+        ),
+    )
 
 
 def list_outcomes(db_path: Path) -> list[Outcome]:

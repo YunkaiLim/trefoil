@@ -312,3 +312,24 @@ def test_the_worker_logs_starts_and_results(config):
     job = queue.submit(make_card(goal="Log me"), role="r")
     worker.run()
     assert lines == [f"started {job.id} (light, claude): Log me", f"{job.id} done"]
+
+
+def test_finish_and_usage_rollback_together(config, monkeypatch):
+    import pytest
+    worker, queue, _ = worker_for(config, {})
+    job = queue.submit(make_card(), role="r")
+    running = worker.claim()
+    original = outcomes.insert
+
+    def interrupt(conn, record):
+        original(conn, record)
+        raise RuntimeError("simulated interruption")
+
+    monkeypatch.setattr(outcomes, "insert", interrupt)
+    with pytest.raises(RuntimeError):
+        worker._finish(running, DONE, {}, [])
+    assert queue.get(job.id).state == RUNNING
+    assert not outcomes.list_outcomes(config.db_path)
+    monkeypatch.setattr(outcomes, "insert", original)
+    finished = worker._finish(running, DONE, {}, [])
+    assert outcomes.list_outcomes(config.db_path)[0].finished_at == finished.finished_at

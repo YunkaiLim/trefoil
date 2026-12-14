@@ -264,24 +264,16 @@ class Worker:
         return state
 
     def _finish(self, job: Job, state: str, result: dict, evidence: list | None, final_text: str = "") -> Job:
-        finished = self.queue.finish(job.id, state, result, evidence)
-        self._write_handoff(finished, final_text)
         lane = self.config.lane(job.lane)
-        outcomes.record(
-            self.config.db_path,
-            outcomes.Outcome(
-                job_id=job.id,
-                attempt=job.attempts,
-                lane=job.lane,
-                role=job.role,
-                task_type=job.task_type,
-                model=lane.model if lane else "",
-                state=state,
-                passed=state == DONE,
-                started_at=job.started_at or finished.finished_at or self._clock(),
-                finished_at=finished.finished_at or self._clock(),
-            ),
+        now = self._clock()
+        outcome = outcomes.Outcome(
+            job_id=job.id, attempt=job.attempts, lane=job.lane, role=job.role,
+            task_type=job.task_type, model=lane.model if lane else "",
+            state=state, passed=state == DONE,
+            started_at=job.started_at or now, finished_at=now,
         )
+        finished = self.queue.finish(job.id, state, result, evidence, outcome=outcome)
+        self._write_handoff(finished, final_text)
         return finished
 
     def _note_child(self, job_id: str, pid: int) -> None:
