@@ -513,3 +513,22 @@ def test_accepting_a_proposal_that_is_missing_or_broken_changes_nothing(root):
         guards.accept_proposal(root, "bad-rule", state)
     assert "bad-rule examples.fail[1]: the guard did not fire" in error.value.problems
     assert (root / "trefoil.toml").read_bytes() == before and guards.list_proposals(state) == [folder / "bad-rule.toml"]
+
+
+def test_go_live_counts_as_public_only_with_a_public_target():
+    from trefoil.guards import _public_action, context_from_dict
+
+    def flagged(brief):
+        return _public_action(context_from_dict({"brief": brief})) is not None
+
+    # a feature switched on inside the product, or the owner's quoted words: not a public action
+    assert not flagged("Why: the owner decided that every built-but-off feature goes live (「都上线」).")
+    assert not flagged("Turn the feature on so it goes live in the next build.")
+    assert not flagged("功能上线前先截图评分。")
+    # the same words with a public target are
+    assert flagged("The new page goes live on the website tonight.")
+    assert flagged("今晚网站上线。")
+    assert flagged("Go live in production after review.")
+    # strong wording is unchanged, and negation still clears it
+    assert flagged("完成后发布到线上。")
+    assert not flagged("Do not go live on the website yet.")

@@ -961,12 +961,22 @@ _CONDITIONAL = (
 _PUBLIC = (
     re.compile(r"(?i)\b(?:npm\s+publish|cargo\s+publish|docker\s+push|gh\s+release\s+create|twine\s+upload|uv\s+publish|poetry\s+publish)\b"),
     re.compile(r"(?i)\b(?:publish|publishes|publishing|deploy|deploys|deploying)\s+(?:it|this|them|that|the|to|on|a|an|our|your|v?\d)\b"),
-    re.compile(r"(?i)\b(?:go|goes|going)\s+live\b"),
     re.compile(r"(?i)\bpost\s+(?:it\s+|this\s+|them\s+)?(?:on|to)\s+(?:social|the\s+forum|the\s+blog|a\s+public)"),
     re.compile(r"(?i)\b(?:upload|submit)\s+(?:it\s+|this\s+)?to\s+(?:the\s+)?(?:app\s+store|play\s+store|store|registry|marketplace)\b"),
     re.compile(r"(?i)\brelease\s+(?:it|the\s+(?:build|app|game|package|site|version)|v?\d+(?:\.\d+)+)\b"),
-    re.compile(r"发布|上线|上架|公开发布|部署到(?:生产|线上)|推送到(?:线上|生产)|发帖"),
+    re.compile(r"发布|上架|公开发布|部署到(?:生产|线上)|推送到(?:线上|生产)|发帖"),
 )
+# "go live" / 上线 also mean "switch a feature on" inside a product; they count as public only when the
+# clause names a public target. Text quoted with CJK corner brackets is someone's words, not an instruction.
+_PUBLIC_AMBIGUOUS = (
+    re.compile(r"(?i)\b(?:go|goes|going|went)\s+live\b"),
+    re.compile(r"上线"),
+)
+_PUBLIC_TARGET = re.compile(
+    r"(?i)\b(?:site|website|store|app\s+store|play\s+store|steam|production|prod|server|public|registry|marketplace|domain)\b"
+    r"|网站|官网|商店|应用商店|线上环境|生产环境|服务器|公网|域名"
+)
+_QUOTED = re.compile(r"「[^」]*」|『[^』]*』")
 _NEGATION = re.compile(r"(?i)\b(?:do not|don't|dont|never|not|no|without|must not|mustn't)\b|不要|别|禁止|不得|勿|不能|不可")
 
 
@@ -1214,9 +1224,17 @@ def _public_action(ctx: GuardContext) -> str | None:
         if value and value.casefold() in kinds:
             return f"{key} {value} is a public action"
     for clause in _clauses(ctx.brief):
+        text = _QUOTED.sub(" ", clause)
         for regex in _PUBLIC:
-            for match in regex.finditer(clause):
-                if _NEGATION.search(clause[: match.start()]):
+            for match in regex.finditer(text):
+                if _NEGATION.search(text[: match.start()]):
+                    continue
+                return f"the brief asks for a public action: {_clip(clause)!r}"
+        if not _PUBLIC_TARGET.search(text):
+            continue
+        for regex in _PUBLIC_AMBIGUOUS:
+            for match in regex.finditer(text):
+                if _NEGATION.search(text[: match.start()]):
                     continue
                 return f"the brief asks for a public action: {_clip(clause)!r}"
     return None
@@ -1514,13 +1532,16 @@ BUILTIN_GUARDS: tuple[Guard, ...] = (
         detect=_public_action,
         action=REQUIRE + APPROVAL_FILES["public-action-needs-approval"],
         reason="publishing, deploying or posting needs the owner's approval file naming the chosen option",
-        checks="task_type/category in public_task_types, or publish/deploy/push/release wording (EN and ZH) not negated in its clause",
+        checks="task_type/category in public_task_types, or publish/deploy/push/release wording (EN and ZH) not negated in its clause; go live / 上线 only with a public target in the clause; 「quoted」 text ignored",
         examples=Examples(
             passing=({"brief": "Prepare the release notes draft. Do not publish anything."},
                      {"brief": "Publish the package to the registry.", "files": ["PUBLIC_OK.txt"]},
-                     {"brief": "Release the lock when you are done. Fix the deploy script and push the branch."}),
+                     {"brief": "Release the lock when you are done. Fix the deploy script and push the branch."},
+                     {"brief": "Every built feature goes live in the next build (「都上线」)."},
+                     {"brief": "功能上线前先截图评分。"}),
             failing=({"brief": "Build the site and deploy it to production."}, {"brief": "Run `npm publish` when the tests pass."},
-                     {"profile": {"task_type": "publish"}}, {"brief": "完成后发布到线上。"}),
+                     {"profile": {"task_type": "publish"}}, {"brief": "完成后发布到线上。"},
+                     {"brief": "The new page goes live on the website tonight."}, {"brief": "今晚网站上线。"}),
         ),
     ),
 )
