@@ -196,12 +196,89 @@ def test_write_targets_reads_write_clauses_and_output_sections_only():
     assert write_targets(brief) == ["out/turntable.mp4", "share/clips", "out/report.md", "logs/run.txt"]
 
 
-def test_allowed_writes_accept_globs_folders_and_the_task_folder():
+SCOPE = "brief-scope-vs-allowed-writes"
+SCOPE_GUARD = [guard for guard in BUILTIN_GUARDS if guard.name == SCOPE]
+
+
+def test_allowed_writes_accept_globs_and_folders_relative_to_the_project():
     brief = "Write `out/a/b.png`, save `tasks/t1/notes.txt` and export `exports/x.fbx`."
-    base = {"brief": brief, "folder": "tasks/t1"}
-    assert hit_names(ctx(**base, profile={"allowed_writes": ["out/**", "exports"]}), "brief-scope-vs-allowed-writes") == []
-    found = evaluate(ctx(**base, profile={"allowed_writes": ["out/*.png"]}), [g for g in BUILTIN_GUARDS if g.name == "brief-scope-vs-allowed-writes"])
-    assert "out/a/b.png, exports/x.fbx" in found[0].evidence
+    assert hit_names(ctx(brief=brief, profile={"allowed_writes": ["out/**", "exports", "tasks/t1/"]}), SCOPE) == []
+    (found,) = evaluate(ctx(brief=brief, profile={"allowed_writes": ["out/*.png"]}), SCOPE_GUARD)
+    assert "the brief writes to out/a/b.png, tasks/t1/notes.txt, exports/x.fbx, outside the write list (out/*.png)" in found.evidence
+    assert hit_names(ctx(brief=brief, folder="tasks/t1", profile={"allowed_writes": ["out/*.png"]}), SCOPE) == []  # under the folder
+
+
+# -- brief-scope regressions from the first shadow run against a real queue (F2) --------------
+
+TASK_DIR = "D:/work/QA/task_j02_20261214"
+WRITE_LIST = [f"{TASK_DIR}/", "D:/work/QA/shared_kit_20261212/", "D:/work/source/", "D:/engine/Content/",
+              "D:/work/QA/lock_dir/gpu.lk"]
+
+
+@pytest.mark.parametrize("line, targets", [
+    ("- Isolated saves only. New strings through loc (zh-Hans/zh-Hant/en/ja), new copy marked as a draft.", []),
+    ("- Write new strings for zh-Hans/zh-Hant/en/ja.", []),
+    ("- **目标**：输出脚本的计数（东/西/南/北方位字 提示）。", []),
+    ("- **目标**：按情境（探索 / 对话 / 菜单）输出冲突表。", []),
+    ("Output one table per context (explore / talk / menu).", []),
+    ("- **证明**：csv 覆盖 `SRC/` 全部 `.cpp/.inl/.h`。", ["SRC"]),
+    ("- Proof: the table covers every .cpp/.inl/.h file and every `*.png/*.jpg` image.", []),
+    ("Write the report and keep it under 2/3 of a page.", []),
+])
+def test_lists_and_slashed_words_are_not_write_targets(line, targets):
+    assert write_targets(line) == targets
+
+
+def test_a_relative_proof_path_and_a_context_mention_pass_the_scope_guard():
+    brief = textwrap.dedent("""\
+        Task folder `QA/task_j02_20261214/` (REPORT.md and DONE.txt here).
+        - **文件**：新 `TOOLS/key_audit.py`；输出 `PROOF/J02/key_conflicts.csv`、`PROOF/J02/action_keys_final.json`。
+        - Proof: the csv covers every `.cpp/.inl/.h` under `SRC/`.
+        - New strings through loc (zh-Hans/zh-Hant/en/ja); 按情境（探索 / 对话 / 菜单）输出冲突表。
+        Read `QA/some_folder_20261213/SPEC.md` before you write code. See `QA/some_folder_20261213/` for the harness.
+        Context: the harness in `QA/some_folder_20261213/` writes its captures to `QA/some_folder_20261213/evidence/`.
+
+        ## Context
+        - The transfer harness in `QA/some_folder_20261213/` (cameras, routes, isolated saves, editor helpers).
+        - Save nothing in `QA/some_folder_20261213/`; it belongs to another task.
+
+        ## Done when
+        - `PROOF/J02/key_conflicts.csv` lists every binding.
+        """)
+    assert write_targets(brief) == ["TOOLS/key_audit.py", "PROOF/J02/key_conflicts.csv", "PROOF/J02/action_keys_final.json",
+                                    "SRC", "PROOF/J02/key_conflicts.csv"]
+    assert hit_names(ctx(brief=brief, folder=TASK_DIR, profile={"allowed_writes": WRITE_LIST}), SCOPE) == []
+
+
+@pytest.mark.parametrize("brief, outside", [
+    ("Write the results to `D:/elsewhere/results.csv`.", "D:/elsewhere/results.csv"),
+    ("- Files: `/etc/app/settings.ini`", "/etc/app/settings.ini"),
+    ("- **输出**：`D:/work/QA/other_task_20261214/report.md`", "D:/work/QA/other_task_20261214/report.md"),
+    ("## Outputs\n- C:/Temp/dump/", "C:/Temp/dump"),
+    ("Save the notes to `../other_task/notes.md`.", "../other_task/notes.md"),
+])
+def test_a_path_outside_the_write_list_is_refused(brief, outside):
+    (hit,) = evaluate(ctx(brief=brief, folder=TASK_DIR, profile={"allowed_writes": WRITE_LIST}), SCOPE_GUARD)
+    assert hit.action == "refuse" and f"the brief writes to {outside}, outside the write list" in hit.evidence
+    assert "and 0 more" not in hit.evidence and hit.evidence.endswith("and the task folder")
+
+
+def test_relative_paths_are_tried_under_the_task_folder_the_project_root_and_each_absolute_root():
+    brief = "Write `QA/shared_kit_20261212/kit.json`, `Content/Maps/level.umap` and `notes/today.md`."
+    assert hit_names(ctx(brief=brief, folder=TASK_DIR, profile={"allowed_writes": WRITE_LIST}), SCOPE) == []
+    assert hit_names(ctx(brief=brief, profile={"allowed_writes": ["D:/engine/Content/"]}), SCOPE) == []  # no folder known
+    absolute = "Write the table to `/srv/project/out/table.csv` and the notes to `/srv/project/work/t1/notes.md`."
+    rooted = {"allowed_writes": ["out/**"], "project_root": "/srv/project"}
+    assert hit_names(ctx(brief=absolute, folder="work/t1", profile=rooted), SCOPE) == []
+    assert hit_names(ctx(brief=absolute, folder="work/t1", profile={"allowed_writes": ["out/**"]}), SCOPE) == [SCOPE]
+
+
+def test_looks_like_path_needs_an_extension_a_separator_at_the_end_or_a_root():
+    for token in ("out/report.md", "SRC/", "docs/**", "D:/work/notes", "/etc/hosts", "./build/x", "~/cache/run.log"):
+        assert guards.looks_like_path(token), token
+    for token in ("/", "zh-Hans/zh-Hant/en/ja", "en/ja/", ".cpp/.inl/.h", "东/西/南/北方位字", "and/or", "v1.2/v1.3",
+                  "QA/some_folder_20261213", "/tmp", "https://example.invalid/a.png"):
+        assert not guards.looks_like_path(token), token
 
 
 def test_public_actions_respect_negation_in_the_same_clause_only():

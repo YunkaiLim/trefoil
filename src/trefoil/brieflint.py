@@ -1034,7 +1034,7 @@ def _tf01_paths(state: _State) -> None:
     for first, last in brief.ranges("acceptance", "report", "time_box", "hard_limits", "preflight"):
         skipped_lines.update(range(max(first - 1, 0), last))
     body = "\n".join(brief.lines[brief.body_start:])
-    outputs = {_clean(path).casefold() for path in guards.write_targets(body)}
+    outputs = {_clean(path).casefold() for path in guards.write_targets(body, read_contexts=False)}
     templates_dir = _clean(state.settings.templates_dir).casefold() if state.settings.templates_dir else ""
     unchecked: list[str] = []
     reported: set[str] = set()
@@ -1128,7 +1128,7 @@ def _tf05_reference_roles(state: _State) -> None:
     skipped: set[int] = set()
     for first, last in brief.ranges("acceptance", "report", "time_box"):
         skipped.update(range(max(first - 1, 0), last))
-    outputs = {_clean(path).casefold() for path in guards.write_targets(state.body())}
+    outputs = {_clean(path).casefold() for path in guards.write_targets(state.body(), read_contexts=False)}
     untagged: list[tuple[int, str]] = []
     for number, path in referenced_paths("\n".join(brief.lines)):
         if number - 1 in skipped or number - 1 < brief.body_start or path.casefold() in outputs:

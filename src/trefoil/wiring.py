@@ -213,6 +213,7 @@ def guard_profile(
         "fallback_models": [str(item) for item in fallbacks] if isinstance(fallbacks, list) else None,
         "failover_from": _text(card.get("failover_from")),
         "allowed_writes": [str(item) for item in allowed] if isinstance(allowed, list) else None,
+        "project_root": _absolute(config.root) if isinstance(allowed, list) else None,
         "output_mb": _number(card.get("output_mb")),
         "resources": list(profile.resources),
         "same_effort_reason": _text(card.get("same_effort_reason")),
@@ -787,6 +788,13 @@ def _shown(config: Config, folder: Path | None) -> str:
         return Path(folder).resolve().relative_to(config.root.resolve()).as_posix()
     except (ValueError, OSError):
         return Path(folder).as_posix()
+
+
+def _absolute(path: Path) -> str:
+    try:
+        return Path(path).resolve().as_posix()
+    except OSError:
+        return Path(path).absolute().as_posix()
 
 
 def _stamp(moment: datetime | None) -> str:

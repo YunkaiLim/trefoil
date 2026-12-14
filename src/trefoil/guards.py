@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import fnmatch
 import math
+import posixpath
 import re
 import shutil
 import tomllib
@@ -921,14 +922,27 @@ _WRITE_VERB = re.compile(
     r"(?i)\b(?:write|writes|writing|save|saves|saving|create|creates|creating|output|outputs|export|exports|render"
     r"|renders|put|place|install|installs|edit|edits|modify|modifies|update|updates|overwrite|overwrites|replace"
     r"|replaces|delete|deletes|remove|removes|move|moves|copy|copies|generate|generates|produce|produces|append"
-    r"|appends|patch|patches|commit)\b|写入|写到|保存|输出|导出|生成|修改|编辑|删除|覆盖|放到|放入|安装|替换|更新"
+    r"|appends|patch|patches|commit|add|adds|adding)\b"
+    r"|写入|写到|写回|保存|输出|导出|生成|修改|编辑|删除|覆盖|放到|放入|安装|替换|更新|新建|创建|新增|添加"
 )
+# a path right after one of these is an input, whatever verb the clause has
 _READ_BEFORE = re.compile(
     r"(?i)(?:\bfrom|\bread(?:ing)?|\busing|\buse|\bsee|\bper|\bbased on|\breference|\binput|\bsource|参考|读取|根据|来自|从)"
     r"\s*[:：]?\s*$"
 )
-_WRITE_HEADING = re.compile(r"(?i)^\s*#+\s*(?:allowed\s+)?(?:writes?|outputs?|deliverables?|write\s+scope)\b|^\s*#+\s*(?:输出|交付|产出)")
-_HEADING = re.compile(r"^\s*#+\s")
+# a read cue in a clause: the paths after it are inputs until a write verb follows
+_READ_VERB = re.compile(r"(?i)\b(?:read|reads|reading|see|sees|refer to|look at|consult)\b|阅读|读取|参考|参见|查阅|详见")
+_HEADING = re.compile(r"^\s*#+\s+(.*?)\s*#*\s*$")
+# "Files:", "- **Output**:", "> 证明：" ...: the label of a line
+_LINE_LABEL = re.compile(r"^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?\s*([^:：*_`\n]{1,40}?)\s*(?:\*\*|__)?\s*[:：]")
+_WRITE_LABEL = re.compile(
+    r"(?i)^(?:files?|allowed(?:\s+writes?)?|writes?|write\s+scope|outputs?|deliverables?|proofs?|done[\s-]*when)\b"
+    r"|^(?:文件|输出|产出|交付|证明|验收|完成标准|写入)"
+)
+_READ_LABEL = re.compile(
+    r"(?i)^(?:context|read|reads|reading|see(?:\s+also)?|references?|inputs?|sources?|background)\b"
+    r"|^(?:参考|背景|输入|阅读|上下文|依据|来源)"
+)
 _CONDITIONAL = (
     re.compile(r"(?i)\bif\b[^.;\n]{1,160}?(?:,|\bthen\b)\s*(?:\w+\s+){0,2}?(?:instead|skip|fall\s*back|use|switch|stop|don't|do not|just|only|leave|omit|drop|ignore)\b"),
     re.compile(r"(?i)\b(?:skip|omit|drop|leave out|fall back to|instead)\b[^.;\n]{0,120}\b(?:if|when)\b"),
@@ -1103,10 +1117,12 @@ def _lane_script_changed(ctx: GuardContext) -> str | None:
 
 def _brief_scope(ctx: GuardContext) -> str | None:
     allowed = _texts(ctx.profile.get("allowed_writes"))
-    outside = [path for path in write_targets(ctx.brief) if not _allowed(path, allowed, ctx.folder)]
+    root = _text(ctx.profile.get("project_root"))
+    outside = list(dict.fromkeys(path for path in write_targets(ctx.brief) if not _allowed(path, allowed, ctx.folder, root)))
     if not outside:
         return None
-    return f"the brief writes to {', '.join(dict.fromkeys(outside))}, outside the write list ({', '.join(allowed)})"
+    shown = ", ".join(allowed[:5]) + (f" and {len(allowed) - 5} more" if len(allowed) > 5 else "")
+    return f"the brief writes to {', '.join(outside)}, outside the write list ({shown}) and the task folder"
 
 
 def _unsourced_conditionals(ctx: GuardContext) -> str | None:
@@ -1386,13 +1402,21 @@ BUILTIN_GUARDS: tuple[Guard, ...] = (
         detect=_brief_scope,
         action="refuse",
         reason="every path the brief writes to must be inside the declared write list",
-        checks="paths in write clauses or under an Outputs heading of the brief, outside profile.allowed_writes (globs) and the task folder",
+        checks="paths after a write verb or on a Files / Output / Proof / Done-when line or section (not in Context / Read / "
+               "See ones), outside profile.allowed_writes (globs) and the task folder; relative paths are also tried under "
+               "the task folder, profile.project_root and each absolute entry",
         examples=Examples(
             passing=({"brief": "Read `docs/spec.md` and write the report to `out/report.md`.", "profile": {"allowed_writes": ["out/**"]}},
                      {"brief": "Copy the template from `assets/base/template.png` to `out/a.png`.", "profile": {"allowed_writes": ["out/"]}},
-                     {"brief": "Save notes.md next to the brief.", "profile": {"allowed_writes": ["out/**"]}}),
+                     {"brief": "Save notes.md next to the brief.", "profile": {"allowed_writes": ["out/**"]}},
+                     {"brief": "Write new strings for every locale (zh-Hans/zh-Hant/en/ja) and cover each `.cpp/.inl/.h` file.",
+                      "profile": {"allowed_writes": ["out/**"]}},
+                     {"brief": "- Files: `PROOF/J02/key_conflicts.csv`\n\n## Context\n- the harness in `QA/some_folder_20261213/`",
+                      "folder": "/srv/work/tasks/t1", "profile": {"allowed_writes": ["/srv/work/tasks/t1/"]}}),
             failing=({"brief": "Write the report to `out/report.md` and update `src/app/config.py`.", "profile": {"allowed_writes": ["out/**"]}},
-                     {"brief": "## Outputs\n- out/report.md\n- build/logs/run.txt", "profile": {"allowed_writes": ["out/**"]}}),
+                     {"brief": "## Outputs\n- out/report.md\n- build/logs/run.txt", "profile": {"allowed_writes": ["out/**"]}},
+                     {"brief": "Save the log to `/var/log/run.log`.", "folder": "/srv/work/tasks/t1",
+                      "profile": {"allowed_writes": ["/srv/work/tasks/t1/"]}}),
         ),
     ),
     Guard(
@@ -1506,30 +1530,78 @@ def _same_goal(ctx: GuardContext, window: timedelta, kinds: Sequence[str]) -> li
     return found
 
 
-def write_targets(brief: str) -> list[str]:
-    """Paths the brief asks to write: in a clause with a write verb (and not right after
-    'from', 'read', 'see' ...), or listed under an Outputs / Writes / Deliverables heading.
+def write_targets(brief: str, *, read_contexts: bool = True) -> list[str]:
+    """Paths the brief asks to write.
 
-    A path is a code span, or a word with a directory separator that ends in a file
-    extension or a separator, starts at a root, or holds two or more separators."""
+    A path counts only in a write context: a line labelled Files / Allowed / Output / Proof /
+    Done when (or under such a heading; 文件, 输出, 证明, 验收 ... too), or after a write verb
+    (write, create, save, output, add, update ...; 新建, 写入, 输出 ...). It is skipped in a read
+    context: a Context / Read / See / References section or line (参考, 背景 ...), right after
+    "from", "read", "see", "using" ..., or after a read cue (read, see, 参考 ...) in its clause
+    that no later write verb overrides.
+
+    A path is a code span or a word with a directory separator that looks like a path: its
+    last part has a file extension of 1-6 ASCII letters and digits (one letter at least), or it
+    ends with a separator or a folder glob (``/*``, ``/**``), or it starts at a drive, a root,
+    ``./``, ``../`` or ``~/`` and has two or more parts. A list of locale codes (``zh-Hans/zh-Hant/en/ja``) or of extensions
+    (``.cpp/.inl/.h``) is not a path; neither is a bare ``/`` or a run of words with slashes.
+
+    ``read_contexts=False`` does not skip Context / Read / See sections and lines (brief lint
+    uses it to count every write it can see as an output, so it does not ask for the file to
+    exist); the cues inside a clause still apply."""
     targets: list[str] = []
-    in_outputs = False
+    section = ""
     for line in brief.splitlines():
-        if _HEADING.match(line):
-            in_outputs = bool(_WRITE_HEADING.match(line))
+        heading = _HEADING.match(line)
+        if heading:
+            section = _context_kind(heading.group(1))
             continue
-        for clause in _SENTENCE.split(line) if not in_outputs else [line]:
-            if not in_outputs and not _WRITE_VERB.search(clause):
+        if section == "read" and read_contexts:
+            continue
+        label = _LINE_LABEL.match(line)
+        kind = _context_kind(label.group(1)) if label else ""
+        if kind == "read" and read_contexts:
+            continue
+        default = section == "write" or kind == "write"
+        for clause in _SENTENCE.split(line):
+            if not clause or not clause.strip():
                 continue
+            cues = sorted([(match.start(), True) for match in _WRITE_VERB.finditer(clause)]
+                          + [(match.start(), False) for match in _READ_VERB.finditer(clause)])
             for start, path in _paths(clause):
-                if not in_outputs and _READ_BEFORE.search(clause[:start]):
+                if _READ_BEFORE.search(clause[:start]):
                     continue
-                targets.append(path)
+                before = [writes for at, writes in cues if at < start]
+                if before[-1] if before else default:
+                    targets.append(path)
     return targets
 
 
-_WORD = re.compile(r"[^\s`'\"()\[\]{}<>,;，。；：（）「」]+")
-_EXTENSION = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,6}$")
+def _context_kind(label: str) -> str:
+    """``write`` for a Files / Output / Proof / Done-when label, ``read`` for a Context / Read /
+    See label, else ``""``."""
+    text = label.strip(" \t*_`#").strip()
+    if _WRITE_LABEL.match(text):
+        return "write"
+    if _READ_LABEL.match(text):
+        return "read"
+    return ""
+
+
+_WORD = re.compile(r"[^\s`'\"()\[\]{}<>,;，。；：（）「」、！？【】《》|]+")
+_FILE_NAME_WITH_EXTENSION = re.compile(r".+\.(?=[A-Za-z0-9]{1,6}$)[0-9]*[A-Za-z][A-Za-z0-9]*")
+_ROOTED = re.compile(r"^(?:[A-Za-z]:/|/|\./|\.\./|~/)")
+_EXTENSION_ITEM = re.compile(r"\*?\.[A-Za-z0-9]{1,6}")
+_LOCALE = re.compile(r"(?i)([a-z]{2,3})(?:[-_](?:[a-z]{4}|[a-z]{2}|\d{3}))*")
+# ISO 639-1 language codes, plus a few common three-letter ones
+_LANGUAGES = frozenset((
+    "aa ab ae af ak am an ar as av ay az ba be bg bh bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee el "
+    "en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu "
+    "ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na "
+    "nb nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so "
+    "sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu "
+    "fil yue"
+).split())
 
 
 def _paths(clause: str) -> list[tuple[int, str]]:
@@ -1537,19 +1609,43 @@ def _paths(clause: str) -> list[tuple[int, str]]:
     spans = [(match.start(), match.end()) for match in _CODE_SPAN.finditer(clause)]
     for match in _CODE_SPAN.finditer(clause):
         text = match.group(1).strip()
-        if " " not in text and ("/" in text or "\\" in text or _EXTENSION.search(text)) and "://" not in text:
-            found.append((match.start(), _clean_path(text)))
+        if " " in text or "://" in text:
+            continue
+        if "/" in text or "\\" in text:
+            if looks_like_path(text):
+                found.append((match.start(), _clean_path(text)))
+        elif _FILE_NAME_WITH_EXTENSION.fullmatch(text):
+            found.append((match.start(), _clean_path(text)))  # a bare file name: a file in the task folder
     for match in _WORD.finditer(clause):
         if any(start <= match.start() < end for start, end in spans):
             continue
-        word = match.group(0).rstrip(".:!?")
+        word = match.group(0).rstrip(".:!?*").lstrip("*")
         if "://" in word or not ("/" in word or "\\" in word):
             continue
-        rooted = bool(re.match(r"^(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|~[\\/]|[\\/])", word))
-        separators = len(re.findall(r"[\\/]", word.rstrip("/\\")))
-        if rooted or separators >= 2 or word.endswith(("/", "\\")) or _EXTENSION.search(word):
+        if looks_like_path(word):
             found.append((match.start(), _clean_path(word)))
     return sorted(found)
+
+
+def looks_like_path(token: str) -> bool:
+    """Whether a token with a directory separator is a path a brief could write to (see
+    ``write_targets``)."""
+    path = _slashes(token)
+    if "://" in path:
+        return False
+    parts = [part for part in path.split("/") if part]
+    if not parts:
+        return False  # "/" alone
+    if len(parts) >= 2 and all(_EXTENSION_ITEM.fullmatch(part) for part in parts):
+        return False  # .cpp/.inl/.h
+    if len(parts) >= 2 and all((found := _LOCALE.fullmatch(part)) and found.group(1).casefold() in _LANGUAGES
+                               for part in parts):
+        return False  # zh-Hans/zh-Hant/en/ja
+    if path.endswith("/") or parts[-1] in ("*", "**"):
+        return True  # a folder, or every file under one
+    if _FILE_NAME_WITH_EXTENSION.fullmatch(parts[-1]):
+        return True
+    return bool(_ROOTED.match(path)) and len(parts) >= 2
 
 
 def _clean_path(path: str) -> str:
@@ -1559,18 +1655,73 @@ def _clean_path(path: str) -> str:
     return path.rstrip("/") or path
 
 
-def _allowed(path: str, allowed: Sequence[str], folder: str) -> bool:
-    candidate = path.casefold()
+_ABSOLUTE = re.compile(r"^(?:[a-z]:(?:/|$)|/|~/)")
+
+
+def _allowed(path: str, allowed: Sequence[str], folder: str, root: str = "") -> bool:
+    """Whether a path the brief writes lands inside the write list or the task folder.
+
+    An absolute path is compared with the absolute entries, and with relative entries and a
+    relative task folder placed under ``root`` (the project root) when it is known. A relative
+    path passes when it lands inside an entry or the task folder read as written (relative to
+    the project root), under the task folder, under the project root, or under any absolute
+    entry; only a path that climbs out with ``..`` can fail that way."""
+    candidate = _normal(path)
     if "/" not in candidate:
         return True  # a bare file name is a file in the task folder
-    if folder and (candidate + "/").startswith(_folder_path(folder) + "/"):
-        return True
-    for entry in allowed:
-        pattern = _slashes(entry).casefold().rstrip("/")
-        if not any(char in pattern for char in "*?"):
-            pattern += "/**"
-        regex = glob_to_regex(pattern)
-        if regex.fullmatch(candidate) or regex.fullmatch(candidate + "/") or glob_to_regex(pattern.removesuffix("/**")).fullmatch(candidate):
+    base = _normal(root) if root else ""
+    zones = [zone for zone in (_normal(entry) for entry in allowed) if zone]
+    if folder:
+        zones.append(_normal(folder))
+    absolute = [zone if _ABSOLUTE.match(zone) else _normal(f"{base}/{zone}")
+                for zone in zones if _ABSOLUTE.match(zone) or base]
+    relative = [zone for zone in zones if not _ABSOLUTE.match(zone)]
+    if _ABSOLUTE.match(candidate):
+        return _inside(candidate, absolute)
+    bases = ([_normal(folder)] if folder else []) + ([base] if base else [])
+    bases += [_root_of(zone) for zone in zones if _ABSOLUTE.match(zone)]
+    for item in [candidate, *(_normal(f"{start}/{candidate}") for start in bases)]:
+        if item == ".." or item.startswith("../"):
+            continue  # climbs out of where it was placed
+        if _inside(item, absolute if _ABSOLUTE.match(item) else relative):
+            return True
+    return False
+
+
+def _normal(path: str) -> str:
+    """A path in comparable form: forward slashes, case folded, ``.`` and ``..`` resolved."""
+    text = _slashes(path).casefold()
+    if not text:
+        return ""
+    drive = ""
+    found = re.match(r"^[a-z]:(?=/|$)", text)
+    if found:
+        drive, text = found.group(0), text[found.end():]
+    if not text:
+        return drive + "/"
+    normal = posixpath.normpath(text)
+    return drive + ("" if normal == "." else normal)
+
+
+def _root_of(zone: str) -> str:
+    """The folder part of a write-list entry, before its first glob."""
+    parts = zone.split("/")
+    for index, part in enumerate(parts):
+        if "*" in part or "?" in part:
+            return "/".join(parts[:index]) or "/"
+    return zone
+
+
+def _inside(candidate: str, zones: Sequence[str]) -> bool:
+    for zone in zones:
+        if "*" not in zone and "?" not in zone:
+            if candidate == zone or candidate.startswith(zone.rstrip("/") + "/"):
+                return True
+            continue
+        regex = glob_to_regex(zone)
+        if regex.fullmatch(candidate) or regex.fullmatch(candidate + "/"):
+            return True
+        if zone.endswith("/**") and candidate == zone[:-3]:
             return True
     return False
 
@@ -1669,6 +1820,6 @@ __all__ = [
     "ACTIONS", "APPROVAL_FILES", "BUILTIN_GUARDS", "EXAMPLE_NOW", "MATCHERS", "REQUIRE", "VERDICTS",
     "ExampleResult", "Examples", "Guard", "GuardContext", "GuardError", "GuardHit", "GuardSet", "GuardSettings",
     "HistoryEvent", "accept_proposal", "builtin_guards", "context_from_dict", "evaluate", "goal_key",
-    "guard_set_from_table", "list_proposals", "load_guards", "load_rules_file", "parse_rules", "proposals_dir",
-    "render_hits", "render_results", "test_examples", "verdict", "write_targets",
+    "guard_set_from_table", "list_proposals", "load_guards", "load_rules_file", "looks_like_path", "parse_rules",
+    "proposals_dir", "render_hits", "render_results", "test_examples", "verdict", "write_targets",
 ]  # fmt: skip
