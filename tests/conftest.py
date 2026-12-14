@@ -17,6 +17,37 @@ from trefoil.jobqueue import JobQueue
 
 requires_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
+_REAL_POPEN = subprocess.Popen
+_FORBIDDEN_PROGRAMS = {"pueue", "pueued"}
+_LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+class _GuardedPopen(_REAL_POPEN):
+    """``subprocess.Popen`` that refuses the real queue: governor tests use fakes only."""
+
+    def __init__(self, args, *rest, **kwargs):
+        program = args[0] if isinstance(args, (list, tuple)) and args else str(args).split(" ", 1)[0]
+        if Path(str(program).strip("\"'")).stem.lower() in _FORBIDDEN_PROGRAMS:
+            raise AssertionError(f"a test tried to run the real queue: {program}")
+        super().__init__(args, *rest, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _offline_guard(monkeypatch):
+    """No test may start pueue or open a connection to anything but this machine."""
+    import socket
+
+    monkeypatch.setattr(subprocess, "Popen", _GuardedPopen)
+    real_connect = socket.socket.connect
+
+    def connect(self, address):
+        host = address[0] if isinstance(address, tuple) else address
+        if isinstance(host, str) and host not in _LOOPBACK and self.family in (socket.AF_INET, socket.AF_INET6):
+            raise AssertionError(f"a test tried to reach the network: {address}")
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+
 
 def card_text(
     goal: str = "Do the thing",

@@ -258,6 +258,15 @@ class JobQueue:
         with open_db(self._db_path) as conn:
             return _holds(conn, self._clock())
 
+    def hold_lane(self, lane: str, until: datetime) -> None:
+        """Hold new starts on ``lane`` until ``until`` (an existing later hold is kept).
+        The governor uses this when an external task ends out of quota."""
+        with open_db(self._db_path) as conn, transaction(conn):
+            conn.execute(
+                "INSERT INTO lane_holds VALUES (?, ?) ON CONFLICT(lane) DO UPDATE SET "
+                "until_at = MAX(until_at, excluded.until_at)", (lane, to_iso(until)),
+            )
+
     def exhausted(self, job: Job, until: datetime) -> None:
         with open_db(self._db_path) as conn, transaction(conn):
             conn.execute(
