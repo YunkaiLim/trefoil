@@ -59,3 +59,12 @@ Windows 11, CPython 3.12, pytest 9, run with `uv run --no-sync python -m pytest 
 - The effort streak is counted from the decision log (`[guards] effort_streak_at = "release"`). Moving or deleting `.trefoil/governor.jsonl` resets it; set `"submit"` when the owner's submit tool enforces the rule.
 - The first report covers the last `[report] first_window_hours`; `trefoil report --all` still lists everything on record. A daemon restart that resets parallel shows as a note every tick; restart `gov run` to re-apply the caps. A group parallel below the lane cap is left alone unless `raise_parallel = true`.
 - Keep test scratch folders outside enclosing Git repositories, or set `GIT_CEILING_DIRECTORIES`; otherwise Git can find a parent repository and break listing-based tests.
+
+## 2026-12-14 addendum: hardware backends (issue #10, `duet/10-hardware-backends`)
+
+A short section instead of a full rewrite, because several branches change this file at once; fold it into the next full handoff.
+
+- **Done.** `[hardware] gpu_probe` takes `rocm-smi` (AMD, `rocm-smi ... --json`) and `auto` (macOS: `none`; else `nvidia-smi`, then `rocm-smi` on PATH; else `nvml`), resolved once when the configuration loads. On Linux, RAM and CPU fall back to `/proc/meminfo` and `/proc/stat` when psutil cannot be imported or read; psutil is imported on first use. `gpu_probe = "none"` on macOS says why in its note. `trefoil doctor` prints the probe and why, and where RAM and CPU were read when it was not psutil. Docs: [HARDWARE.md](HARDWARE.md).
+- **Evidence.** `tests/test_hardware_backends.py` (44 tests) on synthetic fixtures in `tests/fixtures/hardware/`, plus doctor tests in `tests/test_hardware.py`; see the PR for the commands and counts.
+- **Not done.** Nothing ran on a real AMD, Linux-with-NVIDIA or macOS machine; the fixtures are hand-written in the documented formats. `amd-smi` (ROCm's newer tool) is not read. A machine with both an NVIDIA and an AMD card reads one of them.
+- **Pitfalls.** `auto` never turns GPU checks off outside macOS: on a machine without a GPU, write `gpu_probe = "none"`. The default stays `nvml`.
