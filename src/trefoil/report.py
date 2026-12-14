@@ -213,7 +213,7 @@ class TaskSummary:
 
 @dataclass(frozen=True)
 class IdleLane:
-    """A lane with nothing running, a free slot and quota left."""
+    """A lane with a free slot and no known quota exhaustion."""
 
     lane: str
     idle_minutes: float | None  # None: no activity on record
@@ -520,6 +520,17 @@ def report_path(directory: Path, now: datetime) -> Path:
     """``<directory>/report-YYYYmmddTHHMMSSZ.md`` for a report made at ``now``."""
     _require_aware(now, "now")
     return Path(directory) / f"report-{now.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}.md"
+
+
+def deliver_idle(events: Sequence[IdleEvent], root: Path, settings: ReportSettings) -> Delivery:
+    """Batch new idle episodes without overwriting a periodic report or advancing its cursor."""
+    at = events[0].at
+    path = report_path(root / settings.dir, at)
+    path = path.with_name(f"idle-{path.name}")
+    lines = ["# Free lane slots", "", *(f"- {event.message}" for event in events), "",
+             "Queue the next job for each available lane.", ""]
+    short = Report("\n".join(lines), {"at": _iso(at), "idle": [event.to_dict() for event in events]})
+    return deliver(short, settings.hook, path=path, timeout_s=settings.hook_timeout_s)
 
 
 def deliver(

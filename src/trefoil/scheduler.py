@@ -103,7 +103,8 @@ def cap_reasons(
             for other in sharing
         )
         left = max(0, account.quota.budget_minutes - spent - reserved)
-        if job.estimate_minutes * lane.cost_weight > left:
+        # A spare-slot probe has no job estimate yet. An empty account still holds it.
+        if left <= 0 or job.estimate_minutes * lane.cost_weight > left:
             reasons.append(f"account {lane.account} has {left:g} weighted min left (resets {end.isoformat()})")
     return tuple(reasons)
 

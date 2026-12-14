@@ -170,7 +170,7 @@ def _gov_loop(ctx: Any) -> int:
     mode = args.gov_mode
     governor = _governor(ctx)
     power = FullPower(ctx.config.state_dir, load_rules(ctx.config.root), ctx.services.clock)
-    report_settings = report.load_settings(ctx.config.root)
+    report_settings = governor.report_settings
     sleep = ctx.services.sleep or time.sleep
     shown: dict[int, tuple[Any, ...]] = {}
     failed = False
@@ -192,6 +192,16 @@ def _gov_loop(ctx: Any) -> int:
             result = governor.tick(mode)
             _print_tick(ctx, result, shown)
             failed = failed or bool(result.errors)
+            if result.idle and mode != SHADOW and report_settings.hook:
+                try:
+                    delivery = report.deliver_idle(result.idle, ctx.config.root, report_settings)
+                except OSError as exc:
+                    failed = True
+                    _log(ctx, f"error: the idle report could not be written: {exc}")
+                else:
+                    if not delivery.ok:
+                        failed = True
+                        _log(ctx, f"error: {delivery.note}")
             count += 1
             if report_settings.every_minutes > 0:
                 now = ctx.services.clock()
@@ -199,7 +209,7 @@ def _gov_loop(ctx: Any) -> int:
                     first = next_report is None
                     next_report = now + _minutes(report_settings.every_minutes)
                     try:
-                        _deliver_report(ctx, governor=governor, quiet=True, first=first)
+                        _deliver_report(ctx, governor=governor, quiet=True, first=first, hooks=mode != SHADOW)
                     except (OSError, sqlite3.Error) as exc:  # a full disk or a locked file must not stop the governor
                         failed = True
                         _log(ctx, f"error: the periodic report could not be written: {exc}")
@@ -223,6 +233,8 @@ def _print_tick(ctx: Any, result: TickResult, shown: dict[int, tuple[Any, ...]])
     if result.mode == SHADOW and counts.get(RELEASE):
         summary = summary.replace("released", verb)
     _log(ctx, f"{result.mode}: {summary or 'no candidates'}{taken}", result.at)
+    for event in result.idle:
+        ctx.say(f"  idle: {event.message}")
     for outcome in result.outcomes:
         ctx.say(f"  {outcome.decision} {outcome.task_id} ({outcome.lane or '-'}): {outcome.failure_class or '-'}"
                 + (f" - {outcome.evidence}" if outcome.evidence and outcome.failure_class != "ok" else ""))
@@ -463,7 +475,8 @@ def _report(ctx: Any) -> int:
 
 
 def _deliver_report(ctx: Any, *, governor: Governor | None = None, since: datetime | None = None,
-                    deliver: bool = True, as_json: bool = False, quiet: bool = False, first: bool = False) -> bool:
+                    deliver: bool = True, as_json: bool = False, quiet: bool = False, first: bool = False,
+                    hooks: bool = True) -> bool:
     """``first``: the first report of a ``gov`` loop, which covers at most the last
     ``[report] first_window_hours`` (never back to a report made long before the loop started)."""
     now = ctx.services.clock()
@@ -497,7 +510,8 @@ def _deliver_report(ctx: Any, *, governor: Governor | None = None, since: dateti
     if not deliver:
         return True
     path = report.report_path(ctx.config.root / report_settings.dir, now)
-    delivery = report.deliver(built, list(report_settings.hook) or None, path=path, timeout_s=report_settings.hook_timeout_s)
+    hook = report_settings.hook if hooks else None
+    delivery = report.deliver(built, hook, path=path, timeout_s=report_settings.hook_timeout_s)
     _save_last_report(ctx, now)
     if quiet:
         _log(ctx, f"report written to {delivery.path}")

@@ -29,6 +29,7 @@ from typing import Any, Protocol
 
 import yaml
 
+from trefoil import report
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
 from trefoil.config import STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
@@ -651,6 +652,7 @@ class TickResult:
     errors: tuple[str, ...] = ()  # the queue or the hardware could not be read, or a command failed
     notes: tuple[str, ...] = ()
     outcomes: tuple[Outcome, ...] = ()  # finished tasks seen for the first time
+    idle: tuple[report.IdleEvent, ...] = ()
 
     @property
     def released(self) -> tuple[int, ...]:
@@ -768,6 +770,9 @@ class Governor:
         self._seen: dict[str, dict[str, str]] = {}  # mode -> task id -> end time of finished tasks already handled
         self._lane_holds: dict[str, tuple[datetime, str]] = {}  # lane -> (until, why), from finished tasks
         self._holds_restored = False
+        self.report_settings = report.load_settings(config.root)
+        self._watchdogs = {mode: report.IdleWatchdog(self.report_settings.idle_minutes) for mode in MODES}
+        self._submitted_lanes: set[str] = set()  # copies not yet in the current snapshot
         self.tasks: tuple[ExternalTask, ...] = ()  # what the last tick read
         self.last_snapshot: GovernorSnapshot | None = None
         self.last_profiles: Mapping[int, TaskProfile] = MappingProxyType({})
@@ -839,6 +844,7 @@ class Governor:
         by_id = {task.id: task for task in tasks}
         profiles = {task.id: self._safe_profile(task) for task in tasks if task.status not in (DONE,)}
         self._forget_started(by_id, now)
+        self._submitted_lanes.clear()
         outcomes = self._finished(tasks, mode, now, errors, actions, groups)
         tick = _TickState(self, now, by_id, profiles, groups)
         shared = (tuple(tasks), MappingProxyType(dict(locks)), MappingProxyType(dict(groups)), MappingProxyType(profiles),
@@ -903,9 +909,36 @@ class Governor:
                 decision = replace(decision, via="stash" if done else "")
             decisions.append(decision)
             taken[task.id] = done
-        result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes))
+        idle = self._idle_events(tick, mode) if self.record else ()
+        result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes), idle)
         self._log_tick(result, taken, by_id)
         return result
+
+    def _idle_events(self, tick: _TickState, mode: str) -> tuple[report.IdleEvent, ...]:
+        """Time continuous spare capacity, including a free slot on a partly busy lane."""
+        mapping = self.settings.groups
+        waiting = {mapping[t.group] for t in tick.by_id.values()
+                   if t.group in mapping and t.status not in (RUNNING, DONE)}
+        available = {lane for group, lane in mapping.items()
+                     if (state := tick.groups.get(group)) and state.status == RUNNING
+                     and (not state.parallel or tick.group_count(group) < state.parallel)}
+        quota = self.quota_states(tick.now)
+        candidates = []
+        for name in sorted(available - waiting - self._submitted_lanes):
+            # Reuse lane and shared-account limits. There is no job to reserve yet.
+            slot = JobView("", name, "light", "normal", 0)
+            if cap_reasons(slot, tick.views, self.config, tick.now, tick.finished_runs):
+                continue
+            if self._hold_reason(name, tick.now):
+                continue
+            window = quota.get(name)
+            if window and window.remaining_minutes <= 0:
+                continue
+            left = 100 * window.remaining_minutes / window.budget_minutes if window else None
+            # Last completion may predate a long hold or backlog. Start the timer
+            # only when we first observe all idle conditions together.
+            candidates.append(report.IdleLane(name, None, None, left, 0))
+        return self._watchdogs[mode].check(candidates, tick.now)
 
     def _ordered(self, candidates: list[ExternalTask], profiles: Mapping[int, TaskProfile], now: datetime,
                  notes: list[str]) -> list[ExternalTask]:
@@ -1172,6 +1205,7 @@ class Governor:
         new_id = self.client.add_stashed(task.command or task.original_command, group, label,
                                          working_directory=task.path, delay_seconds=delay or None)
         actions.append(f"add {new_id} in {group} for task {task.id}")
+        self._submitted_lanes.add(self.settings.groups[group])
         return f"re-queued {plan} (new task {new_id})"
 
     def _seen_path(self, mode: str) -> Path:
@@ -1375,6 +1409,8 @@ class Governor:
                 records.append({"at": at, "mode": result.mode, "event": "parallel", "group": group, "value": int(value)})
         for error in result.errors:
             records.append({"at": at, "mode": result.mode, "event": "error", "detail": error})
+        for event in result.idle:
+            records.append({**event.to_dict(), "at": at, "mode": result.mode, "event": "idle"})
         for outcome in result.outcomes:
             task = (by_id or {}).get(outcome.task_id)
             record = {"at": at, "mode": result.mode, "event": "outcome", **outcome.to_dict(), "taken": True}
