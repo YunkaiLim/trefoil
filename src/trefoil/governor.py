@@ -60,6 +60,7 @@ EFFORT_REASON_FILE = "EFFORT_REASON.txt"
 RESOURCES_FILE = "RESOURCES.txt"
 DEFAULT_ANSWER_FILES = ("REPORT.md", "NEEDS_LEAD.md")
 DEFAULT_LOG_LINES = 200
+DEFAULT_TAKEOVER_AGREEMENT_MIN = 95.0  # percent; `gov agreement` says "ready to take over" only above it
 FINISHED = "finished"
 FAILED = "failed"
 _RELEASE_VIA = {STASHED: "enqueue", QUEUED: "start", PAUSED: "start"}
@@ -110,6 +111,7 @@ class GovernorSettings:
     answer_files: tuple[str, ...] = DEFAULT_ANSWER_FILES  # where a finished task's final answer is read
     log_lines: int = DEFAULT_LOG_LINES  # lines of a finished task's queue log read to classify it (0 = none)
     raise_parallel: bool = False  # run mode may also raise a group's parallel up to the lane cap (else only lower it)
+    takeover_agreement_min: float = DEFAULT_TAKEOVER_AGREEMENT_MIN  # percent shadow must agree before `gov agreement` says ready
 
 
 def governor_settings_from_table(
@@ -129,6 +131,7 @@ def governor_settings_from_table(
         answer_files = ["REPORT.md", "NEEDS_LEAD.md"]   # a finished task's final answer
         log_lines = 200            # lines of a finished task's queue log read to classify it
         raise_parallel = false     # true: run mode may raise a group's parallel up to the lane cap
+        takeover_agreement_min = 95   # percent of shadow decisions that must match reality (`gov agreement`)
 
         [governor.groups]          # external group -> Trefoil lane
         agents = "codex"
@@ -145,7 +148,8 @@ def governor_settings_from_table(
         raise ConfigError(["[governor] must be a table"])
     problems: list[str] = []
     known = {"groups", "folder_pattern", "brief_files", "infer", "warmup_seconds", "stash_held_queued", "paused_by_governor",
-             "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel"}
+             "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel",
+             "takeover_agreement_min"}
     for key in table:
         if key not in known:
             problems.append(f"[governor] unknown key {key!r}")
@@ -221,6 +225,10 @@ def governor_settings_from_table(
     if not isinstance(raise_parallel, bool):
         problems.append("[governor] raise_parallel must be true or false")
         raise_parallel = False
+    takeover = table.get("takeover_agreement_min", DEFAULT_TAKEOVER_AGREEMENT_MIN)
+    if not _is_number(takeover) or not math.isfinite(takeover) or not 0 <= takeover <= 100:
+        problems.append("[governor] takeover_agreement_min must be a percentage from 0 to 100")
+        takeover = DEFAULT_TAKEOVER_AGREEMENT_MIN
 
     if problems:
         raise ConfigError(problems)
@@ -239,6 +247,7 @@ def governor_settings_from_table(
         answer_files=tuple(answer_files),
         log_lines=log_lines,
         raise_parallel=raise_parallel,
+        takeover_agreement_min=float(takeover),
     )
 
 
@@ -1338,7 +1347,11 @@ class Governor:
                 record["group"] = task.group
                 record["label"] = task.label
             records.append(record)
-        if not records or not self.record:
+        if not records:
+            # one line per tick even when nothing changed, so a reader can tell "the governor ran and
+            # nothing changed" from "the governor was not running" (`gov agreement` needs that)
+            records.append({"at": at, "mode": result.mode, "event": "tick", "candidates": len(result.decisions)})
+        if not self.record:
             return
         try:
             _ensure_state_dir(self.log_path.parent)
