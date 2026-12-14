@@ -1530,8 +1530,9 @@ class Governor:
         changes: list[ScaleChange] = []
         for lane_name, lane_scale in lanes.items():
             previous = current.get(lane_name)
-            if previous is not None and previous > lane_scale.max_parallel:
-                previous = None  # max_parallel was lowered since; decide afresh
+            allowed = {min(band.cap, lane_scale.max_parallel) for band in lane_scale.bands}
+            if previous is not None and previous not in allowed:
+                previous = None  # no band sets this cap (bands or max_parallel changed, or a bad file): decide afresh
             if reading is None:  # no reading: keep the cap (nothing is released without a reading anyway)
                 raising.pop(lane_name, None)  # and a raise must be asked for again on readings
                 if previous is None:

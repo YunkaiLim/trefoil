@@ -114,3 +114,14 @@ def test_a_scaled_lane_whose_group_reports_no_parallel_gets_its_cap(root, clock)
     assert result.errors == ()
     assert ["parallel", "--group", "agents", "2"] in calls
 
+
+def test_a_saved_scaled_cap_that_no_band_sets_is_not_trusted(root, clock):
+    pueue = FakePueue(clock, {"agents": 2})
+    (root / ".trefoil").mkdir()
+    (root / ".trefoil" / "governor_scale.json").write_text('{"run": {"codex": 0}}', encoding="utf-8")
+    pueue.add(1, root=root)
+    gov = scaled(root, clock, pueue, Machine(ram_free=14000), lanes=LANES)  # between the two bands
+    result = gov.tick("run")
+    assert result.errors == ()
+    assert result.decision(1).action == RELEASE
+    assert gov._scale_caps["run"]["codex"] == 1  # the lowest band cap, the safe start
