@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from trefoil.config import STATE_DIR
+
 SCHEMA_VERSION = 3
 
 _SCHEMA = """
@@ -112,6 +114,14 @@ def connect(path: Path) -> sqlite3.Connection:
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.parent.name == STATE_DIR:
+        ignore = path.parent / ".gitignore"
+        if not ignore.exists():
+            try:
+                with ignore.open("x", encoding="utf-8") as stream:
+                    stream.write("*\n")
+            except FileExistsError:  # another worker created it
+                pass
     conn = sqlite3.connect(path, timeout=30.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")

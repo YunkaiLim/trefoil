@@ -333,3 +333,27 @@ def test_finish_and_usage_rollback_together(config, monkeypatch):
     monkeypatch.setattr(outcomes, "insert", original)
     finished = worker._finish(running, DONE, {}, [])
     assert outcomes.list_outcomes(config.db_path)[0].finished_at == finished.finished_at
+
+
+def test_b2_noignore(root, config):
+    from conftest import init_git
+    import shutil
+    if not shutil.which("git"):
+        import pytest
+        pytest.skip("needs git")
+    init_git(root)
+
+    def write(request):
+        (root / "src").mkdir()
+        (root / "src/a.txt").write_text("ok")
+        return "done"
+
+    worker, queue, _ = worker_for(config, {"claude": FakeAdapter("claude", write)})
+    job = queue.submit(make_card(done_when="- file_exists: src/a.txt\n- diff_paths: ['src/**']"), role="r")
+    assert worker.run().finished == {job.id: DONE}
+    ignore = config.state_dir / ".gitignore"
+    assert ignore.read_text().strip() == "*"
+    ignore.write_text("# custom")
+    from trefoil.gitutil import changed_paths, head_commit
+    assert changed_paths(root, head_commit(root)) == (["src/a.txt"], "")
+    assert queue.get(job.id).state == DONE and ignore.read_text() == "# custom"

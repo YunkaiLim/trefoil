@@ -256,7 +256,7 @@ class Worker:
             self._finish(job, FAILED, result_doc, None, result.final_text)
             return FAILED
 
-        gate = evaluate(job.card.done_when, GateContext(root=root, start_commit=start_commit))
+        gate = evaluate(job.card.done_when, GateContext(root=root, start_commit=start_commit, state_dir=self.config.state_dir))
         (job_dir / "evidence.json").write_text(json.dumps(gate.to_list(), indent=2), encoding="utf-8")
         state = DONE if gate.passed else NEEDS_WORK
         finished = self._finish(job, state, result_doc, gate.to_list(), result.final_text)

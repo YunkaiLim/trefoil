@@ -31,7 +31,7 @@ Trefoil is one Python package (`src/trefoil`) with one console entry point (`tre
    + outcome record + handoff packet (+ submit handoff_to card)
 ```
 
-State lives in a per-project directory, `.trefoil/` (already git-ignored):
+Trefoil stores project state under .trefoil/. Opening the database creates .trefoil/.gitignore containing * unless one already exists. Diff checks also exclude this directory.
 
 | Path | Content |
 | --- | --- |

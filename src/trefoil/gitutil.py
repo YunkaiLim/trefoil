@@ -8,6 +8,8 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
+from trefoil.config import STATE_DIR
+
 
 def git(root: Path, *args: str, timeout: float = 60.0) -> tuple[int, str]:
     """Run ``git`` in ``root``. Returns ``(exit code, stdout)``; ``(-1, reason)`` when git cannot run."""
@@ -35,7 +37,7 @@ def head_commit(root: Path) -> str | None:
     return out.strip() if code == 0 and out.strip() else None
 
 
-def changed_paths(root: Path, base: str) -> tuple[list[str] | None, str]:
+def changed_paths(root: Path, base: str, state_dir: Path | None = None) -> tuple[list[str] | None, str]:
     """Paths that differ from ``base`` in the working tree, plus untracked files.
 
     Returns ``(paths, "")`` or ``(None, reason)``.
@@ -47,7 +49,8 @@ def changed_paths(root: Path, base: str) -> tuple[list[str] | None, str]:
     if code != 0:
         return None, f"git ls-files failed: {untracked.strip() or 'unknown error'}"
     paths = {item for item in (diff + untracked).split("\0") if item}
-    return sorted(paths), ""
+    state = state_dir or root / STATE_DIR
+    return sorted(p for p in paths if not (root / p).is_relative_to(state)), ""
 
 
 def project_files(root: Path, ignore: Sequence[str] = ()) -> list[str]:

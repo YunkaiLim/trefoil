@@ -32,6 +32,7 @@ _IMAGE_SIGNATURES = (
 class GateContext:
     root: Path  # relative paths in checks resolve against this
     start_commit: str | None = None  # git HEAD when the job started
+    state_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -168,7 +169,7 @@ def _diff_paths(spec: dict[str, Any], ctx: GateContext) -> tuple[bool, str]:
     base = spec.get("base") or ctx.start_commit
     if not base:
         return False, "no base revision: the project was not a git repository with a commit when the job started"
-    paths, problem = changed_paths(ctx.root, base)
+    paths, problem = changed_paths(ctx.root, base, ctx.state_dir)
     if paths is None:
         return False, problem
     patterns = [glob_to_regex(glob) for glob in spec["allowed"]]
