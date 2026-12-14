@@ -217,6 +217,14 @@ dir = ".trefoil/reports"
 first_window_hours = 24             # the first report covers this much; later ones start at the previous report
 list_limit = 30                     # lines per list in the Markdown report, then "and N more" (0 = no limit)
 # hook = ["notify-tool", "--file", "{path}"]   # run with the report path; no shell
+# Memory danger lines (GOVERNOR.md 8.11): when one is crossed, gov shadow/run writes an alert
+# (alert-*.md next to the reports, and the hook above) naming the largest processes and the
+# queue task that owns each. It never stops or signals a process. 0 = off.
+danger_ram_free_mb = 6000           # alert when free RAM is below this
+danger_commit_percent = 85          # alert when the commit charge reaches this percent of the commit limit
+danger_vram_free_mb = 0             # alert when the GPU with the least free VRAM is below this
+danger_cooldown_minutes = 30        # at most one alert this often while the danger lasts
+danger_top = 5                      # processes listed, largest working set first
 
 [quick]
 time_box_minutes = 120

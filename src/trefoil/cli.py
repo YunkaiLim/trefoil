@@ -38,6 +38,8 @@ class Services:
     sleep: Callable[[float], None] | None = None  # between governor ticks (default: time.sleep)
     ask: Callable[[str], str] | None = None  # reads one line the user types after a prompt (default: input)
     interactive: Callable[[], bool] | None = None  # whether a person is at the terminal (default: stdin is a TTY)
+    processes: Callable[[], Sequence[Any]] | None = None  # the process table for memory alerts (default: psutil)
+    commit_percent: Callable[[], float | None] | None = None  # system commit charge in percent (default: danger.commit_percent)
 
 
 def _ask_on_terminal(question: str) -> bool:

@@ -286,3 +286,27 @@ scale = [
 - **Run mode** sets the mapped queue group's parallel to the cap. A lower cap only stops new starts: running tasks go on, nothing is paused or stopped (D35). The parallel is raised again only where the scaling lowered it, and never above the group's own value from before (an owner's lower limit stays, unless `[governor] raise_parallel = true`). If the owner changes the group's parallel meanwhile, that value counts as the owner's from then on. A scaled lane's group is left out of the first-tick `max_parallel` adjustment (8.1); the scaling does it.
 - **Shadow mode** works out and logs the same caps and holds, and changes nothing in the queue.
 - **Record.** Each change is one decision-log line, `event: scale` with the lane, the previous and new cap, `max_parallel`, the reason, the averaged reading and the window it was averaged over (`average_ticks` readings spanning `average_span_s` seconds); a raise also gives how long it waited (`raise_after_s`, and "has been for N s" in the reason). `gov status` shows each scaled lane's current cap and why (`lane_caps` in `--json`); the report lists the changes since the last report under "Lane caps". The current caps are kept per mode in `.trefoil/governor_scale.json`, so a restart between bands keeps the cap it had.
+
+### 8.11 Memory danger alerts
+
+The hardware limits in `[hardware.thresholds]` already stop new releases when memory runs short. A danger line also tells the owner who is using the memory (code: `trefoil.danger`):
+
+```toml
+[report]
+danger_ram_free_mb = 6000        # free RAM below this
+danger_commit_percent = 85       # commit charge at or above this percent of the commit limit
+danger_vram_free_mb = 0          # free VRAM (the GPU with the least free) below this; 0 = off
+danger_cooldown_minutes = 30
+danger_top = 5
+```
+
+After each tick of `gov shadow` or `gov run`, a crossed line writes `alert-<time>.md` and `.json` in the report folder and runs the report hook with its path, like a report. The alert lists:
+
+- each line that was crossed, with the reading;
+- the `danger_top` processes by working set (psutil's `rss`, which is the working set on Windows), each with its owner: `task #N` when the process is the queue task's own (its command line holds the task's command or its task folder) or runs under it, `task #N (via lock NAME)` or `lock NAME` when it is the pid in a held lock file, else `unknown`. Command lines are compared without case, `.exe`, quotes, and with `\` read as `/`, so the same task matches on Windows and Linux;
+- what Trefoil is doing: how many tasks the last tick held for a hardware limit, and that it does not stop, pause or signal any process (D35);
+- what the owner could do: check the named tasks (and stop one themselves if it is stuck), close large processes outside the queue, lower `max_parallel` or add `[lanes.X.scale]` bands (8.10).
+
+There is at most one alert per `danger_cooldown_minutes` while the danger lasts, and a new crossing inside that time does not alert again. The time of the last alert is kept in `.trefoil/danger_state.json`, so a restart does not repeat it. The process table is read only when an alert is due.
+
+Commit charge: on Linux `Committed_AS` of `CommitLimit` in `/proc/meminfo`; elsewhere RAM in use plus page file in use, of RAM plus page file, from psutil (close to the Windows commit charge). When it cannot be read, that line is not checked.
