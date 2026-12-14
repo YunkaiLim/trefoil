@@ -28,6 +28,7 @@ from typing import Any, Protocol
 
 import yaml
 
+from trefoil import ordering
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
 from trefoil.config import STATE_DIR, Config, ConfigError, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
@@ -54,6 +55,8 @@ LOG_FILE = "governor.jsonl"
 SEEN_FILE = "governor_seen.json"  # finished tasks whose outcome run mode already handled
 SHADOW_SEEN_FILE = "governor_seen.shadow.json"  # the same for shadow mode, so shadow never uses up run's outcomes
 RESUMED_FILE = "governor_resumed.json"  # paused_by_governor ids already resumed once; never resumed again
+SUCCEEDED_FILE = "governor_succeeded.json"  # tasks seen ending with success, for `after` once the queue cleaned them
+SUCCEEDED_KEEP = 5000  # the newest entries kept in SUCCEEDED_FILE
 HOLDS_READ_LIMIT = 2 * 1024 * 1024  # bytes of the decision log read to restore lane holds at start
 EFFORT_FILE = "EFFORT.txt"
 EFFORT_REASON_FILE = "EFFORT_REASON.txt"
@@ -112,6 +115,7 @@ class GovernorSettings:
     log_lines: int = DEFAULT_LOG_LINES  # lines of a finished task's queue log read to classify it (0 = none)
     raise_parallel: bool = False  # run mode may also raise a group's parallel up to the lane cap (else only lower it)
     takeover_agreement_min: float = DEFAULT_TAKEOVER_AGREEMENT_MIN  # percent shadow must agree before `gov agreement` says ready
+    order_file: str = ""  # TOML or JSON list of task ids or card ids released first, relative to the project root
 
 
 def governor_settings_from_table(
@@ -132,6 +136,7 @@ def governor_settings_from_table(
         log_lines = 200            # lines of a finished task's queue log read to classify it
         raise_parallel = false     # true: run mode may raise a group's parallel up to the lane cap
         takeover_agreement_min = 95   # percent of shadow decisions that must match reality (`gov agreement`)
+        order_file = ""            # "release-order.toml": order = [12, "level-07"]; listed tasks go first, unlisted = "hold" or "after"
 
         [governor.groups]          # external group -> Trefoil lane
         agents = "codex"
@@ -149,7 +154,7 @@ def governor_settings_from_table(
     problems: list[str] = []
     known = {"groups", "folder_pattern", "brief_files", "infer", "warmup_seconds", "stash_held_queued", "paused_by_governor",
              "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel",
-             "takeover_agreement_min"}
+             "takeover_agreement_min", "order_file"}
     for key in table:
         if key not in known:
             problems.append(f"[governor] unknown key {key!r}")
@@ -229,6 +234,13 @@ def governor_settings_from_table(
     if not _is_number(takeover) or not math.isfinite(takeover) or not 0 <= takeover <= 100:
         problems.append("[governor] takeover_agreement_min must be a percentage from 0 to 100")
         takeover = DEFAULT_TAKEOVER_AGREEMENT_MIN
+    order_file = table.get("order_file", "")
+    if not isinstance(order_file, str):
+        problems.append("[governor] order_file must be a path to a TOML or JSON file")
+        order_file = ""
+    elif order_file.strip() and Path(order_file.strip()).suffix.lower() not in (".toml", ".json"):
+        problems.append("[governor] order_file must end in .toml or .json")
+        order_file = ""
 
     if problems:
         raise ConfigError(problems)
@@ -248,6 +260,7 @@ def governor_settings_from_table(
         log_lines=log_lines,
         raise_parallel=raise_parallel,
         takeover_agreement_min=float(takeover),
+        order_file=order_file.strip(),
     )
 
 
@@ -339,6 +352,8 @@ class TaskProfile:
     brief_file: str = ""  # its name in the task folder
     card: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))  # the brief's front matter
     problem: str = ""  # why the governor cannot judge the task (its folder is missing or unreadable); it is held
+    after: tuple[str, ...] = ()  # tasks it waits for (ids as "12", or card ids, labels, folder names): AFTER.txt or card
+    card_id: str = ""  # the card's `id` in its front matter
 
     @property
     def demands(self) -> Demands:
@@ -384,7 +399,7 @@ def profile(
     notes: list[str] = []
     lane = settings.groups.get(task.group)
     folder = find_folder(task, settings.folder_pattern)
-    effort_line = resources_lines = None
+    effort_line = resources_lines = after_text = None
     brief_name, brief_text = "", ""
     problem = ""
     if folder is None:
@@ -396,6 +411,7 @@ def profile(
     else:
         effort_line = _first_line(_read_text(folder / EFFORT_FILE, notes))
         resources_lines = _lines(_read_text(folder / RESOURCES_FILE, notes))
+        after_text = _read_text(folder / ordering.AFTER_FILE, notes)
         for name in settings.brief_files:
             text = _read_text(folder / name, notes)
             if text is not None:
@@ -430,6 +446,15 @@ def profile(
     for rule in matching:
         tags.extend(rule.tags)
 
+    if after_text is not None:
+        after = ordering.parse_after(ordering.after_lines(after_text), ordering.AFTER_FILE, notes)
+    elif "after" in front:
+        raw_after = front["after"] if isinstance(front["after"], list) else [front["after"]]
+        after = ordering.parse_after(raw_after, f"{brief_name} front matter", notes)
+    else:
+        after = ()
+    card_id = front.get("id") if isinstance(front.get("id"), (str, int)) and not isinstance(front.get("id"), bool) else ""
+
     seat = front.get("seat")
     if seat is not None and seat not in SEATS:
         notes.append(f"seat {seat!r} in {brief_name} is not one of: {', '.join(SEATS)}")
@@ -452,6 +477,8 @@ def profile(
         brief_file=brief_name,
         card=MappingProxyType(dict(front)),
         problem=problem,
+        after=after,
+        card_id=str(card_id).strip(),
     )
 
 
@@ -771,6 +798,8 @@ class Governor:
         self.seen_path = self.log_path.parent / SEEN_FILE
         self.shadow_seen_path = self.log_path.parent / SHADOW_SEEN_FILE
         self.resumed_path = self.log_path.parent / RESUMED_FILE
+        self.succeeded_path = self.log_path.parent / SUCCEEDED_FILE
+        self._succeeded: dict[str, str] | None = None  # task id -> end time of tasks seen ending with success
         self._seen: dict[str, dict[str, str]] = {}  # mode -> task id -> end time of finished tasks already handled
         self._lane_holds: dict[str, tuple[datetime, str]] = {}  # lane -> (until, why), from finished tasks
         self._holds_restored = False
@@ -846,7 +875,9 @@ class Governor:
         profiles = {task.id: self._safe_profile(task) for task in tasks if task.status not in (DONE,)}
         self._forget_started(by_id, now)
         outcomes = self._finished(tasks, mode, now, errors)
+        self._note_succeeded(tasks)
         tick = _TickState(self, now, by_id, profiles, groups)
+        tick.order = self._ordering(tasks, profiles, notes)
         shared = (tuple(tasks), MappingProxyType(dict(locks)), MappingProxyType(dict(groups)), MappingProxyType(profiles),
                   tuple(task.id for task in tasks if task.status == RUNNING))
 
@@ -870,7 +901,7 @@ class Governor:
         candidates = self._ordered(
             [task for task in governed
              if task.status in (STASHED, QUEUED) or (task.status == PAUSED and self._may_resume(task))],
-            profiles, now, notes,
+            profiles, now, notes, tick.order.positions,
         )
         # a paused task the governor may resume goes before any new release: it was admitted already
         candidates = [task for task in candidates if task.status == PAUSED] + [
@@ -915,9 +946,18 @@ class Governor:
         return result
 
     def _ordered(self, candidates: list[ExternalTask], profiles: Mapping[int, TaskProfile], now: datetime,
-                 notes: list[str]) -> list[ExternalTask]:
+                 notes: list[str], positions: Mapping[int, int] | None = None) -> list[ExternalTask]:
         """Candidates by priority, then id; or in the order the ``order`` hook gives (the
-        planner's quota-aware order). Ids the hook leaves out keep their place after it."""
+        planner's quota-aware order). Ids the hook leaves out keep their place after it.
+        Tasks the order file lists come first, in its order (``positions``)."""
+        ordered = self._planned(candidates, profiles, now, notes)
+        if not positions:
+            return ordered
+        listed = sorted((task for task in ordered if task.id in positions), key=lambda task: positions[task.id])
+        return listed + [task for task in ordered if task.id not in positions]
+
+    def _planned(self, candidates: list[ExternalTask], profiles: Mapping[int, TaskProfile], now: datetime,
+                 notes: list[str]) -> list[ExternalTask]:
         default = sorted(candidates, key=lambda task: (-task.priority, task.id))
         if self.order is None or not candidates:
             return default
@@ -958,6 +998,16 @@ class Governor:
             ), notes=tuple(notes))
         if paused and not self._may_resume(task):
             return replace(base, reasons=(self.left_alone_reason(task),), notes=tuple(notes))
+        if task.id in tick.order.positions:
+            notes.append(f"order position {tick.order.positions[task.id]} of {tick.order.size} ({tick.order.source})")
+        cycle = None if paused else tick.order.cycles.get(task.id)
+        if cycle is not None:
+            return replace(base, reasons=(
+                f"after: cycle {ordering.describe_cycle(cycle)}; none of these is released until an AFTER.txt or a "
+                f"card's after list on the cycle changes",), notes=tuple(notes))
+        unlisted = None if paused else self._unlisted_reason(task, tick)
+        if unlisted is not None:
+            return replace(base, action=HOLD, reasons=(unlisted,), notes=tuple(notes))
         if paused:
             # admitted before it was paused: the admission checks (guards, dependencies, the brief)
             # are not run again; only what resuming changes now is checked (caps, hardware, locks)
@@ -1000,6 +1050,7 @@ class Governor:
                 slot_counts.append(f"group {task.group} runs {in_group} of its {group.parallel} parallel tasks")
         if not paused:
             reasons.extend(tick.dependency_reasons(task))
+            reasons.extend(self._after_reasons(task, tick))
         slot_counts.extend(cap_reasons(tick.view(task), tick.views_except(task.id), self.config, tick.now, tick.finished_runs))
         if lane in tick.released_lanes:
             slot_counts.append(f"lane {lane} already released task {tick.released_lanes[lane]} in this pass")
@@ -1044,6 +1095,122 @@ class Governor:
             return replace(base, action=HOLD, reasons=tuple(reasons), notes=tuple(notes))
         tick.released_lanes[lane] = task.id
         return replace(base, action=RELEASE, via=_RELEASE_VIA[task.status], notes=tuple(notes))
+
+    # -- order file and `after` ----------------------------------------------------
+
+    def _ordering(self, tasks: Sequence[ExternalTask], profiles: Mapping[int, TaskProfile],
+                  notes: list[str]) -> _Ordering:
+        """This tick's names for tasks, their resolved ``after`` lists, cycles and order positions."""
+        aliases = ordering.Aliases()
+        for task in tasks:
+            aliases.add(task.label, task.id)
+            folder = find_folder(task, self.settings.folder_pattern)
+            if folder is not None:
+                aliases.add(folder.name, task.id)
+            task_profile = profiles.get(task.id)
+            if task_profile is not None:
+                aliases.add(task_profile.card_id, task.id)
+        ids = [task.id for task in tasks]
+        resolved: dict[int, list[tuple[str, int | None, str]]] = {}
+        edges: dict[int, list[int]] = {}
+        for task in tasks:
+            task_profile = profiles.get(task.id)
+            if task.status == DONE or task_profile is None or not task_profile.after:
+                continue
+            entries = []
+            for entry in task_profile.after:
+                dep, problem = aliases.resolve(entry, ids)
+                entries.append((entry, dep, problem))
+            resolved[task.id] = entries
+            edges[task.id] = [dep for _, dep, _ in entries if dep is not None]
+        result = _Ordering(resolved=resolved, cycles=ordering.find_cycles(edges))
+        if self.settings.order_file:
+            path = Path(self.settings.order_file)
+            path = path if path.is_absolute() else self.config.root / path
+            result.source = self.settings.order_file
+            try:
+                order_file = ordering.read_order_file(path)
+            except ordering.OrderError as exc:
+                notes.append(f"{exc}; the usual order is used")
+                return result
+            entries = order_file.entries
+            result.unlisted = order_file.unlisted
+            position = 0
+            for entry in entries:
+                dep, problem = aliases.resolve(entry, ids)
+                if dep is None or dep not in ids:
+                    if problem and "more than one" in problem:
+                        notes.append(f"order file: {problem}")
+                    continue  # a task that is gone, or a card that is not queued yet
+                if dep not in result.positions:
+                    position += 1
+                    result.positions[dep] = position
+            result.size = len(entries)
+        return result
+
+    @staticmethod
+    def _unlisted_reason(task: ExternalTask, tick: _TickState) -> str | None:
+        """Why a candidate the order file does not list is held, or None. A paused task was
+        admitted before and is not asked again."""
+        order = tick.order
+        if not order.unlisted or task.id in order.positions:
+            return None
+        if order.unlisted == ordering.UNLISTED_HOLD:
+            return f"not in the order file ({order.source}); unlisted tasks are held (unlisted = \"hold\")"
+        waiting = sorted((task_id for task_id in order.positions
+                          if task_id not in tick.started_ids
+                          and (listed := tick.by_id.get(task_id)) is not None and listed.status in (QUEUED, STASHED)),
+                         key=lambda task_id: order.positions[task_id])
+        if not waiting:
+            return None
+        named = ", ".join(f"#{task_id}" for task_id in waiting[:5]) + (" ..." if len(waiting) > 5 else "")
+        return (f"not in the order file ({order.source}); released after every listed task, and {named} "
+                f"{'has' if len(waiting) == 1 else 'have'} not started yet (unlisted = \"after\")")
+
+    def _after_reasons(self, task: ExternalTask, tick: _TickState) -> list[str]:
+        reasons = []
+        succeeded = self._load_succeeded()
+        for entry, dep, problem in tick.order.resolved.get(task.id, ()):
+            if dep is None:
+                reasons.append(f"after: {problem}")
+                continue
+            other = tick.by_id.get(dep)
+            if other is None:
+                if str(dep) not in succeeded:
+                    reasons.append(f"waiting for #{dep}: it is not in the queue and no record shows that it succeeded "
+                                   f"(take it out of the after list if it is done)")
+            elif other.status != DONE:
+                reasons.append(f"waiting for #{dep} ({other.describe()})")
+            elif not other.succeeded:
+                reasons.append(f"waiting: #{dep} failed ({other.describe()}); it stays held until #{dep} succeeds or "
+                               f"leaves its after list")
+        return reasons
+
+    def _load_succeeded(self) -> dict[str, str]:
+        if self._succeeded is None:
+            data = _read_json(self.succeeded_path)
+            raw = data.get("succeeded") if isinstance(data, Mapping) else None
+            self._succeeded = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, Mapping) else {}
+        return self._succeeded
+
+    def _note_succeeded(self, tasks: Sequence[ExternalTask]) -> None:
+        """Remember tasks that ended with success, so an ``after`` on them still holds once the
+        queue has cleaned them away. A task id the queue reuses for new work is read live."""
+        succeeded = self._load_succeeded()
+        changed = False
+        for task in tasks:
+            key = str(task.id)
+            end = to_iso(task.end) if task.end else ""
+            if task.succeeded and succeeded.get(key) != end:
+                succeeded[key] = end
+                changed = True
+            elif not task.succeeded and key in succeeded:
+                del succeeded[key]  # the id now belongs to other work
+                changed = True
+        if changed and self.record:
+            newest = sorted(succeeded.items(), key=lambda item: item[1])[-SUCCEEDED_KEEP:]
+            self._succeeded = dict(newest)
+            self._save_json(self.succeeded_path, {"succeeded": self._succeeded})
 
     def _guards(self, task: ExternalTask, task_profile: TaskProfile, snapshot: GovernorSnapshot) -> list[tuple[str, str]]:
         if self.guard_eval is None:
@@ -1415,6 +1582,18 @@ def reading_changed(old: Mapping[str, Any] | None, new: Mapping[str, Any]) -> bo
                for index in new_gpus)
 
 
+@dataclass
+class _Ordering:
+    """The order file's positions and the resolved ``after`` lists of one tick."""
+
+    resolved: dict[int, list[tuple[str, int | None, str]]] = field(default_factory=dict)  # task -> (entry, id, problem)
+    cycles: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    positions: dict[int, int] = field(default_factory=dict)  # task id -> 1-based place in the order file
+    size: int = 0
+    source: str = ""
+    unlisted: str = ""  # the order file's rule for candidates it does not list; empty: no order file in use
+
+
 class _TickState:
     """What one tick has counted so far: running and starting tasks, including the ones
     it released itself, so later candidates in the same tick see them. Everything is keyed
@@ -1434,6 +1613,7 @@ class _TickState:
         self.profiles = profiles
         self.groups = groups
         self.released_lanes: dict[str, int] = {}
+        self.order = _Ordering()
         self.started_ids: list[int] = []  # released in this pass (both modes)
         self.waiting_resume: dict[str, list[int]] = {}  # lane -> paused tasks to resume before any new release
         self._occupying: dict[int, Demands] = {}  # slots and locks in use, with the memory still to come

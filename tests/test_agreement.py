@@ -230,6 +230,9 @@ def test_run_mode_lines_and_unreadable_times_are_ignored():
     (["slot engine is full (1 of 1 in use)", "free RAM 100 MB is below the 4000 MB minimum"], agreement.HARDWARE, True),
     (["no hardware reading; nothing is released without one"], "hardware reading missing", False),
     (["refused by a guard: time-box-required: no time box"], "guard", False),
+    (['not in the order file (release-order.toml); unlisted tasks are held (unlisted = "hold")'],
+     "release order or after", False),
+    (["waiting for #12 (Running)"], "release order or after", False),
     (["waiting for something new"], "other", False),
 ])
 def test_reason_groups(reasons, group, unsafe):
