@@ -47,7 +47,7 @@ Rules:
 - Lane: `[governor.groups]` maps an external group to a lane.
 - Folder: the task directory, found by a configurable regex over the command line; the first capture group that matched is the folder. The default reads `--task-dir "a path with spaces"`, `--task-dir 'quoted'` and `--task-dir bare/path`. A governed task whose command names a folder that does not exist is held with that reason.
 - Effort: `EFFORT.txt` in the folder, else the card front matter, else `effort.tier()` through the planner (section 8.2).
-- Resources: `RESOURCES.txt` (one per line) or card field `resources`, else inferred by `[governor.infer]` regex rules over the brief (for example a brief that mentions the engine lock helper needs `engine`).
+- Resources: `RESOURCES.txt` (one per line) or card field `resources`, else inferred by `[governor.infer]` regex rules over the brief (for example a brief that mentions the engine lock helper needs `engine`). Every matching rule adds its resources; an amount (`ram_mb`, `vram_mb`) given more than once takes the larger value, the conservative reading, and the profile note says so.
 
 ## 3. Resources and locks (G6, G7)
 

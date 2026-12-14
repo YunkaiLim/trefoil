@@ -486,21 +486,33 @@ def _effort(
 
 
 def _normalized(entries: Iterable[Any], source: str, notes: list[str]) -> tuple[str, ...]:
+    """Resource entries in ``kind:value`` form, each once. An amount (``ram_mb``, ``vram_mb``)
+    given more than once, by two ``[governor.infer]`` rules for example, takes the larger
+    value: the conservative reading of what the task needs."""
     result: list[str] = []
     seen: set[str] = set()
+    amounts: dict[str, list[tuple[float, str]]] = {}
     for item in entries:
         try:
             kind, value = parse_resource(item)
         except ValueError as exc:
             notes.append(f"{source}: {exc}")
             continue
-        key = kind if kind in ("ram_mb", "vram_mb") else f"{kind}:{value}"
-        if key in seen:
-            if kind in ("ram_mb", "vram_mb"):
-                notes.append(f"{source}: {kind} is given more than once; the first value is used")
+        if kind in ("ram_mb", "vram_mb"):
+            if kind not in amounts:
+                result.append(kind)  # its place in the list; the value is chosen below
+            amounts.setdefault(kind, []).append((float(value), value))
             continue
-        seen.add(key)
-        result.append(f"{kind}:{value}")
+        key = f"{kind}:{value}"
+        if key not in seen:
+            seen.add(key)
+            result.append(key)
+    for kind, values in amounts.items():
+        larger = max(values)[1]
+        result[result.index(kind)] = f"{kind}:{larger}"
+        if len({amount for amount, _ in values}) > 1:
+            notes.append(f"{source}: {kind} is given more than once ({', '.join(text for _, text in values)}); "
+                         f"the larger value, {larger}, is used (conservative)")
     return tuple(result)
 
 

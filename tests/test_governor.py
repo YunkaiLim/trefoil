@@ -556,6 +556,20 @@ def test_profile_falls_back_to_card_then_inference_then_planner(root):
     assert plain.estimate_minutes == 15.0
 
 
+def test_two_infer_rules_with_the_same_amount_take_the_larger_value(root):
+    config = make_config(root)
+    rules = [{"pattern": "(?i)engine", "resources": ["ram_mb:4000", "slot:engine"]},
+             {"pattern": "(?i)render", "resources": ["slot:gpu-heavy", "vram_mb:4000", "ram_mb:6000", "slot:engine"]},
+             {"pattern": "(?i)bake", "resources": ["vram_mb:4000"]}]
+    settings = governor_settings_from_table({"groups": {"agents": "codex"}, "infer": rules}, config)
+    folder(root, "both", brief="Open the engine, render the hero shot, bake the lights.\n")
+    found = profile(ExternalTask(1, "agents", "Stashed", command="x --task-dir work/both", path=str(root)), config, settings)
+    assert found.resources == ("ram_mb:6000", "slot:engine", "slot:gpu-heavy", "vram_mb:4000")
+    assert found.notes == ("[governor.infer]: ram_mb is given more than once (4000, 6000); the larger value, 6000, is used "
+                           "(conservative)",)  # the same vram_mb twice needs no note
+    assert found.demands.ram_mb == 6000.0
+
+
 def test_profile_without_a_folder_still_has_a_lane_and_says_why(root):
     config = make_config(root)
     settings = governor_settings_from_table({"groups": {"agents": "codex"}}, config)

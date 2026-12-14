@@ -72,7 +72,8 @@ agents = "codex"
 writers = "claude"
 research = "gemini"
 
-[[governor.infer]]                  # resources for tasks whose folder has no RESOURCES.txt
+[[governor.infer]]                  # resources for tasks whose folder has no RESOURCES.txt; every matching
+                                    # rule adds its own, and an amount two rules give takes the larger value
 pattern = "(?i)engine lock|game engine"
 resources = ["slot:engine", "lock:engine", "ram_mb:8000"]
 tags = ["engine"]
