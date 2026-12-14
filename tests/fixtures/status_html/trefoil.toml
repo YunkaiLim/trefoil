@@ -1,0 +1,35 @@
+# Synthetic configuration for the status page snapshot (tests/test_status_html.py).
+
+[accounts.team]
+max_parallel = 2
+
+[lanes.codex]
+adapter = "codex"
+max_parallel = 2
+
+[lanes.codex.quota]
+window_minutes = 300
+anchor = "2026-01-05T10:00:00+00:00"
+budget_minutes = 240
+
+[lanes.claude]
+adapter = "claude"
+max_parallel = 1
+account = "team"
+
+[governor.groups]
+agents = "codex"
+writers = "claude"
+
+[hardware.thresholds]
+cpu_percent = 0
+cpu_avg_percent_max = 85
+ram_free_mb_min = 8192
+gpu_vram_used_mb_max = 6000
+
+[effort]
+default = "medium"
+
+[effort.lanes.claude]
+max_effort = "high"
+max_effort_until = "2026-01-06T00:00:00+00:00"

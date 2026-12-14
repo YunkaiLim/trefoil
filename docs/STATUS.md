@@ -59,3 +59,12 @@ Windows 11, CPython 3.12, pytest 9, run with `uv run --no-sync python -m pytest 
 - The effort streak is counted from the decision log (`[guards] effort_streak_at = "release"`). Moving or deleting `.trefoil/governor.jsonl` resets it; set `"submit"` when the owner's submit tool enforces the rule.
 - The first report covers the last `[report] first_window_hours`; `trefoil report --all` still lists everything on record. A daemon restart that resets parallel shows as a note every tick; restart `gov run` to re-apply the caps. A group parallel below the lane cap is left alone unless `raise_parallel = true`.
 - Keep test scratch folders outside enclosing Git repositories, or set `GIT_CEILING_DIRECTORIES`; otherwise Git can find a parent repository and break listing-based tests.
+
+## 2026-12-14 addendum: status page (issue #9, `duet/9-status-html`)
+
+A short section instead of a full rewrite, because several branches change this file at once; fold it into the next full handoff.
+
+- **Done.** `trefoil gov status --html FILE [--hours H] [--utc]` writes one self-contained page (`trefoil.statuspage`, `trefoil.cli_status`): lanes with caps, account caps and scaled caps (from `scale` log lines, when lane scaling exists), per-lane counts, held tasks with reasons, hardware trend as inline SVG with the absolute limits, quota windows, dated effort caps, lane holds, full power, last record and last report. `gov shadow` and `gov run` now store one hardware reading per tick in `.trefoil/hardware.jsonl` (`trefoil.hardware.history.RecordingBackend`, wrapped in `cli_gov._governor`; `gov explain` stores nothing).
+- **Evidence.** Snapshot test `tests/test_status_html.py` against `tests/fixtures/status_html/expected.html`, renderer and history tests in `tests/test_statuspage.py`; see the PR for counts.
+- **Not done.** No screenshot: there is no browser where this was built. The page was never opened on a phone.
+- **Pitfalls.** The trend starts empty: readings are stored only while `gov shadow` or `gov run` runs. Times on the page are in this computer's zone unless `--utc`.
