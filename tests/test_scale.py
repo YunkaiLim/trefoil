@@ -97,6 +97,16 @@ def test_bands_are_read_and_checked(root):
         make_config(root, lanes={"codex": {"max_parallel": 2, "scale": []}})
 
 
+def test_raise_after_s_defaults_to_600_and_is_checked(root):
+    assert make_config(root, lanes=LANES).lane("codex").scale.raise_after_s == 600
+    quick = make_config(root, lanes={"codex": {"max_parallel": 2, "scale": {"bands": BANDS, "raise_after_s": 0}}})
+    assert quick.lane("codex").scale.raise_after_s == 0
+    for bad in (-1, 86401, True, "600"):
+        problems: list[str] = []
+        assert parse_scale({"bands": BANDS, "raise_after_s": bad}, "[lanes.x.scale]", 2, problems) is None
+        assert problems == ["[lanes.x.scale] raise_after_s must be a number of seconds from 0 to 86400"]
+
+
 def test_the_lowest_matching_cap_wins_and_between_bands_keeps_the_current_one():
     lane_scale = LaneScale((ScaleBand(1, "ram_free_mb", "below", 12288.0), ScaleBand(2, "ram_free_mb", "at_least", 16384.0),
                             ScaleBand(1, "vram_free_mb", "below", 4000.0)), 2)
@@ -125,14 +135,16 @@ def test_the_cap_goes_down_on_the_averaged_reading_and_only_stops_new_releases(r
     gov = scaled(root, clock, pueue, machine)
     first = gov.tick("run")
     assert [change.describe() for change in first.scale_changes] == [
-        "lane codex cap starts at 2 (max_parallel 2): averaged free RAM 20000 MB is at least 16384 MB"]
+        "lane codex cap starts at 2 (max_parallel 2): averaged free RAM 20000 MB is at least 16384 MB "
+        "(average of the last 1 reading)"]
     assert pueue.groups["agents"]["parallel_tasks"] == 2
 
     machine.ram_free = 10000
     second, third, fourth = ticks(gov, "run", 3, clock)
     assert second.scale_changes == () and third.scale_changes == ()  # averages 16667 and 13333: not below the band yet
     assert [change.cap for change in fourth.scale_changes] == [1]
-    assert fourth.scale_changes[0].why == "averaged free RAM 10000 MB is below 12288 MB"
+    assert fourth.scale_changes[0].why == "averaged free RAM 10000 MB is below 12288 MB"  # lower fast: at once
+    assert fourth.scale_changes[0].window() == "average of the last 3 readings, 60 s"
     assert "parallel agents 1" in fourth.actions_taken and pueue.groups["agents"]["parallel_tasks"] == 1
     assert [task["status"] for task in pueue.tasks.values()] == ["Running", "Running", "Stashed"]
     assert not any(call[0] in ("pause", "kill", "remove") for call in pueue.calls)
@@ -144,6 +156,7 @@ def test_the_cap_goes_down_on_the_averaged_reading_and_only_stops_new_releases(r
 
     rows = scale_rows(root)
     assert [(row["previous"], row["cap"], row["ram_free_mb"]) for row in rows] == [(None, 2, 20000), (2, 1, 10000)]
+    assert (rows[1]["average_ticks"], rows[1]["average_span_s"]) == (3, 60) and "raise_after_s" not in rows[1]
 
 
 def test_the_cap_comes_back_up_and_the_parallel_is_restored(root, clock, pueue, machine):
@@ -154,11 +167,57 @@ def test_the_cap_comes_back_up_and_the_parallel_is_restored(root, clock, pueue, 
     ticks(gov, "run", 3, clock)
     assert pueue.groups["agents"]["parallel_tasks"] == 1
     machine.ram_free = 24000
-    results = ticks(gov, "run", 3, clock)
-    up = [change for result in results for change in result.scale_changes]
-    assert [(change.previous, change.cap) for change in up] == [(1, 2)]
-    assert pueue.groups["agents"]["parallel_tasks"] == 2
-    assert [result.released for result in results if result.released] == [(2,)]
+    waiting = ticks(gov, "run", 22, clock)  # the average is high from the 2nd tick; 600 s later is the 22nd
+    assert all(result.scale_changes == () for result in waiting[:-1]) and pueue.groups["agents"]["parallel_tasks"] == 2
+    (up,) = waiting[-1].scale_changes
+    assert (up.previous, up.cap, up.raise_after_s) == (1, 2, 600)
+    assert up.why == "averaged free RAM 24000 MB is at least 16384 MB and has been for 600 s (raise_after_s 600)"
+    assert [result.released for result in waiting if result.released] == [(2,)]
+
+
+# A trace of free RAM, one sample a minute (GB): it dips, spikes to 42 GB for a few minutes and dips again.
+TRACE_GB = [15.2, 6.6, 9.4, 6.2, 42.2, 26.2, 23.5, 18.8, 4.7, 7.3, 6.7, 14.0, 35.4, 27.8]
+
+
+def run_trace(root, clock, pueue, machine, raise_after_s):
+    lanes = {"codex": {"max_parallel": 2, "scale": {"bands": BANDS, "raise_after_s": raise_after_s}}}
+    (root / ".trefoil").mkdir(exist_ok=True)
+    (root / ".trefoil" / SCALE_FILE).write_text('{"run": {"codex": 2}}', encoding="utf-8")  # the lane was at 2
+    gov = scaled(root, clock, pueue, machine, lanes=lanes)
+    caps = []
+    for gb in TRACE_GB:
+        machine.ram_free = gb * 1024
+        gov.tick("run")
+        caps.append(pueue.groups["agents"]["parallel_tasks"])
+        clock.advance(seconds=60)
+    return caps
+
+
+def test_on_a_real_trace_the_cap_drops_at_once_and_a_spike_does_not_raise_it(root, clock, pueue, machine):
+    caps = run_trace(root, clock, pueue, machine, raise_after_s=600)
+    assert caps == [2] + [1] * 13  # down at the 6.6 sample, then held: no flip back on the 42.2 spike
+    rows = scale_rows(root)
+    assert [(row["previous"], row["cap"], row["average_ticks"], row["average_span_s"]) for row in rows] == [(2, 1, 2, 60)]
+
+
+def test_without_the_raise_delay_the_same_trace_flips_back_on_the_spike(root, clock, pueue, machine):
+    caps = run_trace(root, clock, pueue, machine, raise_after_s=0)
+    assert caps[:5] == [2, 1, 1, 1, 2]  # the average of 9.4, 6.2 and 42.2 GB is over 16 GB
+    assert caps.count(2) > 1 and 1 in caps[5:]
+
+
+def test_a_raise_that_stops_being_asked_for_starts_over(root, clock, pueue, machine):
+    lanes = {"codex": {"max_parallel": 2, "scale": {"bands": BANDS, "raise_after_s": 300}}}
+    gov = scaled(root, clock, pueue, machine, lanes=lanes)
+    caps = []
+    # one reading a minute; averages of 3: 12000, 26000 (asked for), 22000, 22667, 14000 (between bands:
+    # no longer asked for), 19333 (asked for again), then 24667 and up
+    for free in [12000, 40000, 14000, 14000, 14000, 30000, 30000, 30000, 30000, 30000, 30000]:
+        machine.ram_free = free
+        gov.tick("run")
+        caps.append(pueue.groups["agents"]["parallel_tasks"])
+        clock.advance(seconds=60)
+    assert caps == [1] * 10 + [2]  # 300 s after the second ask, not after the first
 
 
 def test_between_bands_the_cap_holds_in_both_directions(root, clock, pueue, machine):
@@ -220,6 +279,9 @@ def test_an_owner_change_to_the_parallel_is_not_undone(root, clock, pueue, machi
     assert pueue.groups["agents"]["parallel_tasks"] == 1  # ... which is above the cap, so it is lowered again
     machine.ram_free = 24000
     ticks(gov, "run", 3, clock)
+    assert pueue.groups["agents"]["parallel_tasks"] == 1  # raise slow: not yet
+    clock.advance(seconds=600)
+    gov.tick("run")
     assert pueue.groups["agents"]["parallel_tasks"] == 2
 
 

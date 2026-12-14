@@ -15,6 +15,14 @@ When several bands match, the lowest cap wins. When none matches (between bands)
 cap is kept: that gap is the hysteresis. A cap is never above the lane's ``max_parallel``.
 Measures: ``ram_free_mb`` and ``vram_free_mb`` (the GPU with the least free VRAM).
 
+Lower fast, raise slow: a lower cap applies at the tick it is decided. A higher cap applies only
+after the averaged reading has asked for it on every tick for ``raise_after_s`` seconds (default
+600), so a short spike of free memory does not raise it. The table form sets it::
+
+    [lanes.codex.scale]
+    bands = [ ... ]
+    raise_after_s = 600
+
 This module is pure: the governor averages the readings, keeps the current caps, logs each
 change and applies it to the queue group's parallel in run mode.
 """
@@ -59,10 +67,15 @@ class ScaleDecision:
         return f"averaged {MEASURES[self.band.measure]} {reading:.0f} MB is {self.band.describe().split(' ', 2)[2]}"
 
 
+DEFAULT_RAISE_AFTER_S = 600.0
+MAX_RAISE_AFTER_S = 86400.0
+
+
 @dataclass(frozen=True)
 class LaneScale:
     bands: tuple[ScaleBand, ...]
     max_parallel: int
+    raise_after_s: float = DEFAULT_RAISE_AFTER_S  # a higher cap must be asked for this long before it applies
 
     @property
     def measures(self) -> frozenset[str]:
@@ -82,12 +95,20 @@ class LaneScale:
 
 
 def parse_scale(raw: Any, where: str, max_parallel: int | None, problems: list[str]) -> LaneScale | None:
-    """``scale = [...]`` (or a ``[lanes.X.scale]`` table with ``bands = [...]``). Problems are appended."""
+    """``scale = [...]`` (or a ``[lanes.X.scale]`` table with ``bands = [...]`` and an optional
+    ``raise_after_s``). Problems are appended."""
+    raise_after = DEFAULT_RAISE_AFTER_S
     if isinstance(raw, Mapping):
-        unknown = [key for key in raw if key != "bands"]
+        unknown = [key for key in raw if key not in ("bands", "raise_after_s")]
         if unknown:
-            problems.append(f"{where} unknown key {unknown[0]!r} (use bands = [...])")
+            problems.append(f"{where} unknown key {unknown[0]!r} (use bands = [...] and raise_after_s)")
             return None
+        value = raw.get("raise_after_s", DEFAULT_RAISE_AFTER_S)
+        if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                or not 0 <= value <= MAX_RAISE_AFTER_S):
+            problems.append(f"{where} raise_after_s must be a number of seconds from 0 to {MAX_RAISE_AFTER_S:.0f}")
+            return None
+        raise_after = float(value)
         raw = raw.get("bands")
     if not isinstance(raw, list) or not raw:
         problems.append(f"{where} must be a non-empty list of bands such as {{ ram_free_mb_below = 12288, cap = 1 }}")
@@ -123,4 +144,4 @@ def parse_scale(raw: Any, where: str, max_parallel: int | None, problems: list[s
         bands.append(ScaleBand(cap, measure, side, float(value)))
     if len(problems) > before:
         return None
-    return LaneScale(tuple(bands), max_parallel)
+    return LaneScale(tuple(bands), max_parallel, raise_after)

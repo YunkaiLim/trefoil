@@ -687,14 +687,25 @@ class ScaleChange:
     max_parallel: int
     why: str
     readings: Mapping[str, float | None]
+    average_ticks: int = 1  # how many readings (one per tick) the average was taken over
+    average_span_s: float = 0.0  # from the oldest of those readings to this one
+    raise_after_s: float | None = None  # for a raise: how long the higher cap was asked for first
+
+    def window(self) -> str:
+        span = f", {self.average_span_s:.0f} s" if self.average_span_s else ""
+        return f"average of the last {self.average_ticks} reading{'s' if self.average_ticks != 1 else ''}{span}"
 
     def describe(self) -> str:
         start = "starts at" if self.previous is None else f"{self.previous} ->"
-        return f"lane {self.lane} cap {start} {self.cap} (max_parallel {self.max_parallel}): {self.why}"
+        return f"lane {self.lane} cap {start} {self.cap} (max_parallel {self.max_parallel}): {self.why} ({self.window()})"
 
     def to_dict(self) -> dict[str, Any]:
-        return {"lane": self.lane, "previous": self.previous, "cap": self.cap, "max_parallel": self.max_parallel,
-                "why": self.why, **{key: (round(value) if value is not None else None) for key, value in self.readings.items()}}
+        row = {"lane": self.lane, "previous": self.previous, "cap": self.cap, "max_parallel": self.max_parallel,
+               "why": self.why, **{key: (round(value) if value is not None else None) for key, value in self.readings.items()},
+               "average_ticks": self.average_ticks, "average_span_s": round(self.average_span_s)}
+        if self.raise_after_s is not None:
+            row["raise_after_s"] = round(self.raise_after_s)
+        return row
 
 
 @dataclass(frozen=True)
@@ -825,7 +836,8 @@ class Governor:
         self._succeeded: dict[str, str] | None = None  # task id -> end time of tasks seen ending with success
         self.scale_path = self.log_path.parent / SCALE_FILE
         self._scale_caps: dict[str, dict[str, int]] | None = None  # mode -> lane -> current scaled cap
-        self._memory: deque[dict[str, float | None]] = deque(maxlen=config.hardware.cpu_samples)
+        self._memory: deque[dict[str, Any]] = deque(maxlen=config.hardware.cpu_samples)  # with "at": the time read
+        self._raise_since: dict[str, dict[str, datetime]] = {}  # mode -> lane -> since when a higher cap is asked for
         self._scale_set: dict[str, int] = {}  # group -> the parallel the scaling last set (run mode)
         self._scale_owner: dict[str, int] = {}  # group -> its parallel before the scaling first lowered it (0 = unlimited)
         self._seen: dict[str, dict[str, str]] = {}  # mode -> task id -> end time of finished tasks already handled
@@ -896,7 +908,7 @@ class Governor:
         else:
             notes.extend(self._parallel_drift(groups))
         reading = self._read_hardware(errors)
-        scale_changes, scale_caps = self._scale(mode, reading)
+        scale_changes, scale_caps = self._scale(mode, reading, now)
         if mode == RUN:
             self._apply_scale(scale_caps, groups, actions, errors, notes)
         locks = read_locks(self.lock_specs, now, self._pid_alive, self._local_tz)
@@ -1486,9 +1498,12 @@ class Governor:
                 lanes[lane_name] = lane.scale
         return lanes
 
-    def _scale(self, mode: str, reading: HardwareReading | None) -> tuple[list[ScaleChange], dict[str, int]]:
+    def _scale(self, mode: str, reading: HardwareReading | None,
+               now: datetime) -> tuple[list[ScaleChange], dict[str, int]]:
         """Each scaled lane's cap for this tick, from the readings averaged over the last
-        ``[hardware] cpu_samples`` ticks (a single noisy sample does not move it)."""
+        ``[hardware] cpu_samples`` ticks (a single noisy sample does not move it). A lower cap
+        applies at once; a higher one only once the average has asked for it on every tick for
+        the lane's ``raise_after_s`` (lower fast, raise slow)."""
         lanes = self._scale_lanes()
         if not lanes:
             return [], {}
@@ -1501,28 +1516,43 @@ class Governor:
                         self._scale_caps[str(saved_mode)] = {str(lane): int(cap) for lane, cap in caps.items()
                                                              if isinstance(cap, int) and not isinstance(cap, bool)}
         current = self._scale_caps.setdefault(mode, {})
+        raising = self._raise_since.setdefault(mode, {})
         if reading is not None:
             free_vram = [gpu.vram_total_mb - gpu.vram_used_mb for gpu in reading.gpus if gpu.vram_total_mb > 0]
-            self._memory.append({"ram_free_mb": reading.ram_free_mb, "vram_free_mb": min(free_vram) if free_vram else None})
+            self._memory.append({"at": now, "ram_free_mb": reading.ram_free_mb,
+                                 "vram_free_mb": min(free_vram) if free_vram else None})
         averaged: dict[str, float | None] = {}
         for measure in ("ram_free_mb", "vram_free_mb"):
             values = [sample[measure] for sample in self._memory if sample[measure] is not None]
             averaged[measure] = sum(values) / len(values) if values else None
+        samples = len(self._memory)
+        span = (now - self._memory[0]["at"]).total_seconds() if self._memory else 0.0
         changes: list[ScaleChange] = []
         for lane_name, lane_scale in lanes.items():
             previous = current.get(lane_name)
             if previous is not None and previous > lane_scale.max_parallel:
                 previous = None  # max_parallel was lowered since; decide afresh
             if reading is None:  # no reading: keep the cap (nothing is released without a reading anyway)
+                raising.pop(lane_name, None)  # and a raise must be asked for again on readings
                 if previous is None:
                     current[lane_name] = lane_scale.start_cap
                 continue
             decision = lane_scale.decide(previous, averaged)
+            waited: float | None = None
+            if previous is not None and decision.cap > previous:
+                since = raising.setdefault(lane_name, now)
+                waited = (now - since).total_seconds()
+                if waited < lane_scale.raise_after_s:
+                    continue  # raise slow: the higher band has not held long enough yet
+            raising.pop(lane_name, None)
             if decision.cap != previous:
                 why = decision.why(averaged) if decision.band is not None else (
                     "no band matches yet; it starts at the lowest band cap")
+                if waited is not None:
+                    why += f" and has been for {waited:.0f} s (raise_after_s {lane_scale.raise_after_s:g})"
                 shown = {measure: averaged[measure] for measure in sorted(lane_scale.measures)}
-                changes.append(ScaleChange(lane_name, previous, decision.cap, lane_scale.max_parallel, why, shown))
+                changes.append(ScaleChange(lane_name, previous, decision.cap, lane_scale.max_parallel, why, shown,
+                                           samples, span, None if waited is None else lane_scale.raise_after_s))
                 current[lane_name] = decision.cap
         if changes and self.record:
             self._save_json(self.scale_path, self._scale_caps)
