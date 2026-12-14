@@ -361,6 +361,8 @@ def _gov_explain(ctx: Any) -> int:
     if governor.model_for is not None and task_profile.effort:
         ctx.say(f"model: {governor.model_for(lane, task_profile.effort)}")
     ctx.say(f"resources: {', '.join(task_profile.resources) or 'none'}; estimate {task_profile.estimate_minutes:g} min")
+    if task_profile.after:
+        ctx.say(f"after: {', '.join(task_profile.after)} (released only once each of these succeeded)")
     for note in task_profile.notes:
         ctx.say(f"profile note: {note}")
     decision = result.decision(task.id)
