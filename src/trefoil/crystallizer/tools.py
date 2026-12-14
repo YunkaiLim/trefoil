@@ -97,7 +97,7 @@ def run_tool(definition: Mapping[str, Any], arguments: Mapping[str, Any] | None,
         # containing a pipe is always passed as data.
         boundaries = [i for i, token in enumerate(step["argv"]) if token == "|"]
         if boundaries and isinstance(executor, SubprocessExecutor):
-            stages = [argv[l+1:r] for l, r in zip([-1, *boundaries], [*boundaries, len(argv)])]
+            stages = [argv[start + 1:end] for start, end in zip([-1, *boundaries], [*boundaries, len(argv)], strict=True)]
             exit_code, output = executor.pipeline(stages)
         else:
             exit_code, output = executor.run(argv)
