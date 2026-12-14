@@ -8,9 +8,9 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
-from trefoil import __version__, cli_canary, cli_tools, doctor, handoff, hygiene, projectmap
+from trefoil import __version__, cli_canary, cli_gov, cli_tools, doctor, handoff, hygiene, projectmap
 from trefoil.adapters import AgentAdapter, build_adapters
 from trefoil.cards import CardError, load_card
 from trefoil.config import Config, ConfigError, config_from_dict, find_root, load_config, load_extension_table
@@ -34,6 +34,8 @@ class Services:
     out: TextIO | None = None
     err: TextIO | None = None
     confirm: Callable[[str], bool] | None = None  # asks the user a yes/no question
+    pueue_run: Callable[..., Any] | None = None  # stands in for subprocess.run in pueue calls (tests: a fake queue)
+    sleep: Callable[[float], None] | None = None  # between governor ticks (default: time.sleep)
 
 
 def _ask_on_terminal(question: str) -> bool:
@@ -145,6 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cli_tools.register(commands)
     cli_canary.register(commands)
+    cli_gov.register(commands)
     return parser
 
 

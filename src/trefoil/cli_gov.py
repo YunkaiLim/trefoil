@@ -1,0 +1,644 @@
+"""Commands for governor mode and the v1.1 modules: ``gov``, ``quick``, ``guards``, ``lint``,
+``report``, ``power``, ``route``, ``method`` and ``skills``. Kept out of ``cli.py`` to keep it
+readable. Every command reads ``trefoil.toml``; only ``gov run`` sends release commands to
+the external queue, and none pauses, kills or restarts a task (D35)."""
+
+from __future__ import annotations
+
+import functools
+import json
+import subprocess
+import time
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from trefoil import brieflint, guards, methods, planner, quick, report, routing, skills
+from trefoil.effort import load_rules
+from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
+from trefoil.executors.pueue import DONE, PueueError
+from trefoil.governor import LOG_FILE, RELEASE, SHADOW, Governor, TickResult, load_governor_settings, make_client
+from trefoil.governor import profile as profile_task
+from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError
+from trefoil.seats import SeatError
+from trefoil.timeutil import from_iso, to_iso
+from trefoil.wiring import build_governor, compose_report, effort_chooser, read_decision_log
+
+REPORT_STATE = "report_state.json"  # when the last report was made, in the state directory
+_ERRORS = (guards.GuardError, quick.QuickError, PowerError, methods.MethodsError, skills.SkillsError,
+           report.ReportError, SeatError, PueueError)
+
+
+def _problems(handler: Callable[[Any], int]) -> Callable[[Any], int]:
+    """Print a module's own error (each problem on a line) instead of a traceback."""
+
+    @functools.wraps(handler)
+    def wrapped(ctx: Any) -> int:
+        try:
+            return handler(ctx)
+        except _ERRORS as exc:
+            problems = getattr(exc, "problems", None) or [str(exc)]
+            ctx.complain("trefoil: " + (problems[0] if len(problems) == 1 else "problems:"))
+            if len(problems) > 1:
+                for problem in problems:
+                    ctx.complain(f"  - {problem}")
+            return EXIT_PROBLEMS if isinstance(exc, (guards.GuardError, PueueError)) else EXIT_USAGE
+
+    return wrapped
+
+
+def register(commands: Any) -> None:
+    gov = commands.add_parser("gov", help="govern an external queue (pueue): shadow, run, status, explain")
+    actions = gov.add_subparsers(dest="gov_command", required=True, metavar="ACTION")
+    status = actions.add_parser("status", help="the last decision for each task, lane holds and full power")
+    status.add_argument("--limit", type=int, default=40, metavar="N", help="tasks to show (default 40)")
+    status.add_argument("--json", action="store_true", help="machine-readable output")
+    status.set_defaults(handler=_gov_status)
+    for mode, text in (("shadow", "decide and log, release nothing"), ("run", "decide, log and release through the queue")):
+        loop = actions.add_parser(mode, help=text)
+        loop.add_argument("--once", action="store_true", help="one tick, then exit")
+        loop.add_argument("--interval", type=float, default=30.0, metavar="S", help="seconds between ticks (default 30)")
+        loop.add_argument("--ticks", type=int, metavar="N", help="stop after N ticks")
+        loop.set_defaults(handler=_gov_loop, gov_mode=mode)
+    explain = actions.add_parser("explain", help="why a task is released, held or skipped right now; writes nothing")
+    explain.add_argument("task", type=int, metavar="TASK_ID")
+    explain.set_defaults(handler=_gov_explain)
+
+    quick_cmd = commands.add_parser("quick", help="turn a short brief into a ready task folder")
+    quick_cmd.add_argument("brief", metavar="BRIEF", help="the brief, or a file that holds it")
+    quick_cmd.add_argument("--area", required=True, help="an area of [quick.areas]")
+    quick_cmd.add_argument("--lane", required=True, help="the lane that will run it")
+    quick_cmd.add_argument("--dir", required=True, dest="folder", metavar="DIR", help="the task folder to write")
+    quick_cmd.add_argument("--skill", action="append", default=[], metavar="NAME", help="a skill to point to (repeatable)")
+    quick_cmd.add_argument("--dry-run", action="store_true", help="print the files instead of writing them")
+    quick_cmd.add_argument("--overwrite", action="store_true", help="replace files that exist (never DONE.txt)")
+    quick_cmd.set_defaults(handler=_quick)
+
+    guard_cmd = commands.add_parser("guards", help="list, test and accept guards")
+    guard_actions = guard_cmd.add_subparsers(dest="guards_command", required=True, metavar="ACTION")
+    listing = guard_actions.add_parser("list", help="every guard in force: name, action, source and what it checks")
+    listing.add_argument("--json", action="store_true", help="machine-readable output")
+    listing.set_defaults(handler=_guards_list)
+    test = guard_actions.add_parser("test", help="run every guard's own pass and fail examples")
+    test.set_defaults(handler=_guards_test)
+    proposals = guard_actions.add_parser("proposals", help="draft guards written from repeated unknown failures")
+    proposals.set_defaults(handler=_guards_proposals)
+    accept = guard_actions.add_parser("accept", help="move a proposal into trefoil.toml once its examples pass")
+    accept.add_argument("name", metavar="NAME")
+    accept.set_defaults(handler=_guards_accept)
+
+    lint = commands.add_parser("lint", help="lint a brief before it is submitted")
+    lint.add_argument("file", metavar="BRIEF_FILE")
+    lint.add_argument("--folder", metavar="DIR", help="where the brief's paths resolve (default: the project root)")
+    lint.add_argument("--seat", help="the seat the brief is for (default: its front matter)")
+    lint.add_argument("--task-type", help="the task type (default: its front matter)")
+    lint.add_argument("--json", action="store_true", help="machine-readable output")
+    lint.set_defaults(handler=_lint)
+
+    owner_report = commands.add_parser("report", help="a short report: finished, held, failed, idle lanes, quota, suggestions")
+    owner_report.add_argument("--since", metavar="TIME", help="ISO time with an offset (default: the last report)")
+    owner_report.add_argument("--all", action="store_true", help="everything on record")
+    owner_report.add_argument("--json", action="store_true", help="print the data instead of the Markdown")
+    owner_report.add_argument("--no-deliver", action="store_true", help="print only: write no file and run no hook")
+    owner_report.set_defaults(handler=_report)
+
+    power = commands.add_parser("power", help="full power: every lane at its top allowed tier, after a typed confirmation")
+    power_actions = power.add_subparsers(dest="power_command", required=True, metavar="ACTION")
+    full = power_actions.add_parser("full", help="turn full power on until a time")
+    full.add_argument("--until", required=True, help="a duration such as 2h or 90m, or an ISO time with an offset")
+    full.add_argument("--confirm", required=True, metavar="PHRASE", help=f'type exactly: "{CONFIRM_PHRASE}"')
+    full.set_defaults(handler=_power_full)
+    off = power_actions.add_parser("off", help="turn full power off now")
+    off.set_defaults(handler=_power_off)
+    power_status = power_actions.add_parser("status", help="whether full power is on, and until when")
+    power_status.add_argument("--json", action="store_true", help="machine-readable output")
+    power_status.set_defaults(handler=_power_status)
+
+    route = commands.add_parser("route", help="explain routing between lanes")
+    route_actions = route.add_subparsers(dest="route_command", required=True, metavar="ACTION")
+    route_explain = route_actions.add_parser("explain", help="which lane gets work of a category next, and why")
+    route_explain.add_argument("category", metavar="CATEGORY")
+    route_explain.add_argument("--card", default="", help="a card or task folder, to leave out lanes that declined it")
+    route_explain.add_argument("--text", default="", help="the card's text, checked against the hard limits")
+    route_explain.set_defaults(handler=_route_explain)
+
+    method = commands.add_parser("method", help="choose a production method from measured hardware")
+    method_actions = method.add_subparsers(dest="method_command", required=True, metavar="ACTION")
+    suggest = method_actions.add_parser("suggest", help="score the methods for a 3D asset or a video")
+    suggest.add_argument("kind", choices=methods.KINDS)
+    suggest.add_argument("--need", action="append", default=[], metavar="KEY=VALUE",
+                         help=f"repeatable; keys: {', '.join(methods.NEED_KEYS)}")
+    suggest.add_argument("--json", action="store_true", help="machine-readable output")
+    suggest.set_defaults(handler=_method_suggest)
+
+    skill = commands.add_parser("skills", help="find skill files that fit a brief")
+    skill_actions = skill.add_subparsers(dest="skills_command", required=True, metavar="ACTION")
+    skill_suggest = skill_actions.add_parser("suggest", help="skills ranked by overlap with a brief")
+    skill_suggest.add_argument("brief", metavar="BRIEF", help="the brief, or a file that holds it")
+    skill_suggest.add_argument("--top", type=int, default=5, metavar="N")
+    skill_suggest.set_defaults(handler=_skills_suggest)
+
+
+# -- gov -------------------------------------------------------------------------------------
+
+
+def _governor(ctx: Any, record: bool = True) -> Governor:
+    return build_governor(
+        ctx.config,
+        backend=ctx.services.backend(ctx.config),
+        clock=ctx.services.clock,
+        queue=ctx.queue,
+        run=ctx.services.pueue_run or subprocess.run,
+        record=record,
+    )
+
+
+@_problems
+def _gov_loop(ctx: Any) -> int:
+    args = ctx.args
+    if args.interval <= 0 or (args.ticks is not None and args.ticks < 1):
+        ctx.complain("trefoil: --interval must be above 0 and --ticks at least 1")
+        return EXIT_USAGE
+    mode = args.gov_mode
+    governor = _governor(ctx)
+    power = FullPower(ctx.config.state_dir, load_rules(ctx.config.root), ctx.services.clock)
+    report_settings = report.load_settings(ctx.config.root)
+    sleep = ctx.services.sleep or time.sleep
+    shown: dict[int, tuple[Any, ...]] = {}
+    failed = False
+    count = 0
+    next_report = None
+    if not governor.settings.groups:
+        ctx.complain("trefoil: no governed groups: map queue groups to lanes in [governor.groups]")
+        return EXIT_USAGE
+    try:
+        while True:
+            ended = power.sweep()
+            if ended is not None:
+                _log(ctx, f"full power ended at {to_iso(ended.until)}")
+            result = governor.tick(mode)
+            _print_tick(ctx, result, shown)
+            failed = failed or bool(result.errors)
+            count += 1
+            if report_settings.every_minutes > 0:
+                now = ctx.services.clock()
+                if next_report is None or now >= next_report:
+                    _deliver_report(ctx, governor=governor, quiet=True)
+                    next_report = now + _minutes(report_settings.every_minutes)
+            if args.once or (args.ticks is not None and count >= args.ticks):
+                break
+            sleep(args.interval)
+    except KeyboardInterrupt:
+        _log(ctx, f"gov {mode} stopped after {count} tick(s)")
+        return EXIT_OK
+    return EXIT_PROBLEMS if failed else EXIT_OK
+
+
+def _print_tick(ctx: Any, result: TickResult, shown: dict[int, tuple[Any, ...]]) -> None:
+    counts: dict[str, int] = {}
+    for decision in result.decisions:
+        counts[decision.action] = counts.get(decision.action, 0) + 1
+    summary = ", ".join(f"{counts[name]} {word}" for name, word in (("release", "released"), ("hold", "held"),
+                                                                  ("skip", "skipped")) if counts.get(name))
+    taken = f"; did: {', '.join(result.actions_taken)}" if result.actions_taken else ""
+    verb = "would release" if result.mode == SHADOW else "released"
+    if result.mode == SHADOW and counts.get(RELEASE):
+        summary = summary.replace("released", verb)
+    _log(ctx, f"{result.mode}: {summary or 'no candidates'}{taken}", result.at)
+    for outcome in result.outcomes:
+        ctx.say(f"  {outcome.decision} {outcome.task_id} ({outcome.lane or '-'}): {outcome.failure_class or '-'}"
+                + (f" - {outcome.evidence}" if outcome.evidence and outcome.failure_class != "ok" else ""))
+        for note in outcome.notes:
+            ctx.say(f"      {note}")
+    for decision in result.decisions:
+        key = (decision.action, decision.reasons, decision.via, decision.notes)
+        if shown.get(decision.task_id) == key and decision.action != RELEASE:
+            continue
+        shown[decision.task_id] = key
+        where = f"{decision.lane or '-'}, {decision.status}"
+        if decision.action == RELEASE:
+            line = f"  release {decision.task_id} ({where}) via {decision.via}"
+        else:
+            line = f"  {decision.action} {decision.task_id} ({where}): " + "; ".join(decision.reasons)
+            if decision.via:
+                line += f" [{decision.via}]"
+        ctx.say(line)
+        for note in decision.notes:
+            ctx.say(f"      note: {note}")
+    for error in result.errors:
+        ctx.say(f"  error: {error}")
+    for note in result.notes:
+        ctx.say(f"  note: {note}")
+
+
+@_problems
+def _gov_status(ctx: Any) -> int:
+    rows = read_decision_log(ctx.config.state_dir / LOG_FILE)
+    latest: dict[str, dict[str, Any]] = {}
+    last_tick = None
+    for row in rows:
+        if row.get("at"):
+            last_tick = row
+        if row.get("task") is not None:
+            latest[str(row["task"])] = row
+    ordered = sorted(latest.values(), key=lambda row: str(row.get("at", "")), reverse=True)[: max(ctx.args.limit, 0)]
+    power = FullPower(ctx.config.state_dir, load_rules(ctx.config.root), ctx.services.clock).status()
+    holds = ctx.queue.holds() if ctx.config.db_path.exists() else {}
+    if ctx.args.json:
+        ctx.say(json.dumps({"power": power.to_dict() if power else None,
+                            "holds": {lane: to_iso(until) for lane, until in holds.items()},
+                            "last": last_tick, "tasks": ordered}, indent=2, ensure_ascii=False))
+        return EXIT_OK
+    ctx.say(power.describe() if power else "full power is off")
+    for lane, until in sorted(holds.items()):
+        ctx.say(f"lane {lane} holds new starts until {to_iso(until)}")
+    if not rows:
+        ctx.say("No governor decisions yet. Try: trefoil gov shadow --once")
+        return EXIT_OK
+    ctx.say(f"last record: {last_tick.get('at')} ({last_tick.get('mode', '?')} mode)")
+    table = [("TASK", "DECISION", "LANE", "STATUS", "AT", "WHY")]
+    for row in ordered:
+        why = "; ".join(row.get("reasons") or []) or "; ".join(row.get("notes") or []) or row.get("evidence") or ""
+        decision = str(row.get("decision") or row.get("event") or "")
+        if row.get("event") == "outcome" and row.get("class"):
+            decision = f"{decision}:{row['class']}"
+        if decision == RELEASE and not row.get("taken"):
+            decision = "release (shadow)" if row.get("mode") == SHADOW else "release (failed)"
+        table.append((str(row["task"]), decision, str(row.get("lane") or "-"), str(row.get("status") or row.get("result") or ""),
+                      str(row.get("at", ""))[:19], _clip(why, 100)))
+    widths = [max(len(item[column]) for item in table) for column in range(5)]
+    for item in table:
+        ctx.say("  ".join(cell.ljust(width) for cell, width in zip(item[:5], widths, strict=True)) + "  " + item[5])
+    return EXIT_OK
+
+
+@_problems
+def _gov_explain(ctx: Any) -> int:
+    governor = _governor(ctx, record=False)
+    result = governor.tick(SHADOW)
+    task = next((item for item in governor.tasks if item.id == ctx.args.task), None)
+    if task is None:
+        for error in result.errors:
+            ctx.complain(f"trefoil: {error}")
+        if result.errors:
+            return EXIT_PROBLEMS
+        ctx.complain(f"trefoil: task {ctx.args.task} is not in the queue")
+        return EXIT_USAGE
+    task_profile = governor.last_profiles.get(task.id) or profile_task(
+        task, ctx.config, governor.settings, effort_tier=governor.effort_tier)
+    lane = governor.settings.groups.get(task.group)
+    ctx.say(f"task {task.id}: {task.describe()}, group {task.group}" + (f", label {task.label}" if task.label else ""))
+    if not lane:
+        ctx.say(f"group {task.group} is not governed ([governor.groups] maps: "
+                f"{', '.join(f'{name} -> {mapped}' for name, mapped in governor.settings.groups.items()) or 'nothing'})")
+        return EXIT_OK
+    ctx.say(f"lane {lane}, seat {task_profile.seat or '-'}, folder {task_profile.folder or '-'}")
+    ctx.say(f"effort {task_profile.effort or '-'} ({task_profile.effort_source or 'none'}): {task_profile.effort_reason}")
+    ctx.say(f"resources: {', '.join(task_profile.resources) or 'none'}; estimate {task_profile.estimate_minutes:g} min")
+    for note in task_profile.notes:
+        ctx.say(f"profile note: {note}")
+    decision = result.decision(task.id)
+    if decision is not None:
+        ctx.say(f"decision now: {decision.action}" + (f" via {decision.via}" if decision.via else ""))
+        for reason in decision.reasons:
+            ctx.say(f"  - {reason}")
+        for note in decision.notes:
+            ctx.say(f"  note: {note}")
+    elif task.status == DONE and governor.outcome_hook is not None:
+        failure, _, notes = governor.outcome_hook.classify(task, task_profile)
+        if failure is None:
+            ctx.say("finished without running: a task it waits for did not succeed")
+        else:
+            ctx.say(f"finished: {failure.kind} ({failure.evidence}); handling {failure.handling.action}: {failure.handling.note}")
+        for note in notes:
+            ctx.say(f"  note: {note}")
+    else:
+        ctx.say(f"not a candidate: the queue has it {task.status}")
+    if governor.guard_eval is not None and governor.last_snapshot is not None:
+        hits = list(governor.guard_eval(task, task_profile, governor.last_snapshot))
+        ctx.say("guards: " + ("none fired" if not hits else ""))
+        for hit in hits:
+            ctx.say("  - " + (hit.describe() if hasattr(hit, "describe") else f"{hit[0]}: {hit[1]}"))
+    logged = [row for row in read_decision_log(ctx.config.state_dir / LOG_FILE) if str(row.get("task")) == str(task.id)]
+    if logged:
+        row = logged[-1]
+        ctx.say(f"last logged: {row.get('decision')} at {row.get('at')} ({row.get('mode')} mode)")
+    for error in result.errors:
+        ctx.say(f"error: {error}")
+    return EXIT_OK
+
+
+# -- quick -------------------------------------------------------------------------------------
+
+
+@_problems
+def _quick(ctx: Any) -> int:
+    text = _text_or_file(ctx.args.brief)
+    rules = load_rules(ctx.config.root)
+    power = FullPower(ctx.config.state_dir, rules, ctx.services.clock)
+    chooser = effort_chooser(ctx.config, rules, planner.load_settings(ctx.config.root), power, lambda: {}, ctx.services.clock)
+    built = quick.build_task_folder(text, ctx.args.area, ctx.args.lane, Path(ctx.args.folder), ctx.config,
+                                    effort_fn=chooser, skills=ctx.args.skill, dry_run=ctx.args.dry_run,
+                                    overwrite=ctx.args.overwrite)
+    if built.dry_run:
+        for name, content in built.files.items():
+            ctx.say(f"===== {name}")
+            ctx.say(content.rstrip("\n"))
+        ctx.say(f"(dry run: nothing written to {built.folder})")
+        return EXIT_OK
+    for path in built.written:
+        ctx.say(f"wrote {path}")
+    ctx.say(f"effort {built.card.effort}: " + "; ".join(
+        line for line in built.files.get(quick.EFFORT_REASON_FILE, "").splitlines() if line))
+    return EXIT_OK
+
+
+# -- guards ------------------------------------------------------------------------------------
+
+
+@_problems
+def _guards_list(ctx: Any) -> int:
+    guard_set = guards.load_guards(ctx.config.root, ctx.config)
+    if ctx.args.json:
+        ctx.say(json.dumps([{"name": g.name, "action": g.action, "source": g.source, "checks": g.checks,
+                             "incident": g.incident, "reason": g.reason} for g in guard_set.guards], indent=2))
+        return EXIT_OK
+    for guard in guard_set.guards:
+        ctx.say(f"{guard.name}  [{guard.action}]  ({guard.source})")
+        if guard.checks:
+            ctx.say(f"    checks: {guard.checks}")
+    ctx.say(f"{len(guard_set.guards)} guard(s) in force")
+    return EXIT_OK
+
+
+@_problems
+def _guards_test(ctx: Any) -> int:
+    results = guards.test_examples(guards.load_guards(ctx.config.root, ctx.config).guards)
+    ctx.say(guards.render_results(results))
+    return EXIT_PROBLEMS if any(not result.ok for result in results) else EXIT_OK
+
+
+@_problems
+def _guards_proposals(ctx: Any) -> int:
+    found = guards.list_proposals(ctx.config.state_dir)
+    if not found:
+        ctx.say("No guard proposals.")
+        return EXIT_OK
+    for path in found:
+        ctx.say(f"{path.stem}  {path}")
+    ctx.say("Edit one, run `trefoil guards test`, then `trefoil guards accept NAME`.")
+    return EXIT_OK
+
+
+@_problems
+def _guards_accept(ctx: Any) -> int:
+    target = guards.accept_proposal(ctx.config.root, ctx.args.name, ctx.config.state_dir)
+    ctx.say(f"accepted {ctx.args.name} into {target}")
+    return EXIT_OK
+
+
+# -- lint --------------------------------------------------------------------------------------
+
+
+@_problems
+def _lint(ctx: Any) -> int:
+    path = Path(ctx.args.file)
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        ctx.complain(f"trefoil: cannot read {path}: {exc}")
+        return EXIT_USAGE
+    folder = Path(ctx.args.folder) if ctx.args.folder else ctx.config.root
+    issues = brieflint.lint(text, brieflint.listing(folder), ctx.config, seat=ctx.args.seat,
+                            task_type=ctx.args.task_type, root=ctx.config.root)
+    if ctx.args.json:
+        ctx.say(json.dumps([issue.to_dict() for issue in issues], indent=2, ensure_ascii=False))
+    else:
+        ctx.say(brieflint.render_issues(issues))
+    return EXIT_PROBLEMS if brieflint.has_errors(issues) else EXIT_OK
+
+
+# -- report ------------------------------------------------------------------------------------
+
+
+@_problems
+def _report(ctx: Any) -> int:
+    since = None
+    if ctx.args.since:
+        try:
+            since = from_iso(ctx.args.since)
+        except ValueError as exc:
+            ctx.complain(f"trefoil: --since: {exc}")
+            return EXIT_USAGE
+    elif not ctx.args.all:
+        since = _last_report(ctx)
+    built = _deliver_report(ctx, since=since, deliver=not ctx.args.no_deliver, as_json=ctx.args.json)
+    return EXIT_OK if built else EXIT_PROBLEMS
+
+
+def _deliver_report(ctx: Any, *, governor: Governor | None = None, since: datetime | None = None,
+                    deliver: bool = True, as_json: bool = False, quiet: bool = False) -> bool:
+    now = ctx.services.clock()
+    settings = load_governor_settings(ctx.config)
+    report_settings = report.load_settings(ctx.config.root)
+    rules = load_rules(ctx.config.root)
+    notes: list[str] = []
+    if governor is not None:
+        tasks = list(governor.tasks)
+        since = since or _last_report(ctx)
+    elif settings.groups:
+        try:
+            tasks = make_client(ctx.config, settings, ctx.services.pueue_run or subprocess.run).status()
+        except Exception as exc:  # the decision log still says a lot
+            tasks = []
+            notes.append(f"the queue could not be read: {exc}")
+    else:
+        tasks = []
+        notes.append("no governed groups in [governor.groups]; the report shows the decision log only")
+    holds = dict(ctx.queue.holds()) if ctx.config.db_path.exists() else {}
+    if governor is not None:
+        for lane, (until, _) in governor.lane_holds.items():
+            holds[lane] = max(until, holds.get(lane, until))
+    built = compose_report(
+        ctx.config, read_decision_log(ctx.config.state_dir / LOG_FILE), tasks, now, since=since, settings=settings,
+        report_settings=report_settings, rules=rules, planner_settings=planner.load_settings(ctx.config.root),
+        power=FullPower(ctx.config.state_dir, rules, ctx.services.clock), lane_holds=holds, notes=notes,
+    )
+    if not quiet:
+        ctx.say(json.dumps(built.to_dict(), indent=2, ensure_ascii=False) if as_json else built.markdown.rstrip("\n"))
+    if not deliver:
+        return True
+    path = report.report_path(ctx.config.root / report_settings.dir, now)
+    delivery = report.deliver(built, list(report_settings.hook) or None, path=path, timeout_s=report_settings.hook_timeout_s)
+    _save_last_report(ctx, now)
+    if quiet:
+        _log(ctx, f"report written to {delivery.path}")
+    else:
+        ctx.complain(f"report written to {delivery.path}")
+    if delivery.note:
+        ctx.complain(f"trefoil: {delivery.note}")
+    return delivery.ok
+
+
+def _last_report(ctx: Any) -> datetime | None:
+    try:
+        data = json.loads((ctx.config.state_dir / REPORT_STATE).read_text(encoding="utf-8"))
+        return from_iso(data["last"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _save_last_report(ctx: Any, now: datetime) -> None:
+    path = ctx.config.state_dir / REPORT_STATE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"last": to_iso(now)}) + "\n", encoding="utf-8")
+    except OSError as exc:
+        ctx.complain(f"trefoil: cannot record the report time: {exc}")
+
+
+# -- power -------------------------------------------------------------------------------------
+
+
+def _power(ctx: Any) -> FullPower:
+    return FullPower(ctx.config.state_dir, load_rules(ctx.config.root), ctx.services.clock)
+
+
+@_problems
+def _power_full(ctx: Any) -> int:
+    switch = _power(ctx)
+    try:
+        state = switch.start(ctx.args.until, ctx.args.confirm)
+    except PowerError as exc:
+        ctx.complain(f"trefoil: {exc}")
+        ctx.complain(f'Full power needs the owner to type: --confirm "{CONFIRM_PHRASE}"')
+        return EXIT_USAGE
+    ctx.say(state.describe())
+    rules = switch.rules
+    for name in sorted(rules.lanes):
+        ctx.say(f"  lane {name}: " + switch.effective_effort(name, rules.default).reason)
+    ctx.say("It ends by itself; `trefoil power off` ends it now. Owner caps and parallel limits stay as they are.")
+    return EXIT_OK
+
+
+@_problems
+def _power_off(ctx: Any) -> int:
+    ctx.say("full power is now off" if _power(ctx).stop() else "full power was already off")
+    return EXIT_OK
+
+
+@_problems
+def _power_status(ctx: Any) -> int:
+    switch = _power(ctx)
+    switch.sweep()
+    state = switch.status()
+    if ctx.args.json:
+        ctx.say(json.dumps({"on": state is not None, **(state.to_dict() if state else {})}, indent=2))
+    else:
+        ctx.say(state.describe() if state else "full power is off")
+    return EXIT_OK
+
+
+# -- route, method, skills ---------------------------------------------------------------------------
+
+
+@_problems
+def _route_explain(ctx: Any) -> int:
+    policy = routing.load_policy(ctx.config)
+    history = routing.load_history(ctx.config.state_dir)
+    candidates = routing.candidates_for(ctx.args.category, policy, ctx.config)
+    decision = routing.next_lane(ctx.args.category, history, candidates, policy, card=ctx.args.card, text=ctx.args.text)
+    ctx.say(f"category {ctx.args.category}: candidates {', '.join(candidates) or 'none'}")
+    for score in decision.scores:
+        ctx.say(f"  {score.describe()}")
+    for problem in history.problems:
+        ctx.say(f"  skipped log line: {problem}")
+    if decision.ok:
+        ctx.say(f"next lane: {decision.lane}: {decision.reason}")
+        return EXIT_OK
+    ctx.say(("refused: " if decision.refused else "no lane: ") + decision.reason)
+    return EXIT_PROBLEMS
+
+
+@_problems
+def _method_suggest(ctx: Any) -> int:
+    need: dict[str, Any] = {}
+    for item in ctx.args.need:
+        key, sep, value = item.partition("=")
+        if not sep or not key.strip():
+            ctx.complain(f"trefoil: --need {item!r} must be KEY=VALUE")
+            return EXIT_USAGE
+        need[key.strip()] = _value(value.strip())
+    reading = ctx.services.backend(ctx.config).read()
+    choices = methods.suggest(ctx.args.kind, need, reading, methods.load_methods(ctx.config.root))
+    if ctx.args.json:
+        ctx.say(json.dumps([choice.to_dict() for choice in choices], indent=2))
+        return EXIT_OK
+    ctx.say(f"hardware: {methods.Ceilings.of(reading).describe()}")
+    for rank, choice in enumerate(choices, 1):
+        verdict = f"score {choice.score:.2f}" if choice.feasible else "ruled out"
+        ctx.say(f"{rank}. {choice.method} ({verdict})")
+        for reason in choice.reasons:
+            ctx.say(f"     - {reason}")
+    if not choices:
+        ctx.say(f"no {ctx.args.kind} method is enabled in [methods]")
+    return EXIT_OK
+
+
+@_problems
+def _skills_suggest(ctx: Any) -> int:
+    if ctx.args.top < 1:
+        ctx.complain("trefoil: --top must be 1 or more")
+        return EXIT_USAGE
+    roots = skills.roots_from_config(ctx.config.root)
+    matches = skills.suggest(_text_or_file(ctx.args.brief), roots, top=ctx.args.top)
+    if not matches:
+        ctx.say("No skill matches this brief.")
+        return EXIT_OK
+    for match in matches:
+        ctx.say(f"{match.name}  (score {match.score:g}; matched {', '.join(match.matched)})  {match.path}")
+        if match.description:
+            ctx.say(f"    {match.description}")
+    return EXIT_OK
+
+
+# -- helpers -------------------------------------------------------------------------------------
+
+
+def _log(ctx: Any, message: str, at: datetime | None = None) -> None:
+    ctx.say(f"[{to_iso(at or ctx.services.clock())}] {message}")
+
+
+def _text_or_file(value: str) -> str:
+    """The text itself, or the content of the file it names."""
+    path = Path(value)
+    try:
+        if len(value) < 260 and "\n" not in value and path.is_file():
+            return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        pass
+    return value
+
+
+def _value(text: str) -> Any:
+    lowered = text.lower()
+    if lowered in ("true", "yes"):
+        return True
+    if lowered in ("false", "no"):
+        return False
+    for kind in (int, float):
+        try:
+            return kind(text)
+        except ValueError:
+            continue
+    return text
+
+
+def _minutes(value: float) -> timedelta:
+    return timedelta(minutes=value)
+
+
+def _clip(text: str, width: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= width else text[: width - 3] + "..."
