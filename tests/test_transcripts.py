@@ -58,3 +58,19 @@ def test_a_call_without_a_recorded_result_is_not_an_action(tmp_path):
     cut = tmp_path / "cut.jsonl"
     cut.write_text("\n".join(source[:-1]) + "\n", encoding="utf-8")  # drop the last tool_result
     assert len(read_session(cut).actions) == len(read_session(FIXTURES / "claude" / "charlie.jsonl").actions) - 1
+
+
+def test_custom_exec_literals_never_execute_js_and_empty_sessions_give_notes(tmp_path):
+    import json
+    from trefoil.crystallizer.mining import mine
+    for index in range(3):
+        rows = []
+        for i, command in enumerate(["git status", "git log"]):
+            rows.extend([{"type": "custom_tool_call", "name": "exec", "call_id": str(i),
+                          "input": 'text(await tools.exec_command({cmd:"' + command + '"}))'},
+                         {"type": "custom_tool_call_output", "call_id": str(i), "output": "ok"}])
+        (tmp_path / f"{index}.jsonl").write_text("\n".join(json.dumps(x) for x in rows))
+    (tmp_path / "empty.jsonl").write_text('{"type":"session_meta"}')
+    sessions, notes = read_sessions([tmp_path])
+    assert len(sessions) == 3 and len(mine(sessions)) == 1
+    assert len(notes) == 1 and "empty.jsonl" in notes[0] and "0 actions" in notes[0]

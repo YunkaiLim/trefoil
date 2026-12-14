@@ -40,7 +40,7 @@ def test_flag_with_value_splits_into_literal_flag_and_slot():
 def test_commands_that_need_a_shell_are_not_mined():
     for command in (
         "git status && git log",
-        "cat a.txt | wc -l",
+        "cat a.txt || wc -l",
         "echo hi > out.txt",
         "ls *.py",
         "echo $HOME",
@@ -48,7 +48,6 @@ def test_commands_that_need_a_shell_are_not_mined():
         "echo `date`",
         "cd src; ls",
         "echo 'unterminated",
-        "type C:\\Users\\fixture\\notes.txt",
         "grep foo\\ bar file.txt",
         "",
     ):
@@ -62,7 +61,7 @@ def test_a_redacted_command_is_never_mined():
 # -- mining -------------------------------------------------------------------------
 
 
-def test_fixtures_yield_a_read_only_and_a_write_proposal_across_vendors():
+def test_fixture_proposals_across_vendors():
     proposals = proposals_from_fixtures()
     assert set(proposals) == {"git_status_log_uv_run_pytest", "git_fetch_checkout_pull"}
     inspect = proposals["git_status_log_uv_run_pytest"]
@@ -163,8 +162,6 @@ def test_known_read_only_forms_are_read_only():
             ["git", "branch", "--show-current"],
             ["rg", {"param": "pattern"}, "src"],
             ["find", ".", {"param": "name", "prefix": "--name="}],
-            ["uv", "run", "pytest", "-q"],
-            ["python", "-m", "pytest", {"param": "path"}],
             ["ruff", "check", "."],
             ["cat", {"param": "file"}],
         )
@@ -184,6 +181,9 @@ def test_anything_that_pushes_deletes_or_is_unknown_is_write():
         ["ruff", "check", "--fix", "."],
         ["ruff", "format", "."],
         ["npm", "publish"],
+        ["uv", "run", "pytest", "-q"],
+        ["python", "-m", "pytest", {"param": "path"}],
+        ["npm", "test"],
         ["uv", "run", {"param": "program"}],
         ["uv", "run", "--with", "x", "pytest"],
         ["deploy-fixture", "--env", "staging"],
@@ -196,5 +196,25 @@ def test_anything_that_pushes_deletes_or_is_unknown_is_write():
 
 def test_fixture_proposals_classify_as_expected():
     proposals = proposals_from_fixtures()
-    assert classify(proposals["git_status_log_uv_run_pytest"].steps)[0] == READ_ONLY
+    assert classify(proposals["git_status_log_uv_run_pytest"].steps)[0] == WRITE
     assert classify(proposals["git_fetch_checkout_pull"].steps)[0] == WRITE
+
+
+def test_pipelines_chains_and_windows_arguments():
+    from trefoil.crystallizer.tools import replay
+    command = r'git status && type "C:\folder with spaces\file.txt" | findstr ok'
+    proposal, = mine([session(str(i), [command]) for i in range(3)])
+    assert len(proposal.steps) == 2 and "|" in proposal.steps[1]["argv"]
+    assert isinstance(proposal.steps[1]["argv"][1], dict)
+    assert classify(proposal.steps)[0] == WRITE
+    assert replay(proposal.definition()).passed
+    assert shape_of("echo a |") is None
+
+
+def test_intermediate_output_changes_estimated_savings():
+    from dataclasses import replace
+    def cost(n):
+        entries = [session(str(i), ["git status", "git log"]) for i in range(3)]
+        p, = mine([replace(s, actions=(replace(s.actions[0], output="a"*n), s.actions[1])) for s in entries])
+        return p.tokens_before - p.tokens_after
+    assert cost(400) - cost(0) == 100

@@ -17,8 +17,9 @@ import json
 import math
 import re
 import shlex
+from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from trefoil.crystallizer.transcripts import Action, Session
@@ -65,13 +66,48 @@ class Shape:
         return [token if isinstance(token, str) else token.prefix + token.value for token in self.tokens]
 
 
+def _split(command: str, separator: str) -> list[str]:
+    parts = []
+    start = 0
+    quote = ""
+    for i, char in enumerate(command):
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif command.startswith(separator, i):
+            parts.append(command[start:i].strip())
+            start = i + len(separator)
+    return [*parts, command[start:].strip()]
+
+
 def shape_of(command: str) -> Shape | None:
+    """One step, optionally a pipeline of literal programs and argument templates."""
+    stages = _split(command, "|")
+    if len(stages) == 1:
+        return _simple(command)
+    tokens, words = [], []
+    for stage in stages:
+        shape = _simple(stage)
+        if shape is None:
+            return None
+        if tokens:
+            tokens.append("|")
+        tokens.extend(shape.tokens)
+        words.extend(shape.words)
+    return Shape(tuple(tokens), tuple(words))
+
+
+def _simple(command: str) -> Shape | None:
     """The shape of a plain command, or None when it needs a shell or cannot be parsed."""
     if "\n" in command or "\x00" in command or "[REDACTED" in command:
         return None
-    if "\\" in command:
-        return None  # an escape or a Windows path: splitting it the POSIX way could change its meaning
+    if re.search(r"\\\s", command) or re.search(r"""\\["']""", command):
+        return None
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.escape = ""
+    lexer.commenters = ""
     lexer.whitespace_split = True
     try:
         parts = list(lexer)
@@ -83,6 +119,8 @@ def shape_of(command: str) -> Shape | None:
         if not part or set(part) <= set("();<>|&") or _SHELL_ONLY & set(part):
             return None  # pipes, redirects, expansions, globs: not something an argv run reproduces
     program = parts[0]
+    if program.lower() in {"cd", "pushd", "popd", "set-location", "export", "set"}:
+        return None
     depth = SUBCOMMAND_DEPTH.get(program, 0)
     tokens: list[str | Slot] = [program]
     words = [program]
@@ -175,8 +213,38 @@ class _Occurrence:
         return tuple(slot.value for shape in self.shapes for slot in shape.slots)
 
 
+def skipped_actions(sessions: Sequence[Session]) -> dict[str, int]:
+    reasons = Counter()
+    for session in sessions:
+        for action in session.actions:
+            if not action.ok:
+                reasons["failed"] += 1
+            elif "[REDACTED" in action.command:
+                reasons["redacted"] += 1
+            elif any(shape_of(c) is None for c in _split(action.command, "&&")):
+                reasons["unsupported syntax"] += 1
+    return dict(reasons)
+
+
+def _expand(session: Session) -> Session:
+    actions = []
+    for action in session.actions:
+        chain = _split(action.command, "&&")
+        if not action.ok or any(shape_of(c) is None for c in chain):
+            actions.append(replace(action, ok=False))
+            continue
+        if len(chain) > 1:
+            actions.append(Action("", False, ""))  # keep the chain separate from neighbouring calls
+        for i, part in enumerate(chain):
+            actions.append(replace(action, command=part, output=action.output if i == len(chain) - 1 else ""))
+        if len(chain) > 1:
+            actions.append(Action("", False, ""))
+    return replace(session, actions=tuple(actions))
+
+
 def mine(sessions: Sequence[Session], settings: MiningSettings = MiningSettings()) -> list[Proposal]:
     """Proposals for every qualifying repeated sequence, longest first, without overlaps."""
+    sessions = [_expand(session) for session in sessions]
     shaped: list[list[Shape | None]] = [
         [shape_of(action.command) if action.ok else None for action in session.actions] for session in sessions
     ]
@@ -265,6 +333,14 @@ def _propose(occurrences: list[_Occurrence], sessions: Sequence[Session], names:
     before = after = 0
     for occurrence in occurrences:
         inputs = {param: value for param, value in zip(slot_param, occurrence.values, strict=True) if param}
+        # Each intermediate response is read again on subsequent turns. A
+        # combined call returns the outputs together, with one response envelope.
+        for index, action in enumerate(occurrence.actions):
+            output = estimate_tokens(action.output)
+            envelope = estimate_tokens(json.dumps({"role": "tool", "content": ""}))
+            before += output * (len(occurrence.actions) - index) + envelope
+            after += output
+        after += envelope
         before += sum(estimate_tokens(json.dumps({"name": _SHELL_TOOL, "input": {"command": action.command}})) for action in occurrence.actions)
         after += estimate_tokens(json.dumps({"name": name, "input": inputs}))
         if len(replay) < REPLAY_CASES and inputs not in [case["inputs"] for case in replay]:
@@ -304,7 +380,7 @@ def _propose(occurrences: list[_Occurrence], sessions: Sequence[Session], names:
 
 def _safe_literal(value: str) -> bool:
     """A constant slot may be baked into the tool only when it cannot carry prose."""
-    return len(value) <= _LITERAL_LIMIT and not any(char.isspace() for char in value)
+    return chr(92) not in value and len(value) <= _LITERAL_LIMIT and not any(char.isspace() for char in value)
 
 
 def _owner(shapes: Sequence[Shape], position: int) -> Shape:

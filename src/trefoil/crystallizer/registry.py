@@ -100,7 +100,7 @@ class Registry:
         for proposal in proposals:
             proposal.classification, proposal.reasons = classifier.classify(proposal.steps)
             with open_db(self.db_path) as conn, transaction(conn):
-                known = conn.execute("SELECT name, state FROM tools WHERE signature = ?", (proposal.signature,)).fetchone()
+                known = conn.execute("SELECT name, state, classification FROM tools WHERE signature = ?", (proposal.signature,)).fetchone()
                 if known:
                     proposal.name = known["name"]
                 else:
@@ -124,7 +124,7 @@ class Registry:
                 )
                 if known:
                     state = ENABLED if known["state"] == PROPOSED and may_enable else known["state"]
-                    if known["state"] == ENABLED and not outcome.passed:
+                    if known["state"] == ENABLED and (not outcome.passed or known["classification"] != proposal.classification):
                         state = PROPOSED  # an enabled tool whose replay no longer passes goes back for review
                     conn.execute(
                         "UPDATE tools SET classification = ?, definition_json = ?, replay_passed = ?, occurrences = ?,"
@@ -255,7 +255,7 @@ class Registry:
                 }
             )
         return {
-            "method": "estimate: 4 characters per token; before = the separate shell calls, after = one tool call; outputs are not counted",
+            "method": "estimate: 4 characters per token; includes estimated output re-reads and response envelopes for separate calls vs one combined response",
             "tools": rows,
             "total_saved": sum(row["saved"] for row in rows),
             "total_would_have_saved": sum(row["would_have_saved"] for row in rows),

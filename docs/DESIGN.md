@@ -318,3 +318,9 @@ A lane budget_minutes is a self-declared throttle based on elapsed and reserved 
 ## Shared accounts
 
 Set account on every member lane and define [accounts.NAME] with max_parallel and/or budget_minutes. Each running reservation uses the greater of its estimated minutes and elapsed window minutes. Completed usage counts elapsed window minutes. Both are multiplied by the current lane cost_weight (default 1). These shared limits also apply to ignore cards. Set window_minutes and anchor explicitly for independent account resets. Otherwise the common member window applies, falling back to 300-minute windows from 1970-01-01 UTC when no lane defines one.
+
+### Mining limits in fix round 1
+
+The reader extracts literal command fields and literal calls to recorded exec_command helpers. Dynamic JavaScript, substitutions, redirections and directory changes are not executed. A simple pipeline counts as one step and uses subprocess pipes. Its programs must be executables on PATH. Shell-only cmdlets need a separate wrapper. Review pipelines and project-code runners before enabling them. Old automatically enabled tools reclassified as write return to proposed on migration. Replay compares arguments to recorded calls without starting any processes.
+
+Savings count call text, an estimated response envelope per round trip and intermediate outputs re-read on later turns. This assumes full context retention of the recorded output (clipped at 2000 characters). These are estimates and can overstate savings for cached or truncated contexts.

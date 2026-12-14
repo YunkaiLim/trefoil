@@ -8,6 +8,8 @@ and the replay test (answers come from the recording, nothing is executed).
 from __future__ import annotations
 
 import os
+import tempfile
+import time
 import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -90,8 +92,15 @@ def render(definition: Mapping[str, Any], inputs: Mapping[str, str]) -> list[lis
 def run_tool(definition: Mapping[str, Any], arguments: Mapping[str, Any] | None, executor: Executor) -> ToolRun:
     commands = render(definition, validate_inputs(definition, arguments))
     done: list[StepRun] = []
-    for argv in commands:
-        exit_code, output = executor.run(argv)
+    for step, argv in zip(definition["steps"], commands, strict=True):
+        # Split only at structural delimiters from the template. A tool input
+        # containing a pipe is always passed as data.
+        boundaries = [i for i, token in enumerate(step["argv"]) if token == "|"]
+        if boundaries and isinstance(executor, SubprocessExecutor):
+            stages = [argv[l+1:r] for l, r in zip([-1, *boundaries], [*boundaries, len(argv)])]
+            exit_code, output = executor.pipeline(stages)
+        else:
+            exit_code, output = executor.run(argv)
         done.append(StepRun(tuple(argv), exit_code, output))
         if exit_code != 0:
             break
@@ -104,6 +113,43 @@ class SubprocessExecutor:
     def __init__(self, cwd: Path, timeout: float = 300.0) -> None:
         self.cwd = Path(cwd)
         self.timeout = timeout
+
+    def pipeline(self, stages: Sequence[Sequence[str]]) -> tuple[int, str]:
+        from trefoil.procs import terminate_own_child
+        children = []
+        deadline = time.monotonic() + self.timeout
+        with tempfile.TemporaryFile() as output:
+            try:
+                for i, argv in enumerate(stages):
+                    program = shutil.which(argv[0])
+                    if not program:
+                        return 127, f"{argv[0]}: not found on PATH"
+                    if os.name == "nt" and program.lower().endswith((".cmd", ".bat")):
+                        return 126, "batch stages are not supported in pipelines"
+                    child = subprocess.Popen(
+                        [program, *argv[1:]], cwd=self.cwd,
+                        stdin=children[-1].stdout if children else subprocess.DEVNULL,
+                        stdout=output if i == len(stages) - 1 else subprocess.PIPE,
+                        stderr=output,
+                    )
+                    if children:
+                        children[-1].stdout.close()
+                    children.append(child)
+                for child in reversed(children):
+                    child.wait(timeout=max(0, deadline - time.monotonic()))
+                output.seek(0)
+                return children[-1].returncode, output.read(OUTPUT_LIMIT).decode("utf-8", "replace")
+            except subprocess.TimeoutExpired:
+                return 124, "pipeline timed out"
+            except OSError as exc:
+                return 126, str(exc)
+            finally:
+                for child in reversed(children):
+                    if child.stdout:
+                        child.stdout.close()
+                    if child.poll() is None:
+                        terminate_own_child(child)
+                        child.wait()
 
     def run(self, argv: Sequence[str]) -> tuple[int, str]:
         program = shutil.which(argv[0])

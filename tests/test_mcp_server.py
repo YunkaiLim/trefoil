@@ -30,6 +30,7 @@ class Scripted:
 def registry(config, clock):
     registry = Registry(config.db_path, config.state_dir / "tools", clock=clock)
     registry.record(mine(read_sessions([FIXTURES])[0]))
+    registry.approve(READ)
     return registry
 
 
@@ -50,7 +51,7 @@ def test_only_enabled_tools_are_listed_with_schema_and_read_only_hint(registry):
     tools = talk(server, lambda client: client.list_tools()).tools
     assert [tool.name for tool in tools] == [READ]
     assert tools[0].description.startswith("[git] Runs in order: git status, git log, uv run pytest")
-    assert tools[0].annotations.read_only_hint is True
+    assert tools[0].annotations.read_only_hint is False
     registry.approve(WRITE)
     tools = {tool.name: tool for tool in talk(server, lambda client: client.list_tools()).tools}
     assert set(tools) == {READ, WRITE}
@@ -110,7 +111,7 @@ def test_rarely_used_tools_are_loaded_on_demand_through_the_meta_tools(registry)
     listed, found, called = talk(server, conversation)
     assert listed == [WRITE, FIND_TOOL, CALL_TOOL]
     assert [tool["name"] for tool in found["tools"]] == [READ]
-    assert found["tools"][0]["read_only"] is True and found["tools"][0]["input_schema"]["properties"] == {}
+    assert found["tools"][0]["read_only"] is False and found["tools"][0]["input_schema"]["properties"] == {}
     assert called.is_error is False and len(executor.ran) == 3
     assert registry.get(READ).uses == 1
 

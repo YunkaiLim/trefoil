@@ -9,7 +9,7 @@ from typing import Any
 
 from trefoil.config import load_extension_table
 from trefoil.crystallizer import classify
-from trefoil.crystallizer.mining import mine
+from trefoil.crystallizer.mining import mine, skipped_actions
 from trefoil.crystallizer.registry import DISABLED, ENABLED, PROPOSED, Registry, Tool
 from trefoil.crystallizer.settings import CrystallizerSettings
 from trefoil.crystallizer.tools import SubprocessExecutor, replay
@@ -85,6 +85,7 @@ def _mine(ctx: Any) -> int:
         paths = [Path(raw) if Path(raw).expanduser().is_absolute() else ctx.config.root / raw for raw in settings.transcripts]
     files = find_transcripts(paths)
     sessions, notes = read_sessions(files)
+    skipped = skipped_actions(sessions)
     registry = _registry(ctx)
     recorded = registry.record(mine(sessions, settings.mining), settings.auto_enable_read_only) if sessions else []
     if sessions:
@@ -98,6 +99,7 @@ def _mine(ctx: Any) -> int:
                     "sessions": len(sessions),
                     "redactions": redacted,
                     "skipped": notes,
+                    "unmineable": skipped,
                     "tools": [
                         {**_summary(item.tool), "new": item.new, "replay_problems": item.replay.problems} for item in recorded
                     ],
@@ -109,6 +111,8 @@ def _mine(ctx: Any) -> int:
     vendors = ", ".join(f"{sum(1 for s in sessions if s.vendor == vendor)} {vendor}" for vendor in sorted({s.vendor for s in sessions}))
     ctx.say(f"Read {len(sessions)} session(s) with shell commands from {len(files)} file(s){f' ({vendors})' if vendors else ''}.")
     ctx.say(f"Redacted {redacted} secret-like value(s) before analysis.")
+    for reason, count in skipped.items():
+        ctx.say(f"Not mineable ({reason}): {count}")
     for note in notes:
         ctx.say(f"skipped {note}")
     if not recorded:

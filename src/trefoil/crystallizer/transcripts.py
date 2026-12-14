@@ -7,6 +7,8 @@ kept only as the recorded result of a command and never interpreted.
 
 from __future__ import annotations
 
+import ast
+import re
 import json
 import shlex
 from collections.abc import Iterable, Iterator, Mapping
@@ -68,9 +70,11 @@ def read_sessions(paths: Iterable[Path]) -> tuple[list[Session], list[str]]:
             notes.append(f"{path}: cannot read: {exc.strerror or exc}")
             continue
         if session is None:
-            notes.append(f"{path}: not a Claude Code or Codex session log")
+            notes.append(f"{path}: not a Claude Code or Codex session log, 0 actions")
         elif session.actions:
             sessions.append(session)
+        else:
+            notes.append(f"{path}: unsupported format, 0 actions")
     return sessions, notes
 
 
@@ -101,7 +105,7 @@ def read_session(path: Path) -> Session | None:
 def _detect(records: list[Mapping[str, Any]]) -> str | None:
     for record in records[:50]:
         kind = record.get("type")
-        if kind in {"session_meta", "response_item", "turn_context", "event_msg", "function_call", "function_call_output"}:
+        if kind in {"session_meta", "response_item", "turn_context", "event_msg", "custom_tool_call", "function_call", "function_call_output"}:
             return "codex"
         if kind in {"user", "assistant"} and isinstance(record.get("message"), dict):
             return "claude"
@@ -153,6 +157,8 @@ def _codex(records: list[Mapping[str, Any]], source: str, redactions: int) -> Se
     calls: dict[str, str] = {}
     order: list[str] = []
     results: dict[str, tuple[bool, str, int | None]] = {}
+    helpers: set[str] = set()
+    custom: dict[str, list[str]] = {}
     session_id = model = ""
     started = None
     for record in records:
@@ -164,7 +170,14 @@ def _codex(records: list[Mapping[str, Any]], source: str, redactions: int) -> Se
             started = _moment(payload.get("timestamp")) or started
         if record.get("type") == "turn_context" or kind == "turn_context":
             model = model or str(payload.get("model") or "")
-        if kind == "function_call" and payload.get("name") in _SHELL_TOOLS_CODEX:
+        if kind == "custom_tool_call" and payload.get("name") == "exec":
+            call_id = payload.get("call_id")
+            if isinstance(call_id, str):
+                commands = _exec_commands(payload.get("input"), helpers)
+                if commands:
+                    custom[call_id] = commands
+                    order.append(call_id)
+        elif kind == "function_call" and payload.get("name") in _SHELL_TOOLS_CODEX:
             command = _codex_command(_json(payload.get("arguments")))
             call_id = payload.get("call_id")
             if command and isinstance(call_id, str):
@@ -177,14 +190,57 @@ def _codex(records: list[Mapping[str, Any]], source: str, redactions: int) -> Se
             if command and isinstance(call_id, str):
                 calls[call_id] = command
                 order.append(call_id)
-        elif kind in {"function_call_output", "local_shell_call_output"} and isinstance(payload.get("call_id"), str):
+        elif kind in {"function_call_output", "local_shell_call_output", "custom_tool_call_output"} and isinstance(payload.get("call_id"), str):
             results[payload["call_id"]] = _codex_result(payload.get("output"))
-    actions = tuple(
-        Action(command=calls[call_id], ok=results[call_id][0], output=_clip(results[call_id][1]), exit_code=results[call_id][2])
-        for call_id in order
-        if call_id in results
-    )
-    return Session("codex", session_id or Path(source).stem, model, actions, source, started, redactions)
+    actions = []
+    for call_id in order:
+        if call_id not in results:
+            continue
+        ok, output, code = results[call_id]
+        commands = custom.get(call_id) or [calls[call_id]]
+        for i, command in enumerate(commands):
+            actions.append(Action(command, ok, _clip(output) if i == len(commands) - 1 else "", code))
+    return Session("codex", session_id or Path(source).stem, model, tuple(actions), source, started, redactions)
+
+
+# Literal argument extraction only. Never evaluate JavaScript or substitutions.
+_LITERAL = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)"""
+_CALL = re.compile(
+    r"""(?:\btools\.exec_command\s*\(\s*\{\s*["']?cmd["']?\s*:\s*"""
+    r"""|\beval\(load\(["'](?P<helper>\w+)["']\)\)\(\s*)"""
+    r"""(?:String\.raw)?(?P<literal>""" + _LITERAL + r""")\s*(?=[,})])""", re.S,
+)
+
+
+def _exec_commands(value: Any, helpers: set[str]) -> list[str]:
+    obj = _json(value)
+    if isinstance(obj, dict):
+        command = _codex_command(obj)
+        return [command] if command else []
+    if not isinstance(value, str):
+        return []
+    if "tools.exec_command" in value:
+        helpers.update(re.findall(r"""store\(["'](\w+)["']\s*,""", value))
+    commands = []
+    for match in _CALL.finditer(value):
+        if match["helper"] and match["helper"] not in helpers:
+            continue
+        literal = match["literal"]
+        if literal[0] == "`" and chr(36) + "{" in literal:
+            continue
+        try:
+            body = literal[1:-1]
+            if "String.raw" in match[0]:
+                command = body
+            elif literal[0] == "`":
+                command = ast.literal_eval('"""' + body.replace('"""', r'\"\"\"') + '"""')
+            else:
+                command = ast.literal_eval(literal)
+        except (SyntaxError, ValueError):
+            continue
+        if isinstance(command, str) and command.strip():
+            commands.append(redact(command.strip())[0])
+    return commands
 
 
 def _codex_command(arguments: Any) -> str:
@@ -208,7 +264,9 @@ def _codex_result(output: Any) -> tuple[bool, str, int | None]:
         exit_code = exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None
         text = parsed.get("output", parsed.get("stdout", ""))
         return (exit_code in (0, None), _text(text), exit_code)
-    return True, _text(output), None
+    text = _text(output)
+    codes = re.findall(r'(?i)(?:Process exited with code |"exit_code"\s*:\s*)(-?\d+)', text)
+    return (all(int(n) == 0 for n in codes), text, int(codes[-1]) if codes else None)
 
 
 # -- shared -----------------------------------------------------------------------------------

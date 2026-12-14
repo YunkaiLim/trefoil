@@ -145,3 +145,11 @@ def test_subprocess_executor_never_uses_a_shell(tmp_path):
     code, output = executor.run([sys.executable, "-c", "import sys; print(sys.argv[1])", "a && echo injected > pwned.txt"])
     assert (code, output.strip()) == (0, "a && echo injected > pwned.txt")
     assert not (tmp_path / "pwned.txt").exists()
+
+
+def test_real_pipeline_never_interprets_an_input_as_an_operator(root):
+    definition = {"input_schema": {"properties": {"arg": {}}}, "steps": [{"argv": [
+        sys.executable, "-c", "import sys; print(sys.argv[1])", {"param": "arg"}, "|",
+        sys.executable, "-c", "import sys; print(sys.stdin.read().strip() + ' read')"]}]}
+    result = run_tool(definition, {"arg": "|"}, SubprocessExecutor(root))
+    assert result.ok and result.steps[0].output.strip() == "| read"

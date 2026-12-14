@@ -51,6 +51,7 @@ def cli(root):
 @pytest.fixture
 def mined(cli):
     assert cli("crystallize", "mine", str(FIXTURES))[0] == EXIT_OK
+    assert cli("tools", "approve", READ, "--yes")[0] == EXIT_OK
     return cli
 
 
@@ -59,9 +60,9 @@ def test_mine_reports_sessions_redactions_and_proposals(cli):
     assert (code, err) == (EXIT_OK, "")
     assert "Read 5 session(s) with shell commands from 5 file(s) (3 claude, 2 codex)." in out
     assert "Redacted 3 secret-like value(s) before analysis." in out
-    assert f"new    {READ}  [read-only, enabled]  seen 5x in 5 sessions (claude, codex)  replay passed" in out
+    assert f"new    {READ}  [write, proposed]  seen 5x in 5 sessions (claude, codex)  replay passed" in out
     assert f"new    {WRITE}  [write, proposed]  seen 4x in 4 sessions (claude, codex)  replay passed" in out
-    assert "1 tool(s) wait for your approval." in out
+    assert "2 tool(s) wait for your approval." in out
 
 
 def test_mine_json_and_second_run_marks_tools_as_known(mined):
@@ -158,7 +159,7 @@ def test_review_flags_unused_tools_and_changes_nothing(mined):
     code, out, _ = mined("tools", "review")
     assert code == EXIT_PROBLEMS
     assert f"{READ}: unused: never used in the 40 days since it was added" in out
-    assert f"{READ}  [read-only, enabled]" in mined("tools", "list")[1]
+    assert f"{READ}  [write, enabled]" in mined("tools", "list")[1]
 
 
 def test_empty_registry_messages(cli):

@@ -31,6 +31,8 @@ def registry(config, clock):
 def filled(registry, sessions):
     registry.record(mine(sessions))
     registry.note_models(sessions)
+    assert registry.get(READ).state == PROPOSED
+    registry.approve(READ)
     return registry
 
 
@@ -40,8 +42,8 @@ def test_definition_of_done_fixtures_propose_a_tool_with_a_passing_replay_test(r
     assert all(item.new and item.replay.passed and item.tool.replay_passed for item in recorded)
 
 
-def test_read_only_tools_are_enabled_at_once_and_write_tools_wait_for_approval(filled):
-    assert (filled.get(READ).classification, filled.get(READ).state) == ("read-only", ENABLED)
+def test_project_code_requires_approval(filled):
+    assert (filled.get(READ).classification, filled.get(READ).state) == ("write", ENABLED)
     assert (filled.get(WRITE).classification, filled.get(WRITE).state) == ("write", PROPOSED)
 
 
@@ -190,3 +192,10 @@ def test_settings_problems_are_reported(table, problem):
     with pytest.raises(ConfigError) as caught:
         CrystallizerSettings.from_table(table)
     assert any(problem in item for item in caught.value.problems)
+
+
+def test_plain_readers_still_auto_enable(registry):
+    sessions = [Session("codex", str(i), "fixture", (Action("git status", True, ""),
+                Action("git log", True, "")), str(i)) for i in range(3)]
+    item, = registry.record(mine(sessions))
+    assert item.tool.state == ENABLED and item.tool.classification == "read-only"

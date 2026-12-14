@@ -18,7 +18,7 @@ _GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files", "blame", 
 _GIT_BRANCH_FLAGS = {"--show-current", "-a", "-r", "-v", "-vv", "--list", "--all", "--remotes"}
 _PLAIN_READERS = {"ls", "cat", "head", "tail", "wc", "pwd", "which", "whoami", "stat", "file", "du", "df", "grep", "echo", "where"}
 _FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
-_CHECKERS = {"pytest", "mypy", "pyright"}
+_CHECKERS = {"pytest", "mypy", "pyright", "cargo", "go", "npm"}
 _WRAPPERS = (("uv", "run"), ("python", "-m"), ("python3", "-m"), ("py", "-m"), ("poetry", "run"))
 
 
@@ -48,6 +48,8 @@ def _flags(args: Sequence[Token]) -> list[str]:
 
 
 def _step_problem(argv: Sequence[Token]) -> str:
+    if "|" in argv:
+        return "pipeline requires review of all stages"
     program = _literal(argv[0]) if argv else None
     if program is None:
         return "the program itself is an input"
@@ -90,7 +92,7 @@ def _rg(args: Sequence[Token]) -> str:
 
 
 def _checker(args: Sequence[Token]) -> str:
-    return ""
+    return "may execute project code or plugins"
 
 
 def _ruff(args: Sequence[Token]) -> str:
@@ -116,9 +118,6 @@ _RULES: dict[str, Callable[[Sequence[Token]], str]] = {
     "find": _find,
     "rg": _rg,
     "ruff": _ruff,
-    "cargo": _subcommands("cargo", {"test", "check"}),
-    "go": _subcommands("go", {"test", "vet"}),
-    "npm": _subcommands("npm", {"test"}),
     **{name: _plain for name in _PLAIN_READERS},
     **{name: _checker for name in _CHECKERS},
 }

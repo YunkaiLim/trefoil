@@ -9,7 +9,7 @@ from pathlib import Path
 
 from trefoil.config import STATE_DIR
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -155,6 +155,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
     try:
         if "tokens_used" not in {row[1] for row in conn.execute("PRAGMA table_info(outcomes)")}:
             conn.execute("ALTER TABLE outcomes ADD COLUMN tokens_used INTEGER")
+        if version < 7:
+            from trefoil.crystallizer.classify import classify
+            import json
+            for row in conn.execute("SELECT name, definition_json FROM tools WHERE classification='read-only'"):
+                definition = json.loads(row["definition_json"])
+                if classify(definition["steps"])[0] == "write":
+                    definition["classification"] = "write"
+                    conn.execute("UPDATE tools SET classification='write', definition_json=?, "
+                                 "state=CASE WHEN state='enabled' THEN 'proposed' ELSE state END WHERE name=?",
+                                 (json.dumps(definition), row["name"]))
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         conn.commit()
     except BaseException:
