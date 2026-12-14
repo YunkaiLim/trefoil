@@ -301,3 +301,62 @@ def test_doctor_shows_free_amounts_average_cpu_disk_and_gpu_load(root):
     data = report.to_dict()["hardware"]
     assert (data["ram_free_mb"], data["disk_free_mb"], data["cpu_avg_percent"]) == (24576.0, 51200.0, 18.0)
     assert data["gpus"][0]["vram_free_mb"] == 14336.0 and data["gpus"][0]["utilization_percent"] == 30.0
+
+
+from pathlib import Path  # noqa: E402
+
+from trefoil.config import config_from_dict  # noqa: E402
+from trefoil.hardware import select as probe_select  # noqa: E402
+from trefoil.hardware.procfs import ProcStatCpu, parse_meminfo  # noqa: E402
+from trefoil.hardware.rocmsmi import parse_json_output  # noqa: E402
+
+HARDWARE_FIXTURES = Path(__file__).parent / "fixtures" / "hardware"
+
+
+def fixture(name: str) -> str:
+    return (HARDWARE_FIXTURES / name).read_text(encoding="utf-8")
+
+
+def which_from(found):
+    return lambda name: found.get(name)
+
+
+def _no_psutil():
+    raise ImportError("No module named 'psutil'")
+
+
+# -- doctor: probe choice and the /proc fallback (issue gov 9) -------------------------------------------------------------------------------
+
+
+def test_doctor_shows_the_probe_and_why(tmp_path, monkeypatch):
+    monkeypatch.setattr(probe_select.shutil, "which", which_from({"nvidia-smi": "/usr/bin/nvidia-smi"}))
+    monkeypatch.setattr(probe_select.platform, "system", lambda: "Linux")
+    config = config_from_dict({"hardware": {"gpu_probe": "auto"}}, tmp_path)
+    report = doctor.collect(config, FakeBackend(), {})
+    text = doctor.render(report)
+    assert "  GPU probe: nvidia-smi (auto: nvidia-smi found at /usr/bin/nvidia-smi)" in text
+    data = report.to_dict()["hardware"]
+    assert (data["gpu_probe"], data["gpu_probe_reason"]) == ("nvidia-smi", "auto: nvidia-smi found at /usr/bin/nvidia-smi")
+
+
+def test_doctor_names_the_proc_fallback(tmp_path):
+    config = config_from_dict({"hardware": {"gpu_probe": "none"}}, tmp_path)
+    texts = iter([fixture("proc-stat-1"), fixture("proc-stat-2")])
+    backend = SystemBackend(
+        gpu_probe=NoGpuProbe(), psutil_loader=_no_psutil, system="Linux",
+        meminfo=lambda: parse_meminfo(fixture("meminfo")),
+        proc_cpu=ProcStatCpu(read_text=lambda: next(texts), sleep=lambda _: None),
+    )
+    text = doctor.render(doctor.collect(config, backend, {}))
+    assert "  GPU probe: none (set in the configuration ([hardware] gpu_probe = \"none\"))" in text
+    assert "  RAM read from /proc/meminfo (psutil not importable: No module named 'psutil')" in text
+    assert "  CPU read from /proc/stat (psutil not importable" in text
+    assert "RAM: 23.4 / 62.5 GB" in text
+
+
+def test_doctor_shows_amd_cards_from_the_rocm_fixture(tmp_path):
+    gpus, _ = parse_json_output(fixture("rocm-smi-multi.json"))
+    reading = HardwareReading(5.0, 4000.0, 32000.0, gpus=gpus)
+    text = doctor.render(doctor.collect(config_from_dict({}, tmp_path), FakeBackend(reading), {}))
+    assert "GPU 0: Instinct Test Accelerator  VRAM 96.0 / 192.0 GB (50%)  58 C  210 W  87% busy" in text
+    assert "GPU 10: AMD GPU 10  VRAM 0.0 / 8.0 GB (0%)  temperature n/a  power n/a" in text
