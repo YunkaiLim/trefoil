@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -16,7 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from trefoil import agreement, brieflint, guards, methods, planner, quick, report, routing, skills
+from trefoil import agreement, brieflint, danger, guards, methods, planner, quick, report, routing, skills
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
@@ -186,6 +187,8 @@ def _gov_loop(ctx: Any) -> int:
     failed = False
     count = 0
     next_report = None
+    watch = (danger.DangerWatch(report_settings.danger, ctx.config.state_dir / danger.STATE_FILE)
+             if report_settings.danger.enabled else None)
     if not governor.settings.groups:
         ctx.complain("trefoil: no governed groups: map queue groups to lanes in [governor.groups]")
         return EXIT_USAGE
@@ -202,6 +205,8 @@ def _gov_loop(ctx: Any) -> int:
             result = governor.tick(mode)
             _print_tick(ctx, result, shown)
             failed = failed or bool(result.errors)
+            if watch is not None:
+                failed = not _memory_alert(ctx, governor, result, watch, report_settings) or failed
             count += 1
             if report_settings.every_minutes > 0:
                 now = ctx.services.clock()
@@ -220,6 +225,43 @@ def _gov_loop(ctx: Any) -> int:
         _log(ctx, f"gov {mode} stopped after {count} tick(s)")
         return EXIT_OK
     return EXIT_PROBLEMS if failed else EXIT_OK
+
+
+def _memory_alert(ctx: Any, governor: Governor, result: TickResult, watch: danger.DangerWatch,
+                  report_settings: report.ReportSettings) -> bool:
+    """After a tick: write a memory alert when a danger line is crossed (at most once per
+    cool-down). It only reads the process table; nothing is stopped or signalled. False when
+    the alert could not be written."""
+    snapshot = governor.last_snapshot
+    if snapshot is None:
+        return True
+    commit = (ctx.services.commit_percent or danger.commit_percent)()
+    memory = danger.memory_from(snapshot.hardware, commit)
+    tasks = []
+    for task in snapshot.tasks:
+        if task.id not in snapshot.running:
+            continue
+        match = re.search(governor.settings.folder_pattern, task.original_command or task.command or "")
+        folder = next((group for group in match.groups() if group), "") if match else ""
+        tasks.append(danger.TaskRef(task.id, task.command or task.original_command, folder, task.label or ""))
+    locks = [danger.LockRef(name, state.pid, state.owner) for name, state in snapshot.locks.items() if state.held]
+    held = sum(any(agreement.reason_group([reason])[0] == agreement.HARDWARE for reason in decision.reasons)
+               for decision in result.decisions)
+    processes = ctx.services.processes or danger.read_processes
+    alert = watch.check(memory, result.at, processes, tasks, locks, held)
+    if alert is None:
+        return True
+    path = danger.alert_path(ctx.config.root / report_settings.dir, result.at)
+    try:
+        delivery = report.deliver(report.Report(alert.markdown, alert.data), list(report_settings.hook) or None,
+                                  path=path, timeout_s=report_settings.hook_timeout_s)
+    except OSError as exc:
+        _log(ctx, f"error: the memory alert could not be written: {exc}")
+        return False
+    _log(ctx, f"memory alert written to {delivery.path}: {'; '.join(alert.crossed)}")
+    if delivery.note:
+        _log(ctx, f"trefoil: {delivery.note}")
+    return True
 
 
 def _print_tick(ctx: Any, result: TickResult, shown: dict[int, tuple[Any, ...]]) -> None:

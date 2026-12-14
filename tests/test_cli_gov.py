@@ -49,6 +49,8 @@ class Cli:
         self.terminal = False  # whether a person is at the terminal
         self.typing = None  # (prompt) -> the line typed in answer
         self.prompts: list[str] = []
+        self.processes: list = []  # the fake process table (danger.ProcessInfo)
+        self.commit = None  # the fake commit charge in percent
 
     def ask(self, prompt):
         self.prompts.append(prompt)
@@ -66,6 +68,8 @@ class Cli:
             sleep=self.sleep,
             ask=self.ask,
             interactive=lambda: self.terminal,
+            processes=lambda: list(self.processes),
+            commit_percent=lambda: self.commit,
         )
         code = main(["--project", str(self.root), *argv], services)
         return code, capture.out.getvalue(), capture.err.getvalue()
@@ -207,6 +211,32 @@ def test_gov_status_shows_a_scaled_lane_cap(cli):
     assert "lane codex cap 2 of max_parallel 2 since" in out and "averaged free RAM 28000 MB is at least 16384 MB" in out
     code, out, _ = cli("gov", "status", "--json")
     assert json.loads(out)["lane_caps"]["codex"]["cap"] == 2
+
+
+def test_gov_writes_one_memory_alert_naming_the_owning_task(cli):
+    import sys
+
+    from trefoil.danger import ProcessInfo
+
+    hook = [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1] + '.hooked').write_text('x')", "{path}"]
+    toml = cli.root / "trefoil.toml"
+    toml.write_text(toml.read_text(encoding="utf-8") + f"\n[report]\ndanger_ram_free_mb = 30000\nhook = {json.dumps(hook)}\n",
+                    encoding="utf-8")  # the fake machine has 28000 MB free
+    add(cli, 1, "heavy", f"Bake the lights.\n{TIME_BOX}\n", status="Running", started=cli.clock())
+    command = cli.pueue.tasks[1]["command"]
+    cli.processes = [ProcessInfo(50, 1, "sh", 2, ("sh", "-c", command)),
+                     ProcessInfo(51, 50, "engine", 36000, ("engine", "-headless")),
+                     ProcessInfo(60, 1, "browser", 3000, ("browser",))]
+    code, out, err = cli("gov", "shadow", "--ticks", "3", "--interval", "30")
+    assert code == EXIT_OK
+    reports = cli.root / ".trefoil" / "reports"
+    alerts = sorted(reports.glob("alert-*.md"))
+    assert len(alerts) == 1 and len(list(reports.glob("*.hooked"))) == 1  # once, through the report hook too
+    text = alerts[0].read_text(encoding="utf-8")
+    assert "free RAM 28000 MB is below the danger line of 30000 MB" in text
+    assert "| 51 | engine | 36,000 MB | task #1 |" in text and "| 60 | browser | 3,000 MB | unknown |" in text
+    assert "memory alert written to" in out + err
+    assert not any(call[0] in ("kill", "pause", "remove") for call in cli.pueue.calls)
 
 
 # -- quick, guards, lint ------------------------------------------------------------------------------
