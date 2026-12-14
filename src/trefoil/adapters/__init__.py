@@ -17,7 +17,10 @@ def build_adapters(config: Config) -> dict[str, AgentAdapter]:
         if lane.adapter == "fake":
             adapters[name] = FakeAdapter(name=name)
         else:
-            adapters[name] = _KINDS[lane.adapter](command=lane.command)
+            adapters[name] = _KINDS[lane.adapter](
+                command=lane.command, extra_args=lane.extra_args,
+                permission_mode=lane.permission_mode, sandbox=lane.sandbox,
+            )
     return adapters
 
 

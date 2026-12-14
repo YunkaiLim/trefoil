@@ -40,14 +40,18 @@ class CliAdapter:
     name = "cli"
     default_command: tuple[str, ...] = ()
 
-    def __init__(self, command: Sequence[str] = (), which: Which = shutil.which):
+    def __init__(self, command: Sequence[str] = (), which: Which = shutil.which, *,
+                 permission_mode: str = "", sandbox: str = "", extra_args: Sequence[str] = ()):
+        self.permission_mode = permission_mode
+        self.sandbox = sandbox
+        self._args = tuple(extra_args)
         self._override = tuple(command)
         self._which = which
 
     # -- what subclasses declare -----------------------------------------
 
     def extra_args(self, request: RunRequest) -> list[str]:
-        """Flags for model and turn limits, added to the default command only."""
+        """Flags for model and turn limits, added to configured commands too."""
         return []
 
     def extract_final_text(self, stdout: str) -> str:
@@ -63,10 +67,7 @@ class CliAdapter:
         return self._which(self.command[0]) if self.command else None
 
     def build_argv(self, request: RunRequest) -> list[str]:
-        """The full command. A configured override is used exactly as written."""
-        if self._override:
-            return list(self._override)
-        return [*self.default_command, *self.extra_args(request)]
+        return [*self.command, *self._args, *self.extra_args(request)]
 
     def read_usage(self) -> float | None:
         return None
@@ -156,6 +157,8 @@ class ClaudeAdapter(CliAdapter):
 
     def extra_args(self, request: RunRequest) -> list[str]:
         args: list[str] = []
+        if self.permission_mode:
+            args += ["--permission-mode", self.permission_mode]
         if request.max_turns is not None:
             args += ["--max-turns", str(request.max_turns)]
         if request.model:
@@ -179,12 +182,16 @@ class CodexAdapter(CliAdapter):
     default_command = ("codex", "exec")
 
     def build_argv(self, request: RunRequest) -> list[str]:
-        if self._override:
-            return list(self._override)
-        return [*self.default_command, *self.extra_args(request), "-"]
+        argv = list(self.command)
+        if argv[-1] == "-":
+            argv.pop()
+        return [*argv, *self._args, *self.extra_args(request), "-"]
 
     def extra_args(self, request: RunRequest) -> list[str]:
-        return ["--model", request.model] if request.model else []
+        args = ["--sandbox", self.sandbox] if self.sandbox else []
+        if request.model:
+            args += ["--model", request.model]
+        return args
 
 
 class GeminiAdapter(CliAdapter):

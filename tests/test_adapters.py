@@ -53,9 +53,9 @@ def test_the_prompt_never_appears_on_the_command_line(root, tmp_path):
         assert not any("PROMPT-TEXT" in part for part in adapter.build_argv(secret_prompt))
 
 
-def test_a_configured_command_is_used_exactly_as_written(root, tmp_path):
+def test_a_configured_command_keeps_model_before_stdin(root, tmp_path):
     adapter = CodexAdapter(command=["codex", "exec", "--full-auto", "-"])
-    assert adapter.build_argv(request(root, tmp_path, model="model-x")) == ["codex", "exec", "--full-auto", "-"]
+    assert adapter.build_argv(request(root, tmp_path, model="model-x")) == ["codex", "exec", "--full-auto", "--model", "model-x", "-"]
 
 
 def test_find_reports_whether_the_cli_is_installed():
@@ -201,3 +201,22 @@ def test_fake_adapter_can_be_uninstalled(root, tmp_path):
 @pytest.mark.parametrize("adapter_class", [ClaudeAdapter, CodexAdapter, GeminiAdapter])
 def test_vendor_adapters_share_the_cli_machinery(adapter_class):
     assert issubclass(adapter_class, CliAdapter)
+
+
+def test_overridden_model_matches_outcome(root, tmp_path):
+    from trefoil.hardware import FakeBackend
+    from trefoil.hardware.fake import IDLE
+    from trefoil.jobqueue import JobQueue
+    from trefoil.outcomes import list_outcomes
+    from trefoil.runner import Worker
+    from conftest import make_card
+    command = stub(tmp_path, 'import json,sys; open("out.txt","w").write(json.dumps(sys.argv[1:]))')
+    cfg = make_config(root, lanes={"claude": {"command": command, "model": "opus",
+                      "permission_mode": "plan", "extra_args": ["-p"]}})
+    adapters = build_adapters(cfg)
+    queue = JobQueue(cfg.db_path)
+    queue.submit(make_card(extra="quota: {max_turns: 3}"), role="r")
+    assert Worker(cfg, queue, FakeBackend(IDLE), adapters).run().all_done
+    argv = json.loads((root / "out.txt").read_text())
+    assert argv == ["-p", "--permission-mode", "plan", "--max-turns", "3", "--model", "opus"]
+    assert list_outcomes(cfg.db_path)[0].model == argv[-1]

@@ -65,6 +65,9 @@ class Lane:
     model: str = ""
     command: tuple[str, ...] = ()
     quota: QuotaWindow | None = None
+    permission_mode: str = ""
+    sandbox: str = ""
+    extra_args: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -221,7 +224,7 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     where = f"[lanes.{name}]"
     before = len(problems)
     for key in raw:
-        if key not in {"adapter", "role", "model", "command", "quota"}:
+        if key not in {"adapter", "role", "model", "command", "quota", "permission_mode", "sandbox", "extra_args"}:
             problems.append(f"{where} unknown key {key!r}")
     adapter = raw.get("adapter", name if name in BUILTIN_LANES else None)
     if adapter not in ADAPTER_KINDS:
@@ -235,12 +238,24 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
         problems.append(f"{where} model must be a string")
     if not isinstance(command, list) or not all(isinstance(part, str) and part for part in command):
         problems.append(f"{where} command must be a list of non-empty strings")
+    extra = raw.get("extra_args", [])
+    if not isinstance(extra, list) or not all(isinstance(a, str) and a for a in extra):
+        problems.append(f"{where} extra_args must be a list of non-empty strings")
+    for key, vendor in (("permission_mode", "claude"), ("sandbox", "codex")):
+        if key in raw and (adapter != vendor or not isinstance(raw[key], str) or not raw[key].strip()):
+            problems.append(f"{where} {key} must be a non-empty string for {vendor}")
+    if len(problems) == before:
+        for arg in [*command, *extra]:
+            if arg.split("=")[0] in ("--model", "-m", "--max-turns"):
+                problems.append(f"{where} set model on the lane and max_turns on the card instead of {arg}")
     quota = None
     if "quota" in raw:
         quota = _quota_from(raw["quota"], f"[lanes.{name}.quota]", problems)
     if len(problems) > before:
         return None
-    return Lane(name=name, adapter=adapter, role=role.strip(), model=model, command=tuple(command), quota=quota)
+    return Lane(name=name, adapter=adapter, role=role.strip(), model=model, command=tuple(command), quota=quota,
+                permission_mode=raw.get("permission_mode", ""), sandbox=raw.get("sandbox", ""),
+                extra_args=tuple(extra))
 
 
 def _quota_from(raw: Any, where: str, problems: list[str]) -> QuotaWindow | None:

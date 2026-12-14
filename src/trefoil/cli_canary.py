@@ -27,7 +27,7 @@ def register(commands: Any) -> None:
     run.add_argument("--lane", required=True, help="the lane to ask")
     run.add_argument("--task", action="append", metavar="TASK", help="only this task (may be repeated)")
     run.add_argument("--samples", type=int, metavar="N", help="answers per task (default: [canary] samples)")
-    run.add_argument("--model", help="model identifier to record (default: the lane's configured model)")
+    run.add_argument("--model", help="model to request and record (default: lane model)")
     run.set_defaults(handler=_run)
     score = actions.add_parser("score", help="score a file of recorded answers and record them")
     score.add_argument("file", metavar="FILE", help='JSON: {"model": ..., "settings": {...}, "answers": {TASK: [answer, ...]}}')
@@ -100,7 +100,7 @@ def _run(ctx: Any) -> int:
         for index in range(count):
             scratch = ctx.config.state_dir / "canary" / stamp / f"{task.id}-{index + 1}"
             scratch.mkdir(parents=True, exist_ok=True)  # an empty folder: the agent has nothing of the project to change
-            result = adapter.run(RunRequest(prompt=task.prompt, cwd=scratch, job_dir=scratch, timeout_s=settings.timeout_seconds, model=lane.model))
+            result = adapter.run(RunRequest(prompt=task.prompt, cwd=scratch, job_dir=scratch, timeout_s=settings.timeout_seconds, model=ctx.args.model or lane.model))
             if not result.ok:
                 problem = result.error or ("timed out" if result.timed_out else f"exit code {result.exit_code}")
                 break
