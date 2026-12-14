@@ -28,7 +28,7 @@ import re
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -60,7 +60,7 @@ from trefoil.guards import evaluate as evaluate_guards
 from trefoil.hardware.base import HardwareBackend
 from trefoil.jobqueue import JobQueue
 from trefoil.power import FullPower
-from trefoil.quota import QuotaState, window_bounds
+from trefoil.quota import QuotaState, hold_until
 from trefoil.report import Report, ReportSettings, TaskSummary, build_report
 from trefoil.timeutil import Clock, from_iso, to_iso, utcnow
 
@@ -494,7 +494,7 @@ class FinishedTasks:
     """The governor's ``outcome_hook``: classify a finished task and apply its handling on
     the release side only.
 
-    - ``quota``: hold the lane until its window resets (or its cooldown, else 15 min),
+    - ``quota``: hold the lane until the vendor reset (else window, cooldown or 15 min),
       counted from when the task ended, not from when the governor noticed;
     - ``declined`` / ``punted``: record the outcome for routing and suggest the next
       governed lane (``routing.next_lane``); a hard limit blocks the card in every lane;
@@ -611,7 +611,7 @@ class FinishedTasks:
         kind = failure.kind
         if kind == "quota" and lane:
             ended = task.end or now
-            until = quota_hold_until(self.config, lane, ended)
+            until = quota_hold_until(self.config, lane, ended, failure.reset_hint)
             hint = f" (the lane said: {failure.reset_hint})" if failure.reset_hint else ""
             if until > now:
                 notes.append(f"no new starts on lane {lane} until {to_iso(until)}{hint}")
@@ -666,15 +666,9 @@ _NEXT_STEP = {
 }
 
 
-def quota_hold_until(config: Config, lane_name: str, now: datetime) -> datetime:
-    """When a lane that ran out of quota at ``now`` (pass the time the run ended) may start
-    work again: the end of that quota window, else its ``cooldown_minutes``, else 15 minutes
-    (the same rule as the built-in worker)."""
-    lane = config.lane(lane_name)
-    if lane is not None and lane.quota is not None and lane.cooldown_minutes is None:
-        return window_bounds(lane.quota, now)[1]
-    minutes = lane.cooldown_minutes if lane is not None and lane.cooldown_minutes else 15
-    return now + timedelta(minutes=minutes)
+def quota_hold_until(config: Config, lane_name: str, now: datetime, reset_hint: str = "") -> datetime:
+    """Pass the time the run ended, even when observed later."""
+    return hold_until(config.lane(lane_name), now, reset_hint)
 
 
 def _exit(task: ExternalTask) -> failures.ExitResult:

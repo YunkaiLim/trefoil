@@ -1,0 +1,3 @@
+=== [timestamp redacted] ===
+Warning: this sign-in ends between [redacted] and [redacted] (in 7 days at the earliest). Renewing it does not move those dates. Run claude auth login before then, or use claude setup-token for unattended jobs.
+You've hit your 5-hour limit · resets 12:20pm (Asia/Singapore)

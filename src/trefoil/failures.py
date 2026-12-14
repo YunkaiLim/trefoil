@@ -158,6 +158,8 @@ def _rx(*patterns: str) -> tuple[re.Pattern[str], ...]:
 
 
 _QUOTA = _rx(
+    # AGY sometimes emits only this countdown, without the usual 429 message.
+    r"^\s*resets in (?:\d+h)?(?:\d+m)?\d+s\.?\s*$",
     r"\busage[\s_-]?limit\b",
     r"\bout of (?:credits?|quota|tokens)\b",
     r"\bRESOURCE_EXHAUSTED\b",
@@ -170,7 +172,11 @@ _QUOTA = _rx(
 )
 _HTTP_429 = re.compile(r"\b429\b")
 _RATE_CONTEXT = re.compile(r"(?i)too many requests|rate[\s_-]?limit|quota|exhausted|usage limit|retry[\s-]after|throttl")
-_RESET = re.compile(r"(?i)\b(?:resets?|try again|retry|available again)\s+(?:at|in|after|on)\s+[^\n;]{1,40}")
+_RESET = re.compile(
+    r"(?i)\b(?:(?:resets?|try again|retry|available again)\s+(?:at|in|after|on)\s+"
+    r"|resets?\s+(?=\d{1,2}:)|until\s+(?=\d{4}-\d{2}-\d{2}))"
+    r'[^"\n;]{1,96}'
+)
 _CONTENT_FILTER = _rx(
     r"\bcontent[\s_-]?(?:policy|filter(?:ing)?|management\s+policy)\b",
     r"\bfinish_?reason\W{0,6}(?:content_filter|safety|prohibited_content|blocklist)\b",
@@ -419,12 +425,12 @@ def classify(
         for kind, patterns in (("quota", _QUOTA), ("content-filter", _CONTENT_FILTER)):
             message = vendor_message(answer, patterns)
             if message:
-                return FailureClass(kind, message, _reset_hint(answer) if kind == "quota" else "")
+                return FailureClass(kind, message, reset_hint(answer) if kind == "quota" else "")
     else:
         found = _latest_class(log_text, quota_patterns) or _latest_class(answer, ())
         if found is not None:
             kind, line = found
-            return FailureClass(kind, _clip(line.strip()), _reset_hint(line) if kind == "quota" else "")
+            return FailureClass(kind, _clip(line.strip()), reset_hint(line) if kind == "quota" else "")
     decline = detect_decline(answer)
     if decline:
         return FailureClass("declined", decline)
@@ -513,7 +519,8 @@ def detect_limit(text: str) -> str | None:
     return _clip(evidence[0]) if evidence else None
 
 
-def _reset_hint(text: str) -> str:
+def reset_hint(text: str) -> str:
+    """Last reset phrase in a vendor diagnostic, preserving the zone's case."""
     matches = list(_RESET.finditer(text or ""))
     if not matches:
         return ""
@@ -678,5 +685,5 @@ def _is_int(value: Any) -> bool:
 __all__ = [
     "CANCEL_CODES", "HANDLINGS", "KINDS", "OK", "STATUS_CONTROL_C_EXIT", "ExitResult", "FailureClass", "Handling",
     "PuntCheck", "classify", "concrete_steps", "detect_decline", "detect_limit", "detect_punt", "draft_rule", "handling",
-    "is_punt", "propose_guard", "signature", "technical_evidence", "vendor_message",
+    "is_punt", "propose_guard", "reset_hint", "signature", "technical_evidence", "vendor_message",
 ]  # fmt: skip

@@ -359,6 +359,15 @@ def test_b2_noignore(root, config):
     assert queue.get(job.id).state == DONE and ignore.read_text() == "# custom"
 
 
+def test_worker_uses_vendor_reset_before_cooldown(root, clock):
+    cfg = make_config(root, lanes={"agy": {"adapter": "gemini", "cooldown_minutes": 5}})
+    stop = RunResult(exit_code=1, error="RESOURCE_EXHAUSTED. Resets in 4h2m47s")
+    worker, queue, _ = worker_for(cfg, {"agy": FakeAdapter("agy", lambda req: stop)}, clock=clock)
+    queue.submit(make_card(lane="agy"), role="r")
+    assert worker.run().started == 1
+    assert queue.holds()["agy"] == clock() + timedelta(hours=4, minutes=2, seconds=47)
+
+
 def test_exhaustion_replay_survives_restart(root, clock):
     cfg = make_config(root, limits={"light": 1}, lanes={"agy": {"adapter": "gemini", "cooldown_minutes": 5}})
     ran = []

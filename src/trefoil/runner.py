@@ -10,7 +10,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from trefoil import handoff, outcomes, projectmap
+from trefoil import failures, handoff, outcomes, projectmap
 from trefoil.adapters.base import AgentAdapter, RunRequest, RunResult
 from trefoil.cards import CardError, load_card
 from trefoil.config import Config, ConfigError, load_extension_table
@@ -23,7 +23,7 @@ from trefoil.procs import ProcessIdentity, is_alive
 from trefoil.prompts import build_prompt
 from trefoil.resources import Demands, check, load_resource_settings, parse_resources
 from trefoil.seats import load_seats
-from trefoil.quota import QuotaState, estimate_minutes, overlap_minutes, window_bounds
+from trefoil.quota import QuotaState, estimate_minutes, hold_until, overlap_minutes, window_bounds
 from trefoil.scheduler import JobView, Snapshot, cap_reasons, decide
 from trefoil.timeutil import Clock, utcnow
 
@@ -295,13 +295,11 @@ class Worker:
             "final_text": result.final_text[-_FINAL_TEXT_LIMIT:],
         }
         if not result.ok:
-            diagnostic = "\n".join((result.error, result.diagnostics, result.final_text)).casefold()
-            if not result.timed_out and any(p.casefold() in diagnostic for p in lane.exhaustion_patterns):
+            diagnostic = "\n".join((result.error, result.diagnostics, result.final_text))
+            folded = diagnostic.casefold()
+            if not result.timed_out and any(p.casefold() in folded for p in lane.exhaustion_patterns):
                 now = self._clock()
-                if lane.quota and lane.cooldown_minutes is None:
-                    until = window_bounds(lane.quota, now)[1]
-                else:
-                    until = now + timedelta(minutes=lane.cooldown_minutes or 15)
+                until = hold_until(lane, now, failures.reset_hint(diagnostic))
                 self.queue.exhausted(job, until)
                 self._log(f"lane {job.lane} out until {until:%H:%M} UTC")
                 return QUEUED

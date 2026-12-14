@@ -241,7 +241,7 @@ def test_finished_tasks_are_handled_once_and_old_ones_are_only_marked_seen(root,
     second = gov.tick("run")
     [outcome] = second.outcomes
     assert (outcome.task_id, outcome.decision, outcome.failure_class) == (2, "failed", "quota")
-    assert outcome.hold_lane_until == pueue.tasks[2]["ended"] + timedelta(minutes=15)  # counted from its end
+    assert outcome.hold_lane_until == pueue.tasks[2]["ended"] + timedelta(hours=2)  # vendor clock, from its end
     assert JobQueue(config.db_path, clock=clock).holds()["codex"] == outcome.hold_lane_until
     pueue.add(4, folder=task_folder(root, "later", f"Later.\n{TIME_BOX}\n", "low"), root=root)
     clock.advance(minutes=1)
@@ -405,9 +405,9 @@ def test_a_quota_hold_seen_in_shadow_still_holds_when_run_mode_starts(root, cloc
     run = wired(root, clock, pueue, config)  # the owner switches to `gov run`: a new process
     result = run.tick("run")
     assert result.decision(2).action == HOLD
-    assert result.decision(2).reasons[0] == "lane codex is out of quota until 2026-01-05 12:15 UTC"
+    assert result.decision(2).reasons[0] == "lane codex is out of quota until 2026-01-05 14:00 UTC"
     assert ["enqueue", "2"] not in pueue.calls
-    assert JobQueue(config.db_path, clock=clock).holds()["codex"] == pueue.tasks[1]["ended"] + timedelta(minutes=15)
+    assert JobQueue(config.db_path, clock=clock).holds()["codex"] == pueue.tasks[1]["ended"] + timedelta(hours=2)
 
 
 def test_shadow_mode_writes_no_proposal_counts(root, clock, pueue):
