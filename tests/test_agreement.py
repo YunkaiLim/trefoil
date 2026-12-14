@@ -1,0 +1,296 @@
+"""`trefoil gov agreement`: shadow decisions against the queue's real start times.
+
+Everything is read from synthetic fixtures (tests/fixtures/agreement) or a fake pueue;
+no real queue is started."""
+
+import json
+import shutil
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from trefoil import agreement
+from trefoil.config import ConfigError
+from trefoil.executors.pueue import ExternalTask, parse_status
+from trefoil.governor import governor_settings_from_table
+from trefoil.wiring import read_decision_log
+
+from conftest import make_config
+from test_cli_gov import Cli
+from test_governor import FakePueue, governor
+
+FIXTURES = Path(__file__).parent / "fixtures" / "agreement"
+UTC = timezone.utc
+NOW = datetime(2026, 1, 5, 11, 0, 30, tzinfo=UTC)
+GROUPS = {"agents": "codex"}
+
+
+def t(hour, minute, second=0):
+    return datetime(2026, 1, 5, hour, minute, second, tzinfo=UTC)
+
+
+def fixture():
+    tasks, _ = parse_status((FIXTURES / "status.json").read_text(encoding="utf-8"))
+    return read_decision_log(FIXTURES / "decisions.jsonl"), tasks
+
+
+def by_task(report, kind):
+    return {item.task: item for item in report.items if item.kind == kind}
+
+
+def ticks(start, end, every=30, **extra):
+    """Heartbeat lines every ``every`` seconds from start up to (not including) end."""
+    rows, now = [], start
+    while now < end:
+        rows.append({"at": now.isoformat(), "mode": "shadow", "event": "tick", "candidates": 0, **extra})
+        now += timedelta(seconds=every)
+    return rows
+
+
+def decision(at, task, action, *reasons, mode="shadow"):
+    return {"at": at.isoformat(), "mode": mode, "task": task, "decision": action, "lane": "codex", "reasons": list(reasons)}
+
+
+def task(task_id, start=None, group="agents"):
+    return ExternalTask(task_id, group, "Running" if start else "Stashed", start=start)
+
+
+# -- the fixture: every case at once ------------------------------------------------------
+
+
+def test_the_fixture_counts_agreements_and_disagreements_on_both_sides():
+    rows, tasks = fixture()
+    report = agreement.compare(rows, tasks, GROUPS, NOW)
+    starts, releases = by_task(report, "start"), by_task(report, "release")
+
+    assert starts[1].agreed is True and releases[1].agreed is True  # shadow released it, it started 40 s later
+    assert starts[2].verdict == agreement.TOO_STRICT and starts[2].group == "slot or lock" and not starts[2].unsafe
+    assert "lock engine is claimed" in starts[2].shadow
+    assert releases[5].verdict == agreement.TOO_LOOSE and releases[5].reality == "did not start: still Stashed"
+    assert 10 not in starts  # an ungoverned group is left out
+    assert report.tick_seconds == 30 and report.tick_source == "measured"
+    assert (len(report.agreements), len(report.disagreements), len(report.unjudged)) == (4, 6, 3)
+    assert report.percent == pytest.approx(40.0)
+    assert not report.ready
+
+
+def test_reality_breaking_a_limit_is_unsafe_and_listed_first():
+    rows, tasks = fixture()
+    report = agreement.compare(rows, tasks, GROUPS, NOW)
+    assert [(item.task, item.group) for item in report.unsafe] == [
+        (3, agreement.HARDWARE), (4, agreement.HARD_CAP), (11, agreement.HARD_LIMIT)]
+    text = agreement.render(report)
+    assert text.index("Reality was unsafe here") < text.index("Disagreements by reason")
+    assert text.splitlines()[-1].startswith("verdict: not ready to take over: reality broke a hard cap")
+
+
+def test_a_missing_stretch_and_a_restart_leave_starts_unjudged_and_episodes_separate():
+    rows, tasks = fixture()
+    report = agreement.compare(rows, tasks, GROUPS, NOW)
+    starts, unjudged = by_task(report, "start"), {item.task: item for item in report.unjudged}
+    assert "no shadow tick around the start" in unjudged[7].why_unjudged  # started while shadow was stopped
+    assert "between two ticks" in unjudged[8].why_unjudged  # shadow never saw it as a candidate
+    assert "window has not ended" in unjudged[9].why_unjudged
+    assert [(gap.start, gap.end) for gap in report.gaps] == [(t(10, 29, 30), t(10, 40))]
+    # task 6: released at 10:24 (no start within 10 min), held, then released again after the restart
+    six = [item for item in report.items if item.task == 6 and item.kind == "release"]
+    assert [(item.at, item.verdict) for item in six] == [(t(10, 24), agreement.TOO_LOOSE), (t(10, 40), "agree")]
+    assert "started 26 min later" in six[0].reality
+    assert starts[6].agreed is True
+
+
+def test_since_limits_both_sides():
+    rows, tasks = fixture()
+    report = agreement.compare(rows, tasks, GROUPS, NOW, since=t(10, 45))
+    assert sorted((item.task, item.kind) for item in report.items) == [
+        (6, "start"), (8, "start"), (9, "release"), (11, "start")]
+    assert report.gaps == ()
+
+
+# -- smaller cases built in the test ------------------------------------------------------
+
+
+def test_full_agreement_is_ready_and_the_threshold_comes_from_the_caller():
+    rows = ticks(t(10, 0), t(10, 30))
+    rows += [decision(t(10, 1), 1, "release"), decision(t(10, 6), 2, "release")]
+    tasks = [task(1, t(10, 1, 20)), task(2, t(10, 6, 5))]
+    report = agreement.compare(rows, tasks, GROUPS, t(10, 30))
+    assert report.percent == 100.0 and report.ready
+    assert report.verdict().startswith("ready to take over: agreement 100.0%")
+
+    rows += [decision(t(10, 10), 3, "hold", "lock engine is claimed by a running task")]
+    tasks.append(task(3, t(10, 10, 10)))
+    strict = agreement.compare(rows, tasks, GROUPS, t(10, 30), threshold=80)
+    assert strict.percent == pytest.approx(80.0) and strict.ready  # 4 of 5, a soft reason, threshold 80
+    assert not agreement.compare(rows, tasks, GROUPS, t(10, 30), threshold=95).ready
+
+
+def test_a_release_followed_by_a_start_in_the_window_agrees_and_a_late_one_does_not():
+    rows = ticks(t(10, 0), t(11, 0)) + [decision(t(10, 5), 1, "release")]
+    early = agreement.compare(rows, [task(1, t(10, 14))], GROUPS, t(11, 0), window_minutes=10)
+    late = agreement.compare(rows, [task(1, t(10, 16))], GROUPS, t(11, 0), window_minutes=10)
+    assert by_task(early, "release")[1].agreed is True
+    assert by_task(late, "release")[1].verdict == agreement.TOO_LOOSE
+    assert by_task(late, "start")[1].verdict == agreement.TOO_STRICT  # shadow's release was 11 min before the start
+
+
+def test_a_hold_only_for_one_release_per_lane_per_tick_agrees_within_one_tick():
+    rows = ticks(t(10, 0), t(10, 10)) + [decision(t(10, 1), 1, "release"),
+                                         decision(t(10, 1), 2, "hold", "lane codex already released task 1 in this pass")]
+    report = agreement.compare(rows, [task(1, t(10, 1, 5)), task(2, t(10, 1, 5))], GROUPS, t(10, 10))
+    assert by_task(report, "start")[2].agreed is True and "next tick" in by_task(report, "start")[2].shadow
+    rows.append(decision(t(10, 5), 3, "hold", "lane codex already released task 1 in this pass", "group agents is paused"))
+    mixed = agreement.compare(rows, [task(3, t(10, 5, 5))], GROUPS, t(10, 10))
+    assert by_task(mixed, "start")[3].verdict == agreement.TOO_STRICT  # another reason too: a real disagreement
+
+
+def test_a_task_gone_from_the_queue_is_a_disagreement_with_that_reason():
+    rows = ticks(t(10, 0), t(10, 30)) + [decision(t(10, 1), 4, "release")]
+    report = agreement.compare(rows, [], GROUPS, t(10, 30))
+    assert report.disagreements[0].reality == "no longer in the queue (removed or cleaned)"
+
+
+def test_a_quick_restart_relogs_decisions_without_a_new_episode_or_a_gap():
+    rows = ticks(t(10, 0), t(10, 10))
+    rows += [decision(t(10, 1), 1, "hold", "group agents is paused"), decision(t(10, 2), 1, "release"),
+             decision(t(10, 2, 30), 1, "release"), decision(t(10, 3), 1, "release")]  # restarted at 10:02:30
+    rows += [decision(t(10, 2, 30), 2, "hold", "slot engine is full (1 of 1 in use)")]  # re-logged after the restart
+    report = agreement.compare(rows, [task(1, t(10, 3, 10))], GROUPS, t(10, 10))
+    assert [item.kind for item in report.items if item.task == 1] == ["release", "start"]
+    assert report.gaps == () and report.ready
+
+
+def test_an_old_log_without_heartbeats_shows_quiet_stretches_as_gaps():
+    rows = [decision(t(10, 0), 1, "hold", "slot engine is full (1 of 1 in use)"), decision(t(10, 0, 30), 2, "release"),
+            decision(t(10, 20), 2, "release")]
+    report = agreement.compare(rows, [task(1, t(10, 10))], GROUPS, t(10, 21), tick_seconds=30)
+    assert report.tick_source == "given"
+    assert "no shadow tick around the start" in report.unjudged[0].why_unjudged
+    assert report.gaps[0].start == t(10, 0, 30)
+
+
+def test_nothing_to_compare_is_not_ready():
+    report = agreement.compare([], [task(1, t(10, 1))], GROUPS, t(10, 30))
+    assert report.percent is None and not report.ready
+    assert "nothing to compare yet" in report.verdict()
+    assert "no shadow ticks" in " ".join(report.notes)
+
+
+def test_run_mode_lines_and_unreadable_times_are_ignored():
+    rows = ticks(t(10, 0), t(10, 10)) + [decision(t(10, 1), 1, "release", mode="run"), {"mode": "shadow", "at": "yesterday"}]
+    report = agreement.compare(rows, [], GROUPS, t(10, 10))
+    assert report.items == ()
+    assert "1 shadow line without a readable time" in report.notes[0]
+
+
+@pytest.mark.parametrize("reasons, group, unsafe", [
+    (["lane codex max_parallel 2 reached"], agreement.HARD_CAP, True),
+    (["account team max_parallel 3 reached"], agreement.HARD_CAP, True),
+    (["gpu-heavy limit reached (1/1 running)"], agreement.HARD_CAP, True),
+    (["refused by a guard: effort-cap: high is above lane codex's cap medium"], agreement.HARD_CAP, True),
+    (["average CPU 95% is over the 90% maximum; not admitting new jobs"], agreement.HARDWARE, True),
+    (["starting it would push used VRAM to 9000 MB on the least-loaded GPU (maximum 6000 MB)"], agreement.HARDWARE, True),
+    (["slot engine is full (1 of 1 in use)", "free RAM 100 MB is below the 4000 MB minimum"], agreement.HARDWARE, True),
+    (["no hardware reading; nothing is released without one"], "hardware reading missing", False),
+    (["refused by a guard: time-box-required: no time box"], "guard", False),
+    (["waiting for something new"], "other", False),
+])
+def test_reason_groups(reasons, group, unsafe):
+    assert agreement.reason_group(reasons) == (group, unsafe)
+
+
+# -- against the real governor's log ------------------------------------------------------
+
+
+def test_the_governors_own_shadow_log_agrees_with_a_scheduler_that_does_the_same(root, clock):
+    """Shadow next to a scheduler that starts what fits: every start and release agrees."""
+    pueue = FakePueue(clock, {"agents": 2})
+    for task_id in range(1, 5):
+        pueue.add(task_id, status="Queued", root=root)
+    gov = governor(root, clock, pueue)
+    for _ in range(20):
+        gov.tick("shadow")
+        pueue.schedule()  # the owner's queue starts what fits its parallel limit
+        clock.advance(seconds=30)
+        for running in pueue.running():
+            if clock() - running["started"] >= timedelta(minutes=3):
+                pueue.set(running["id"], status="Done", result="Success")
+    rows = read_decision_log(root / ".trefoil" / "governor.jsonl")
+    assert any(row.get("event") == "tick" for row in rows)  # quiet ticks still leave a line
+    tasks = gov.client.status()
+    report = agreement.compare(rows, tasks, GROUPS, clock())
+    starts = [item for item in report.items if item.kind == "start"]
+    assert len(starts) == 4 and all(item.agreed for item in starts), agreement.render(report)
+    assert report.ready, agreement.render(report)
+
+
+def test_the_governor_writes_a_heartbeat_when_nothing_changed(root, clock):
+    pueue = FakePueue(clock)
+    pueue.add(1, root=root)
+    gov = governor(root, clock, pueue, thresholds={"ram_free_mb_min": 999999})
+    gov.tick("shadow")
+    clock.advance(seconds=30)
+    gov.tick("shadow")
+    rows = read_decision_log(root / ".trefoil" / "governor.jsonl")
+    assert [row.get("event") or row.get("decision") for row in rows] == ["hold", "tick"]
+    assert rows[1]["candidates"] == 1
+
+
+def test_takeover_agreement_min_is_read_and_checked(root):
+    config = make_config(root, lanes={"codex": {}})
+    assert governor_settings_from_table({}, config).takeover_agreement_min == 95.0
+    assert governor_settings_from_table({"takeover_agreement_min": 90}, config).takeover_agreement_min == 90.0
+    with pytest.raises(ConfigError, match="takeover_agreement_min must be a percentage"):
+        governor_settings_from_table({"takeover_agreement_min": 120}, config)
+
+
+# -- the command --------------------------------------------------------------------------
+
+
+class StatusOnly:
+    """Answers ``pueue status --json`` with the fixture; any other pueue call fails the test."""
+
+    def __init__(self, text):
+        self.text = text
+        self.calls = []
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append(list(argv[1:]))
+        assert list(argv[1:]) == ["status", "--json"], argv
+        return SimpleNamespace(returncode=0, stdout=self.text, stderr="")
+
+
+@pytest.fixture
+def command(root):
+    (root / "trefoil.toml").write_text('[lanes.codex]\n\n[governor]\ntakeover_agreement_min = 90\n\n'
+                                       '[governor.groups]\nagents = "codex"\n', encoding="utf-8")
+    (root / ".trefoil").mkdir()
+    shutil.copy(FIXTURES / "decisions.jsonl", root / ".trefoil" / "governor.jsonl")
+    cli = Cli(root)
+    cli.clock.now = NOW
+    cli.pueue = StatusOnly((FIXTURES / "status.json").read_text(encoding="utf-8"))
+    return cli
+
+
+def test_the_command_prints_the_report_and_exits_1_when_not_ready(command):
+    code, out, err = command("gov", "agreement")
+    assert code == 1, err
+    assert "compared 10: 4 agree, 6 disagree -> agreement 40.0%" in out
+    assert out.rstrip().splitlines()[-1].startswith("verdict: not ready to take over")
+    assert command.pueue.calls == [["status", "--json"]]  # it only reads
+
+
+def test_the_command_takes_since_window_and_json(command):
+    code, out, _ = command("gov", "agreement", "--since", "15m", "--window-min", "5", "--json")
+    data = json.loads(out)
+    assert code == 1
+    assert data["since"] == "2026-01-05T10:45:30.000+00:00" and data["window_minutes"] == 5 and data["threshold"] == 90
+    assert {item["task"] for item in data["items"]} == {6, 9, 11}
+    assert data["unsafe"] == 1 and data["ready"] is False
+
+
+def test_the_command_refuses_a_bad_since(command):
+    code, _, err = command("gov", "agreement", "--since", "yesterday")
+    assert code == 2 and "--since" in err
