@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -95,7 +95,7 @@ DEFAULT_METHODS: Mapping[str, tuple[MethodSpec, ...]] = MappingProxyType({
 class MethodTable:
     """Methods per kind plus a default credit budget (None = no budget set)."""
 
-    methods: Mapping[str, tuple[MethodSpec, ...]] = DEFAULT_METHODS
+    methods: Mapping[str, tuple[MethodSpec, ...]] = field(default_factory=lambda: DEFAULT_METHODS)  # a mappingproxy is unhashable on 3.11
     credit_budget: float | None = None
 
     def for_kind(self, kind: str) -> tuple[MethodSpec, ...]:
