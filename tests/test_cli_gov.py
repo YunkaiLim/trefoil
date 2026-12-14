@@ -195,6 +195,20 @@ def test_gov_explain_shows_after_waits_and_the_order_position(cli):
     assert code == EXIT_OK and "  note: order position 1 of 2 (release-order.toml)" in out
 
 
+def test_gov_status_shows_a_scaled_lane_cap(cli):
+    toml = cli.root / "trefoil.toml"
+    toml.write_text(toml.read_text(encoding="utf-8").replace(
+        "[lanes.codex]\nmax_parallel = 2\n",
+        "[lanes.codex]\nmax_parallel = 2\nscale = [{ ram_free_mb_below = 12288, cap = 1 }, "
+        "{ ram_free_mb_at_least = 16384, cap = 2 }]\n"), encoding="utf-8")
+    cli("gov", "shadow", "--once")  # the fake machine has 28000 MB free
+    code, out, _ = cli("gov", "status")
+    assert code == EXIT_OK
+    assert "lane codex cap 2 of max_parallel 2 since" in out and "averaged free RAM 28000 MB is at least 16384 MB" in out
+    code, out, _ = cli("gov", "status", "--json")
+    assert json.loads(out)["lane_caps"]["codex"]["cap"] == 2
+
+
 # -- quick, guards, lint ------------------------------------------------------------------------------
 
 
