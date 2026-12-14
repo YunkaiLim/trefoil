@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import timedelta
 from types import SimpleNamespace
 
 from trefoil import ordering, routing, seats
@@ -125,3 +126,21 @@ def test_a_saved_scaled_cap_that_no_band_sets_is_not_trusted(root, clock):
     assert result.errors == ()
     assert result.decision(1).action == RELEASE
     assert gov._scale_caps["run"]["codex"] == 1  # the lowest band cap, the safe start
+
+
+# -- C6, C7: state files that cannot be read ------------------------------------------------------
+
+
+def test_a_torn_resumed_file_does_not_resume_an_owner_pause_again(root, clock):
+    pueue = FakePueue(clock)
+    pueue.add(7, "Paused", started=clock() - timedelta(hours=1), root=root)
+    first = governor(root, clock, pueue, table={"paused_by_governor": [7]})
+    assert first.tick("run").decision(7).via == "start"
+    pueue.set(7, status="Paused")  # the owner pauses it by hand afterwards
+    state = root / ".trefoil" / "governor_resumed.json"
+    state.write_bytes(b'{"resumed": {"7": "2026-01-05T11:00:00.000+00:00"')  # a torn write
+    clock.advance(minutes=2)
+    result = governor(root, clock, pueue, table={"paused_by_governor": [7]}).tick("run")  # a restart
+    assert pueue.release_calls.count(["start", "7"]) == 1
+    assert any("governor_resumed.json" in error for error in result.errors)
+

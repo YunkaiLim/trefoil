@@ -818,6 +818,7 @@ class Governor:
         self._local_tz = local_tz
         self._resumable = set(self.settings.paused_by_governor) | set(paused_by_governor)
         self._resumed: dict[str, str] | None = None  # paused_by_governor ids resumed once (persisted), -> start time
+        self._state_errors: list[str] = []  # unreadable state files, reported with the next tick's errors
         self._left_alone_noted: tuple[int, ...] = ()  # paused tasks last named in a tick note as left alone
         self._released: dict[int, datetime] = {}  # task id -> when this governor released it (run mode)
         self._parallel_applied = False
@@ -984,6 +985,8 @@ class Governor:
                 decision = replace(decision, via="stash" if done else "")
             decisions.append(decision)
             taken[task.id] = done
+        errors.extend(self._state_errors)
+        self._state_errors.clear()
         result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes),
                             reading, tuple(scale_changes))
         self._log_tick(result, taken, by_id)
@@ -1399,6 +1402,12 @@ class Governor:
 
     def _load_resumed(self) -> dict[str, str]:
         if self._resumed is None:
+            if _unreadable(self.resumed_path, "resumed"):
+                # fail closed: without the record a task the owner paused again would be resumed a second time
+                self._resumed = {str(task_id): "" for task_id in self._resumable}
+                self._state_errors.append(f"cannot read {self.resumed_path.name}; every paused_by_governor task counts as "
+                                          f"resumed already, so none is resumed until the file is fixed or removed")
+                return self._resumed
             data = _read_json(self.resumed_path)
             resumed = data.get("resumed") if isinstance(data, Mapping) else None
             self._resumed = {str(k): str(v) for k, v in resumed.items()} if isinstance(resumed, Mapping) else {}
@@ -1930,6 +1939,14 @@ def _read_json(path: Path) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def _unreadable(path: Path, key: str) -> bool:
+    """The state file exists but is not a JSON object with a ``key`` object (a torn write, a hand edit)."""
+    if not path.exists():
+        return False
+    data = _read_json(path)
+    return not (isinstance(data, Mapping) and isinstance(data.get(key), Mapping))
 
 
 def _tail_records(path: Path, limit: int) -> list[dict[str, Any]]:
