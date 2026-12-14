@@ -19,7 +19,7 @@ from typing import Any
 from trefoil import brieflint, guards, methods, planner, quick, report, routing, skills
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
-from trefoil.executors.pueue import DONE, PueueError
+from trefoil.executors.pueue import DONE, PAUSED, PueueError
 from trefoil.governor import LOG_FILE, RELEASE, SHADOW, Governor, TickResult, load_governor_settings, make_client
 from trefoil.governor import profile as profile_task
 from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError, load_max_hours, parse_until
@@ -330,9 +330,13 @@ def _gov_explain(ctx: Any) -> int:
             ctx.say(f"finished: {failure.kind} ({failure.evidence}); handling {failure.handling.action}: {failure.handling.note}")
         for note in notes:
             ctx.say(f"  note: {note}")
+    elif task.status == PAUSED:
+        ctx.say(f"not a candidate: {governor.left_alone_reason(task)}")
     else:
         ctx.say(f"not a candidate: the queue has it {task.status}")
-    if governor.guard_eval is not None and governor.last_snapshot is not None:
+    if task.status == PAUSED:
+        ctx.say("guards: not run for a paused task (it was admitted before it was paused)")
+    elif governor.guard_eval is not None and governor.last_snapshot is not None:
         hits = list(governor.guard_eval(task, task_profile, governor.last_snapshot))
         ctx.say("guards: " + ("none fired" if not hits else ""))
         for hit in hits:

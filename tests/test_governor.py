@@ -322,19 +322,22 @@ def test_a_task_paused_on_the_governors_behalf_is_resumed_even_while_it_holds_it
                    paused_by_governor=[1])
     result = gov.tick("run")
     assert result.decision(1).action == RELEASE and result.decision(1).via == "start"
-    assert result.decision(2).action == SKIP
-    assert result.decision(2).reasons == ("paused outside the governor; only tasks paused on its behalf are resumed",)
+    assert result.decision(2) is None  # paused by someone else: not a candidate, only named in a note
+    assert ("paused tasks left alone and not counted against any group or lane limit: 2 (paused outside the governor; "
+            "not in [governor] paused_by_governor)") in result.notes
     assert pueue.release_calls == [["start", "1"]]
 
 
-def test_a_task_suspended_outside_the_governor_keeps_its_slots(root, clock, pueue):
+def test_a_task_paused_outside_the_governor_is_left_alone_and_not_counted(root, clock, pueue):
     pueue.add(1, "Paused", folder=folder(root, "p1", ["slot:engine"]), started=clock() - timedelta(hours=1), root=root)
     pueue.add(2, folder=folder(root, "e2", ["slot:engine"]), root=root)
     pueue.add(3, folder=folder(root, "t3"), root=root)
-    result = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}}).tick("shadow")
-    assert result.decision(1).action == SKIP
-    assert result.decision(2).reasons == ("slot engine is full (1 of 1 in use)",)
-    assert result.released == (3,)
+    gov = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}})
+    result = gov.tick("shadow")
+    assert result.decision(1) is None and result.released == (2,)  # its slot is not counted: it does not run
+    assert result.decision(3).reasons == ("lane codex already released task 2 in this pass",)
+    assert any(note.startswith("paused tasks left alone and not counted") and ": 1 (" in note for note in result.notes)
+    assert not any(note.startswith("paused tasks left alone") for note in gov.tick("shadow").notes)  # said once
 
 
 # -- the queue's own rules -----------------------------------------------------------------
@@ -390,7 +393,7 @@ def test_shadow_mode_never_calls_a_release_method(root, clock, pueue):
                    lanes={"codex": {"max_parallel": 1}})
     for _ in range(3):
         result = gov.tick("shadow")
-        # the paused task keeps the lane's one slot (as pueue counts it), so resuming it is the release
+        # the paused task is resumed before anything new is released into its lane
         assert result.released == (3,) and result.actions_taken == () and result.errors == ()
         assert result.decision(2).action == HOLD and result.decision(2).via == ""
         assert "group agents parallel is 8, lane codex cap is 1" in result.notes
@@ -690,18 +693,18 @@ def test_a_task_whose_folder_cannot_be_profiled_is_held_and_the_rest_go_on(root,
         "its task folder could not be read: RecursionError: maximum recursion depth exceeded",)
 
 
-def test_a_paused_task_keeps_its_group_and_lane_slot(root, clock, pueue):
+def test_a_paused_task_holds_no_group_or_lane_slot(root, clock, pueue):
     pueue.add(1, "Running", started=clock() - timedelta(minutes=5), root=root)
     pueue.add(2, "Paused", started=clock() - timedelta(hours=1), root=root)  # paused by the owner
     pueue.add(3, "Queued", root=root)
     pueue.add(4, root=root)
     gov = governor(root, clock, pueue)  # group parallel 2, lane cap 2
     result = gov.tick("run")
-    assert result.released == ()
-    assert result.decision(3).reasons[:2] == ("group agents runs 2 of its 2 parallel tasks", "lane codex max_parallel 2 reached")
-    assert result.decision(3).via == "stash" and ["start", "3"] not in pueue.release_calls
+    assert result.released == (3,) and ["start", "3"] in pueue.release_calls  # one running of two: room for one
+    assert result.decision(4).reasons[:2] == ("group agents runs 2 of its 2 parallel tasks", "lane codex max_parallel 2 reached")
     clock.advance(minutes=2)
-    assert gov.tick("run").released == ()  # nothing is force-started after the warm-up either
+    assert gov.tick("run").released == ()  # 1 and 3 run: the lane is full; the paused task does not count
+    assert len(pueue.running()) == 2
 
 
 def test_a_quoted_task_folder_with_a_space_is_read(root, clock, pueue):
@@ -738,11 +741,12 @@ def test_a_task_paused_on_the_governors_behalf_is_resumed_once_even_across_resta
     assert first.tick("run").decision(7).via == "start"
     pueue.set(7, status="Paused")  # the owner pauses it by hand afterwards
     clock.advance(minutes=2)
-    assert first.tick("run").decision(7).action == SKIP
+    assert first.tick("run").decision(7) is None
     second = governor(root, clock, pueue, table={"paused_by_governor": [7]})  # the governor restarted
-    decision = second.tick("run").decision(7)
-    assert decision.action == SKIP
-    assert decision.reasons == ("paused again after the governor resumed it once; a later pause is the owner's",)
+    result = second.tick("run")
+    assert result.decision(7) is None
+    assert ("paused tasks left alone and not counted against any group or lane limit: 7 (paused again after the "
+            "governor resumed it once)") in result.notes
     assert pueue.release_calls.count(["start", "7"]) == 1
 
 
@@ -786,3 +790,98 @@ def test_the_candidate_order_hook_decides_who_goes_first(root, clock):
                       order=lambda candidates, profiles, now: 1 / 0)
     result = broken.tick("shadow")
     assert result.released == (1,) and any(note.startswith("candidate order fell back") for note in result.notes)
+
+
+# -- paused tasks: only running tasks hold slots (first shadow run, F1) ------------------------
+
+
+def test_paused_tasks_on_the_governors_behalf_never_deadlock_the_lane(root, clock):
+    """Three running, three paused on the governor's behalf, nine stashed, cap 3: before the
+    fix the paused tasks held three of three slots and were refused by guards, so nothing moved."""
+    pueue = FakePueue(clock, {"agents": 3})
+    for task_id in (1, 2, 3):
+        pueue.add(task_id, "Running", started=clock() - timedelta(minutes=20), root=root)
+    for task_id in (4, 5, 6):
+        pueue.add(task_id, "Paused", started=clock() - timedelta(hours=1), root=root)
+    for task_id in range(7, 16):
+        pueue.add(task_id, root=root)
+    gov = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}}, paused_by_governor=[4, 5, 6])
+    first = gov.tick("run")
+    assert first.released == ()
+    assert first.decision(4).reasons == ("group agents runs 3 of its 3 parallel tasks", "lane codex max_parallel 3 reached")
+    assert "lane codex resumes paused tasks 4, 5, 6 before it releases new work" in first.decision(7).reasons
+    peak, order = 0, []
+    for step in range(40):
+        if step % 2 == 0 and pueue.running():
+            pueue.set(pueue.running()[0]["id"], status="Done", result="Success")
+        order += list(gov.tick("run").released)
+        pueue.schedule()
+        peak = max(peak, len(pueue.running()))
+        clock.advance(seconds=30)
+    assert peak == 3  # the cap holds across resumes and new releases
+    assert order[:3] == [4, 5, 6]  # every paused task is resumed before anything new starts
+    assert sorted(order) == list(range(4, 16))  # nothing is stuck
+
+
+def test_guards_are_not_run_on_a_paused_task_the_governor_resumes(root, clock, pueue):
+    pueue.add(1, "Paused", folder=folder(root, "p1"), started=clock() - timedelta(hours=1), root=root)
+    pueue.add(2, folder=folder(root, "s2"), root=root)
+    pueue.add(3, "Paused", started=clock() - timedelta(hours=1), root=root)
+    pueue.tasks[3]["command"] = "python agent.py --task-dir work/gone"  # its folder was cleaned up meanwhile
+    seen = []
+
+    def guard_eval(task, task_profile, snapshot):
+        seen.append(task.id)
+        return [("refuse", "every brief here would be refused")]
+
+    gov = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}}, paused_by_governor=[1, 3],
+                   guard_eval=guard_eval)
+    result = gov.tick("run")
+    assert result.decision(1).action == RELEASE and result.decision(1).via == "start"
+    assert result.decision(3).reasons == ("lane codex already released task 1 in this pass",)  # not held for its folder
+    assert any("does not exist" in note and "resumed on the caps, the hardware and the locks alone" in note
+               for note in result.decision(3).notes)
+    assert result.decision(2).action == SKIP and seen == [2]  # only the new task met the guards
+    clock.advance(seconds=30)
+    assert gov.tick("run").decision(3).via == "start" and seen == [2, 2]
+
+
+def test_a_resume_goes_before_new_work_and_the_cap_holds_across_both(root, clock, pueue):
+    pueue.add(1, "Running", started=clock() - timedelta(minutes=5), root=root)
+    pueue.add(2, "Paused", started=clock() - timedelta(hours=1), root=root)
+    pueue.add(3, priority=10, root=root)  # a higher priority does not jump a resume
+    pueue.add(4, root=root)
+    gov = governor(root, clock, pueue, paused_by_governor=[2])  # group parallel 2, lane cap 2
+    first = gov.tick("run")
+    assert first.released == (2,) and first.decisions[0].task_id == 2
+    assert first.decision(3).reasons == ("group agents runs 2 of its 2 parallel tasks", "lane codex max_parallel 2 reached",
+                                         "lane codex already released task 2 in this pass")
+    for _ in range(4):
+        pueue.schedule()
+        assert len(pueue.running()) == 2
+        assert gov.tick("run").released == ()
+        clock.advance(seconds=30)
+    pueue.set(1, status="Done", result="Success")
+    assert gov.tick("run").released == (3,)
+    pueue.schedule()
+    assert len(pueue.running()) == 2 and gov.tick("run").released == ()
+
+
+def test_new_work_waits_while_a_paused_task_waits_to_resume_in_its_lane_only(root, clock):
+    pueue = FakePueue(clock, {"agents": 3, "writers": 2})
+    lock = root / "engine.lock"
+    lock.write_text("777|outside-tool|2026-01-05T11:00:00Z", encoding="utf-8")
+    pueue.add(1, "Paused", folder=folder(root, "p1", ["lock:engine"]), started=clock() - timedelta(hours=1), root=root)
+    pueue.add(2, folder=folder(root, "s2"), root=root)
+    pueue.add(3, group="writers", folder=folder(root, "w3"), root=root)
+    gov = governor(root, clock, pueue, groups={"agents": "codex", "writers": "claude"},
+                   lanes={"codex": {"max_parallel": 3}, "claude": {"max_parallel": 2}},
+                   lock_specs=[LockSpec("engine", lock, PID_OWNER_ISO)], pid_alive=lambda pid: True, paused_by_governor=[1])
+    result = gov.tick("shadow")
+    assert result.decision(1).reasons == ("lock engine is held by 'outside-tool' since 2026-01-05 11:00 UTC",)
+    assert result.decision(2).reasons == ("lane codex resumes paused task 1 before it releases new work",)
+    assert result.released == (3,)  # another lane is not held back
+    lock.unlink()
+    second = gov.tick("shadow")
+    assert second.released == (1, 3)
+    assert second.decision(2).reasons == ("lane codex already released task 1 in this pass",)

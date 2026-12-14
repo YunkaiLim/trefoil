@@ -157,6 +157,18 @@ def test_gov_status_and_explain(cli):
     assert code == EXIT_USAGE and "task 99 is not in the queue" in err
 
 
+def test_gov_explain_a_paused_task_runs_no_guards(cli):
+    (cli.root / "trefoil.toml").write_text(CONFIG + "\n[governor]\npaused_by_governor = [1]\n", encoding="utf-8")
+    add(cli, 1, "resume", "No time box in this brief.\n", status="Paused", started=cli.clock())
+    add(cli, 2, "owners", "No time box in this brief.\n", status="Paused", started=cli.clock())
+    code, out, _ = cli("gov", "explain", "1")
+    assert code == EXIT_OK and "decision now: release via start" in out
+    assert "guards: not run for a paused task" in out and "time-box-missing" not in out
+    code, out, _ = cli("gov", "explain", "2")
+    assert code == EXIT_OK and "not a candidate: paused outside the governor" in out
+    assert "guards: not run for a paused task" in out
+
+
 def test_gov_explain_classifies_a_finished_task(cli):
     add(cli, 1, "done", f"Done.\n{TIME_BOX}\n", status="Running", started=cli.clock())
     cli.pueue.logs[1] = "STOP: timed out waiting for the engine lock after 4 min"

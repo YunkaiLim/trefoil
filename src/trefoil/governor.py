@@ -733,6 +733,7 @@ class Governor:
         self._local_tz = local_tz
         self._resumable = set(self.settings.paused_by_governor) | set(paused_by_governor)
         self._resumed: dict[str, str] | None = None  # paused_by_governor ids resumed once (persisted), -> start time
+        self._left_alone_noted: tuple[int, ...] = ()  # paused tasks last named in a tick note as left alone
         self._released: dict[int, datetime] = {}  # task id -> when this governor released it (run mode)
         self._parallel_applied = False
         self._last_logged: dict[int, tuple[Any, ...]] = {}
@@ -838,22 +839,31 @@ class Governor:
         self.last_snapshot = snapshot()
         self.last_profiles = MappingProxyType(profiles)
 
+        governed = [task for task in tasks if self.settings.groups.get(task.group) and task.id not in self._released]
+        left_alone = [task for task in governed if task.status == PAUSED and not self._may_resume(task)]
+        notes.extend(self._left_alone_note(left_alone))
         candidates = self._ordered(
-            [task for task in tasks
-             if task.status in (STASHED, QUEUED, PAUSED) and self.settings.groups.get(task.group)
-             and task.id not in self._released],
+            [task for task in governed
+             if task.status in (STASHED, QUEUED) or (task.status == PAUSED and self._may_resume(task))],
             profiles, now, notes,
         )
+        # a paused task the governor may resume goes before any new release: it was admitted already
+        candidates = [task for task in candidates if task.status == PAUSED] + [
+            task for task in candidates if task.status != PAUSED]
+        for task in candidates:
+            if task.status == PAUSED:
+                tick.waiting_resume.setdefault(profiles[task.id].lane or "", []).append(task.id)
         decisions: list[Decision] = []
         taken: dict[int, bool] = {}
         for task in candidates:
             decision = self._assess(task, profiles[task.id], tick, snapshot(), reading, locks)
             done = False
-            if decision.action == RELEASE and mode == RUN:
+            fresh = task.status != PAUSED  # a resumed task keeps the tier it started with: no effort file for it
+            if fresh and decision.action == RELEASE and mode == RUN:
                 decision = self._write_effort(decision, profiles[task.id])
                 if decision.action != RELEASE:
                     tick.released_lanes.pop(decision.lane or "", None)
-            elif decision.action == RELEASE and profiles[task.id].effort_source == "planner" and self.settings.write_effort:
+            elif fresh and decision.action == RELEASE and profiles[task.id].effort_source == "planner" and self.settings.write_effort:
                 decision = replace(decision, notes=decision.notes + (f"shadow mode: {EFFORT_FILE} is not written",))
             if decision.action == RELEASE:
                 if mode == RUN:
@@ -864,6 +874,8 @@ class Governor:
                             self._mark_resumed(task)
                     else:
                         decision = replace(decision, notes=decision.notes + (f"{decision.via} {task.id} failed",))
+                if task.status == PAUSED and (mode != RUN or done):
+                    tick.resumed(task.id, decision.lane or "")
                 tick.add_started(task)
             elif mode == RUN and task.status == QUEUED and self.settings.stash_held_queued:
                 # held or refused: a queued task left as it is would be started by the queue's own
@@ -904,8 +916,9 @@ class Governor:
         locks: Mapping[str, LockState],
     ) -> Decision:
         lane = task_profile.lane or ""
+        paused = task.status == PAUSED
         notes = list(task_profile.notes)
-        if task_profile.effort_source == "planner":
+        if task_profile.effort_source == "planner" and not paused:
             notes.append(f"effort {task_profile.effort} chosen by the planner: {task_profile.effort_reason}")
         if self.model_for is not None and lane and task_profile.effort:
             try:
@@ -917,16 +930,19 @@ class Governor:
             return replace(base, reasons=(
                 f"the queue enqueues it by itself at {task.enqueue_at:%Y-%m-%d %H:%M} UTC (delayed when submitted)",
             ), notes=tuple(notes))
-        if task.status == PAUSED and not self._may_resume(task):
-            why = ("paused again after the governor resumed it once; a later pause is the owner's"
-                   if task.id in self._resumable else "paused outside the governor; only tasks paused on its behalf are resumed")
-            return replace(base, reasons=(why,), notes=tuple(notes))
-        if task_profile.problem:
+        if paused and not self._may_resume(task):
+            return replace(base, reasons=(self.left_alone_reason(task),), notes=tuple(notes))
+        if paused:
+            # admitted before it was paused: the admission checks (guards, dependencies, the brief)
+            # are not run again; only what resuming changes now is checked (caps, hardware, locks)
+            if task_profile.problem:
+                notes.append(f"{task_profile.problem}; it is resumed on the caps, the hardware and the locks alone")
+        elif task_profile.problem:
             return replace(base, action=HOLD, reasons=(task_profile.problem,), notes=tuple(notes))
 
         guard_holds: list[str] = []
         refusals: list[str] = []
-        for action, reason in self._guards(task, task_profile, snapshot):
+        for action, reason in ([] if paused else self._guards(task, task_profile, snapshot)):
             if action == "refuse":
                 refusals.append(f"refused by a guard: {reason}")
             elif action == "warn":
@@ -952,13 +968,18 @@ class Governor:
         if group is not None and group.status == "Paused":
             reasons.append(f"group {task.group} is paused")
         if group is not None and group.parallel:
-            in_group = tick.group_count(task.group, except_id=task.id)  # paused tasks keep their slot, as in pueue
+            in_group = tick.group_count(task.group, except_id=task.id)  # running and starting tasks; paused ones do not run
             if in_group >= group.parallel:
                 reasons.append(f"group {task.group} runs {in_group} of its {group.parallel} parallel tasks")
-        reasons.extend(tick.dependency_reasons(task))
+        if not paused:
+            reasons.extend(tick.dependency_reasons(task))
         reasons.extend(cap_reasons(tick.view(task), tick.views_except(task.id), self.config, tick.now, tick.finished_runs))
         if lane in tick.released_lanes:
             reasons.append(f"lane {lane} already released task {tick.released_lanes[lane]} in this pass")
+        waiting = [str(other) for other in tick.waiting_resume.get(lane, ()) if other != task.id]
+        if not paused and waiting:
+            reasons.append(f"lane {lane} resumes paused task{'s' if len(waiting) > 1 else ''} {', '.join(waiting)} "
+                           f"before it releases new work")
         held = None
         if self.holds is not None:
             try:
@@ -972,11 +993,12 @@ class Governor:
             reasons.append(own_hold[1])
 
         demands = tick.demands(task)
-        if task.status == PAUSED:
+        if paused:
             demands = demands.without_amounts()
-            notes.append("a paused task already holds its memory; only its slots, locks and limits are checked")
+            notes.append("paused on the governor's behalf and admitted before, so guards are not run again; it already "
+                         "holds its memory, so only caps, slots, locks and hardware limits are checked")
         members: list[str] = []
-        if task.status == PAUSED:  # only a task paused while it held its lock owns that lock; one that never ran does not
+        if paused:  # only a task paused while it held its lock owns that lock; one that never ran does not
             members = [item for item in (task.label, task_profile.folder.name if task_profile.folder else None) if item]
         fit = check(
             demands, tick.occupying_except(task.id), reading, tick.warming, locks, self.config.thresholds,
@@ -1136,6 +1158,29 @@ class Governor:
         also after a restart: resumed ids are kept in the state directory."""
         return task.id in self._resumable and str(task.id) not in self._load_resumed()
 
+    def left_alone_reason(self, task: ExternalTask) -> str:
+        """Why a paused task of a governed group is neither resumed nor counted."""
+        if task.id in self._resumable:
+            return ("paused again after the governor resumed it once; a later pause is the owner's, so it is left alone "
+                    "and not counted")
+        return ("paused outside the governor; only tasks in [governor] paused_by_governor are resumed, so it is left "
+                "alone and not counted")
+
+    def _left_alone_note(self, tasks: Sequence[ExternalTask]) -> list[str]:
+        """One tick note naming the paused tasks the governor leaves alone (they hold no group or
+        lane slot), written when that set changes, not on every tick."""
+        ids = tuple(sorted(task.id for task in tasks))
+        if ids == self._left_alone_noted:
+            return []
+        self._left_alone_noted = ids
+        if not ids:
+            return []
+        owners = [str(task.id) for task in sorted(tasks, key=lambda item: item.id) if task.id not in self._resumable]
+        again = [str(task.id) for task in sorted(tasks, key=lambda item: item.id) if task.id in self._resumable]
+        parts = ([f"{', '.join(owners)} (paused outside the governor; not in [governor] paused_by_governor)"] if owners else [])
+        parts += [f"{', '.join(again)} (paused again after the governor resumed it once)"] if again else []
+        return [f"paused tasks left alone and not counted against any group or lane limit: {'; '.join(parts)}"]
+
     def _mark_resumed(self, task: ExternalTask) -> None:
         resumed = self._load_resumed()
         resumed[str(task.id)] = to_iso(task.start) if task.start else ""
@@ -1286,7 +1331,11 @@ class Governor:
 class _TickState:
     """What one tick has counted so far: running and starting tasks, including the ones
     it released itself, so later candidates in the same tick see them. Everything is keyed
-    by task id, so a task is never counted twice."""
+    by task id, so a task is never counted twice.
+
+    A paused task holds no group or lane slot and no named resource slot: it does not run.
+    A paused task the governor may resume is resumed before anything new starts in its lane
+    (``waiting_resume``), so the running count never passes a cap once it runs again."""
 
     def __init__(self, governor: Governor, now: datetime, by_id: Mapping[int, ExternalTask],
                  profiles: Mapping[int, TaskProfile], groups: Mapping[str, GroupState]):
@@ -1297,25 +1346,28 @@ class _TickState:
         self.groups = groups
         self.released_lanes: dict[str, int] = {}
         self.started_ids: list[int] = []  # released in this pass (both modes)
+        self.waiting_resume: dict[str, list[int]] = {}  # lane -> paused tasks to resume before any new release
         self._occupying: dict[int, Demands] = {}  # slots and locks in use, with the memory still to come
         self._warming: dict[int, Demands] = {}
-        self._views: dict[int, JobView] = {}  # governed running, paused and starting tasks, for the lane caps
-        self._groups: dict[int, str] = {}  # running, paused and starting tasks, for the group limits
+        self._views: dict[int, JobView] = {}  # governed running and starting tasks, for the lane caps
+        self._groups: dict[int, str] = {}  # running and starting tasks, for the group limits
         warmup = governor.warmup
         for task in by_id.values():
             if task.status == RUNNING:
                 self._count(task, warming=task.start is not None and now - task.start < warmup)
             elif task.id in governor._released:
                 self._count(task, warming=True)
-            elif task.status == PAUSED:
-                # suspended mid-run: it keeps its slots and locks (its memory is in the reading),
-                # and the queue still counts it against its group's parallel limit
-                self._count(task, warming=False)
+
+    def resumed(self, task_id: int, lane: str) -> None:
+        """A paused task was resumed in this pass: it no longer holds back new releases in its lane."""
+        waiting = self.waiting_resume.get(lane, [])
+        if task_id in waiting:
+            waiting.remove(task_id)
 
     def _count(self, task: ExternalTask, warming: bool) -> None:
         demands = self.demands(task)
         if task.status == PAUSED:
-            demands = demands.without_amounts()  # a paused task's memory is already in the reading
+            demands = demands.without_amounts()  # a resumed task's memory is already in the reading
         self._occupying[task.id] = demands
         if warming:
             self._warming[task.id] = demands
