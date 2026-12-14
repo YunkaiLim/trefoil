@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from trefoil import danger, ordering, routing, seats
+from trefoil.guards import BUILTIN_GUARDS, context_from_dict, evaluate, write_targets
 from trefoil.config import ConfigError
 from trefoil.executors import PueueClient
 from trefoil.governor import RELEASE, SKIP, Governor, governor_settings_from_table
@@ -215,3 +216,27 @@ def test_a_huge_danger_cooldown_is_refused_at_load():
     problems: list[str] = []
     danger.settings_from_table({"danger_cooldown_minutes": 1e15}, problems)
     assert problems == ["[report] danger_cooldown_minutes must be at most 10080"]
+
+
+# C11: brief-scope-vs-allowed-writes read a forbidden write as a write target, so a careful
+# brief that fences a file off was refused.
+SCOPE = [guard for guard in BUILTIN_GUARDS if guard.name == "brief-scope-vs-allowed-writes"]
+
+
+@pytest.mark.parametrize("line", [
+    "Do not modify `src/core.py`; only touch files under out/.",
+    "Never edit src/pkg/main.py while you work.",
+    "Don't overwrite `config/prod.yaml`.",
+    "Finish the report without editing `src/core.py`.",
+    "不要修改 src/core.py。",
+])
+def test_a_forbidden_write_is_not_a_write_target(line):
+    assert write_targets(line) == []
+    hits = evaluate(context_from_dict({"brief": f"Write the summary to `out/summary.md`.\n{line}\n",
+                                       "profile": {"allowed_writes": ["out/**"]}}), SCOPE)
+    assert [hit.effect for hit in hits if hit.effect != "pass"] == [], [hit.describe() for hit in hits]
+
+
+def test_a_write_after_a_prohibition_in_the_same_clause_still_counts():
+    assert write_targets("Do not edit `src/core.py`, write `out/notes.md` instead.") == ["out/notes.md"]
+    assert write_targets("Write `out/a.md`, not the log.") == ["out/a.md"]
