@@ -49,7 +49,15 @@ class _Context:
         self.services = services
         self.out = services.out or sys.stdout
         self.err = services.err or sys.stderr
-        self.config = load_config(find_root(explicit=args.project))
+        root = find_root(explicit=args.project)
+        if args.init and not root.exists():
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise ConfigError([f"cannot create project {root}: {exc}"]) from exc
+        if not root.is_dir():
+            raise ConfigError([f"project must be an existing directory: {root} (use --init to create it)"])
+        self.config = load_config(root)
         self.queue = JobQueue(self.config.db_path, clock=services.clock)
 
     def say(self, text: str = "") -> None:
@@ -66,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="trefoil", description="Three AIs, one calm crew.")
     parser.add_argument("--version", action="version", version=f"trefoil {__version__}")
     parser.add_argument("--project", metavar="DIR", help="project root (default: nearest parent with trefoil.toml)")
+    parser.add_argument("--init", action="store_true", help="create the project directory if missing")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     submit = commands.add_parser("submit", help="validate task cards and queue them")
@@ -203,9 +212,19 @@ def _submit(ctx: _Context) -> int:
     if failed:
         ctx.complain("nothing was queued")
         return EXIT_USAGE
+    def identity(card):
+        data = card.to_dict()
+        data.pop("source", None)
+        return json.dumps(data, sort_keys=True)
+
+    seen = {identity(job.card): job.id for job in ctx.queue.list()}
     for path, card, role in loaded:
+        key = identity(card)
+        if key in seen:
+            ctx.complain(f"warning: identical card already submitted as {seen[key]} ({path})")
         job = ctx.queue.submit(card, role=role, card_path=_relative(path, ctx.config.root),
                                requires_approval=ctx.config.lane(card.lane).requires_approval)
+        seen[key] = job.id
         ctx.say(f"{job.state} {job.id}  {card.resource_class}  {card.lane}  {card.goal}")
     return EXIT_OK
 

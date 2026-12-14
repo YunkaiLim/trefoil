@@ -165,6 +165,8 @@ def config_from_dict(data: Mapping[str, Any], root: Path, source: Path | None = 
         if key not in {"thresholds", "estimates"}:
             problems.append(f"[hardware] unknown key {key!r}")
     thresholds = _dataclass_from(Thresholds, _table(hardware, "thresholds", problems), "[hardware.thresholds]", problems)
+    if thresholds.cpu_percent > 100:
+        problems.append("[hardware.thresholds] cpu_percent must be between 0 and 100")
     estimates: dict[str, Estimate] = {}
     for name, raw in _table(hardware, "estimates", problems).items():
         if name not in RESOURCE_CLASSES:

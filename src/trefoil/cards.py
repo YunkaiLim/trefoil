@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -30,6 +31,22 @@ _CARD_KEYS = {
     "handoff_to",
 }
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+
+
+class _CardLoader(yaml.SafeLoader):
+    """Keep YAML 1.1 sexagesimal numbers as text, including bare clock times."""
+
+
+def _plain_number(loader, node):
+    if ":" in node.value:
+        return node.value
+    if node.tag.endswith(":int"):
+        return loader.construct_yaml_int(node)
+    return loader.construct_yaml_float(node)
+
+
+for kind in ("int", "float"):
+    _CardLoader.add_constructor("tag:yaml.org,2002:" + kind, _plain_number)
 
 
 class CardError(ValueError):
@@ -137,6 +154,8 @@ class TaskCard:
 def load_card(path: Path) -> TaskCard:
     path = Path(path)
     try:
+        if path.is_dir():
+            raise CardError(str(path), ["expected a task card file, got a directory"])
         raw = path.read_bytes()
         encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
         text = raw.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
@@ -157,7 +176,7 @@ def parse_card(text: str, source: str = "<card>") -> TaskCard:
     if not match:
         raise CardError(source, ["the card must start with YAML front matter between two '---' lines"])
     try:
-        meta = yaml.safe_load(match.group(1))
+        meta = yaml.load(match.group(1), Loader=_CardLoader)
     except yaml.YAMLError as exc:
         raise CardError(source, [f"front matter is not valid YAML: {exc}"]) from exc
     if not isinstance(meta, dict):
@@ -184,7 +203,7 @@ def parse_card(text: str, source: str = "<card>") -> TaskCard:
 
     resource_class = meta.get("resource_class")
     if resource_class not in RESOURCE_CLASSES:
-        problems.append(f"resource_class is required and must be one of: {', '.join(RESOURCE_CLASSES)}")
+        problems.append(f"resource_class is required and must be one of: {', '.join(RESOURCE_CLASSES)} (got {resource_class!r})")
 
     quota = _parse_quota(meta.get("quota"), problems)
 
@@ -249,7 +268,7 @@ def _parse_quota(raw: Any, problems: list[str]) -> Quota:
         if key not in {"max_minutes", "max_turns", "window_policy"}:
             problems.append(f"quota has an unknown key {key!r}")
     max_minutes = raw.get("max_minutes")
-    if max_minutes is not None and (not _is_number(max_minutes) or max_minutes <= 0):
+    if max_minutes is not None and (not _is_number(max_minutes) or not math.isfinite(max_minutes) or max_minutes <= 0):
         problems.append("quota.max_minutes must be a positive number")
         max_minutes = None
     max_turns = raw.get("max_turns")

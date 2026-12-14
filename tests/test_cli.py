@@ -244,3 +244,20 @@ def test_cancel_retry_priority_and_quota(cli, root):
     assert "min left (resets" in cli("status")[1]
     assert "claude" in json.loads(cli("status", "--json")[1])["quotas"]
     assert "one lane" in cli("submit", cli.card(lane="[claude, codex]"))[2]
+
+
+def test_input_safety(cli, root):
+    for value in ("23:30", "23:30.0", ".nan", ".inf", "'23:30'"):
+        code, _, err = cli("submit", cli.card(extra="quota: {max_minutes: " + value + "}"))
+        assert code == 2 and "max_minutes" in err
+    assert "dragon" in cli("submit", cli.card(resource_class="dragon"))[2]
+    assert "directory" in cli("submit", str(root))[2]
+    assert "identical card" in cli("submit", cli.card(), cli.card("copy.md"))[2]
+    (root / "trefoil.toml").write_text("[hardware.thresholds]\ncpu_percent=500")
+    assert "between 0 and 100" in cli("status")[2]
+
+
+def test_project_requires_explicit_init(root):
+    typo = root / "typo"
+    assert Cli(typo)("status")[0] == 2 and not typo.exists()
+    assert Cli(typo)("--init", "status")[0] == 0 and typo.is_dir()
