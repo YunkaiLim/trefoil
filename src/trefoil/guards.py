@@ -513,15 +513,27 @@ def builtin_guards() -> tuple[Guard, ...]:
 def load_guards(root: Path, config: Config | None = None) -> GuardSet:
     """Built-in guards (minus ``[guards] disabled``) plus the ``[[guards.rules]]`` of
     ``trefoil.toml``. With a config, ``lane_costs`` default to the lanes' ``cost_weight``
-    and ``disk_free_mb_min`` to the hardware threshold of the same name."""
+    and ``disk_free_mb_min`` to the hardware threshold of the same name. The effort streak
+    reads ``[effort] streak_limit`` and ``streak_window_minutes`` when ``[guards]`` does not
+    set ``effort_streak`` and ``effort_streak_minutes`` (one rule, one value)."""
     try:
         table = load_extension_table(Path(root), "guards")
+        effort_table = load_extension_table(Path(root), "effort")
     except ConfigError as exc:
         raise GuardError(exc.problems) from exc
-    return guard_set_from_table(table, config=config, source=CONFIG_FILE)
+    return guard_set_from_table(table, config=config, source=CONFIG_FILE, effort_table=effort_table)
 
 
-def guard_set_from_table(table: Mapping[str, Any], config: Config | None = None, source: str = CONFIG_FILE) -> GuardSet:
+# [effort] key -> the [guards] key of the same rule (the effort-streak guard)
+STREAK_KEYS = MappingProxyType({"streak_limit": "effort_streak", "streak_window_minutes": "effort_streak_minutes"})
+
+
+def guard_set_from_table(
+    table: Mapping[str, Any],
+    config: Config | None = None,
+    source: str = CONFIG_FILE,
+    effort_table: Mapping[str, Any] | None = None,
+) -> GuardSet:
     problems: list[str] = []
     base = GuardSettings()
     if config is not None:
@@ -529,6 +541,7 @@ def guard_set_from_table(table: Mapping[str, Any], config: Config | None = None,
             "lane_costs": MappingProxyType({name: lane.cost_weight for name, lane in config.lanes.items()}),
             "disk_free_mb_min": config.thresholds.disk_free_mb_min,
         })  # fmt: skip
+    base = _streak_base(base, table, effort_table or {}, problems)
     settings = _settings_from({k: v for k, v in table.items() if k not in _TABLE_KEYS}, "[guards]", problems, base)
     disabled = table.get("disabled", [])
     builtin_names = {guard.name for guard in BUILTIN_GUARDS}
@@ -547,6 +560,27 @@ def guard_set_from_table(table: Mapping[str, Any], config: Config | None = None,
         raise GuardError(problems)
     kept = tuple(guard for guard in BUILTIN_GUARDS if guard.name not in disabled)
     return GuardSet(guards=kept + rules, settings=settings)
+
+
+def _streak_base(base: GuardSettings, table: Mapping[str, Any], effort_table: Mapping[str, Any],
+                 problems: list[str]) -> GuardSettings:
+    """The effort-streak values of ``[effort]`` as the default of the ``[guards]`` keys. When
+    both tables set the rule with different values, that is a problem: one rule, one value."""
+    if not isinstance(effort_table, Mapping):
+        return base
+    values: dict[str, Any] = {}
+    for effort_key, guard_key in STREAK_KEYS.items():
+        if effort_key not in effort_table:
+            continue
+        value = effort_table[effort_key]
+        if guard_key in table and table[guard_key] != value:
+            problems.append(f"[effort] {effort_key} = {value!r} and [guards] {guard_key} = {table[guard_key]!r} set the "
+                            f"same effort-streak rule differently; keep one of them")
+        values[guard_key] = value
+    if not values:
+        return base
+    checked = _settings_from(values, "[effort]", [], base)  # [effort] reports its own bad values
+    return checked
 
 
 def load_rules_file(path: Path, reserved: Iterable[str] = ()) -> tuple[Guard, ...]:

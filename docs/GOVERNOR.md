@@ -45,7 +45,7 @@ Rules:
 `profile(task) -> TaskProfile(lane, seat, resources, effort, effort_reason, estimate_minutes, tags, folder)`.
 
 - Lane: `[governor.groups]` maps an external group to a lane.
-- Folder: the task directory, found by a configurable regex over the command line (default `--task-dir (\S+)`).
+- Folder: the task directory, found by a configurable regex over the command line; the first capture group that matched is the folder. The default reads `--task-dir "a path with spaces"`, `--task-dir 'quoted'` and `--task-dir bare/path`. A governed task whose command names a folder that does not exist is held with that reason.
 - Effort: `EFFORT.txt` in the folder, else the card front matter, else `effort.tier()` through the planner (section 8.2).
 - Resources: `RESOURCES.txt` (one per line) or card field `resources`, else inferred by `[governor.infer]` regex rules over the brief (for example a brief that mentions the engine lock helper needs `engine`).
 
@@ -74,7 +74,7 @@ Absolute limits are first class (D34). Percent thresholds stay for compatibility
 3. **Worst fallback**: the effort must be valid on every engine in the job's fallback chain. A tier that maps to the most expensive model on a fallback engine needs that engine's approval file.
 4. **Streak guard**: five submissions in a row with one effort inside 30 minutes are refused unless a reason is given.
 
-**Full power** (`trefoil power full --until 2h`): every lane at its top allowed effort. Owner caps, parallel limits and account caps stay as they are. It requires an explicit confirmation (`--confirm` typed by the user, logged with the time) and ends by itself.
+**Full power** (`trefoil power full --until 2h`): every lane at its top allowed effort. Owner caps, parallel limits and account caps stay as they are. The owner confirms it at an interactive terminal by typing the phrase shown with a one-time code; without a terminal (a script, an agent's shell, redirected input) it is refused. The end may lie at most `[power] max_hours` ahead (default 24); start, refusals and end are logged with the time, and it ends by itself.
 
 ## 5. Guards: failures become code (G1)
 
@@ -118,7 +118,9 @@ The modules above are wired together in `trefoil.wiring` (`build_governor`) and 
 
 ### 8.1 The tick
 
-`Governor.tick(mode)` reads `pueue status --json` once, then: sets each governed group's parallel to its lane's `max_parallel` (run mode, first tick only; later drift is a note), reads the hardware (CPU averaged by the governor when the backend does not), reads the lock files, profiles every task, hands finished tasks to the outcome handler (8.3), and walks the candidates (Stashed, Queued, or Paused on the governor's behalf in a governed group) by priority, then id. Every hold reason is listed, not only the first: group paused or full, dependencies not `Done (Success)`, `scheduler.cap_reasons`, one release per lane per pass, quota holds, resources and hardware (`resources.check`), and guards. A release is `enqueue` for a stashed task and `start` for a queued or paused one. In run mode a queued task the governor holds is stashed again (`stash_held_queued`). A task paused outside the governor, or stashed with a future `enqueue_at`, is skipped with the reason.
+`Governor.tick(mode)` reads `pueue status --json` once, then: lowers each governed group's parallel to its lane's `max_parallel` when it is higher or unlimited (run mode, first tick only; a lower limit is the owner's and is left alone unless `[governor] raise_parallel = true`; later drift is a note), reads the hardware (CPU averaged by the governor when the backend does not), reads the lock files (a lock file that cannot be parsed counts as held), restores the lane holds of earlier finished tasks from the decision log (first tick only), profiles every task (one unreadable task folder holds that task, never the tick), hands finished tasks to the outcome handler (8.4), and walks the candidates (Stashed, Queued, or Paused on the governor's behalf in a governed group). The order comes from one `planner.plan` over all candidates: priority, then the lane under less quota pressure, then id. Every hold reason is listed, not only the first: group paused or full, dependencies not `Done (Success)`, `scheduler.cap_reasons`, one release per lane per pass, quota holds, resources and hardware (`resources.check`), and guards. A paused task keeps its group and lane slot, as pueue counts it. A release is `enqueue` for a stashed task and `start` for a queued or paused one. The guards of each candidate see the tasks released earlier in the same pass, on any lane, as starting. In run mode a queued task the governor holds **or refuses** is stashed again (`stash_held_queued`), so the queue's own scheduler cannot start it. A task paused outside the governor, or stashed with a future `enqueue_at`, is skipped with the reason. A task in `paused_by_governor` is resumed once; the resumed ids are kept in `.trefoil/governor_resumed.json`, so a later pause (the owner's: the governor never pauses) is respected after a restart too. A lock whose owner line names a task's label or folder counts as that task's own only for a paused task being resumed; for a task that never ran, it belongs to someone else.
+
+A task that wants a GPU is held when there is no GPU reading (the probe failed or timed out) while a VRAM limit applies to it; only `[hardware] gpu_probe = "none"` turns that into a note. Each decision notes the model its tier becomes on the lane (`model: ...`); `gov explain` shows it too.
 
 Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, plus `event: parallel | error | outcome` lines). A decision that has not changed since the last tick is not written again.
 
@@ -130,24 +132,32 @@ A task of a governed group without `EFFORT.txt` or an `effort` in its card gets 
 
 `guard_eval` builds a `guards.GuardContext` per candidate: the brief file, the task folder listing (bounded), a profile from the card front matter (goal, task type, category, time box, model, fallbacks, `allowed_writes` or `ALLOWED_WRITES.txt`, `same_effort_reason`, round ...), the running tasks and free disk, and `REVIEW.json` / `MANIFEST.json` from the folder as records. History holds one `submit` per earlier task of a governed group and one `cancel` per task that ended `Killed`. The context's time is the task's submission time, so `effort-streak` and `restart-same-goal` judge it as submitted and do not flip from tick to tick.
 
-`refuse` becomes **skip** (the task stays stashed; the owner changes the brief or disables the guard), `hold` and an unmet `require:<file>` become **hold**, `warn` is a note, and a guard that raises holds the task. The built-in guards apply to external tasks too, so a brief without a time box is skipped until it has one; list the guards a queue cannot meet in `[guards] disabled`. Besides the guards, a tier that becomes a premium model on the lane (`[effort.lanes.<lane>] premium_from`, `premium_models`) holds the task until the lane's approval file is in its folder.
+`refuse` becomes **skip** (the task stays stashed, and a queued one is stashed in run mode; the owner changes the brief or disables the guard), `hold` and an unmet `require:<file>` become **hold**, `warn` is a note, and a guard that raises holds the task. The built-in guards apply to external tasks too, so a brief without a time box is skipped until it has one; list the guards a queue cannot meet in `[guards] disabled`. Besides the guards:
+
+- a card whose goal or brief matches a `[policy] hard_limits` pattern, or that a lane declined under a hard limit (`routing.jsonl`), is refused in every lane (`hard-limit [name]: ...`, D39);
+- a stated effort (`EFFORT.txt` or the card's `effort`) above the owner's lane cap or the task type's ceiling, or one the lane does not accept, is refused (`effort-cap: ...`); it is not clamped, because the task's launcher reads the stated tier;
+- a tier that becomes a premium model on the lane (`[effort.lanes.<lane>] premium_from`, `premium_models`) holds the task until the lane's approval file is in its folder.
+
+The goal used by `duplicate-goal-running` and `restart-same-goal` is the card's `goal`, else the first line under `## Goal`, else the `# ` title, else the front matter's `subject` or `brief`, else the first line that is not the owner's authorization or the verbatim request. The effort of a task that finished before the governor started is read back from its folder, so the `effort-streak` verdict survives a restart. `[effort] streak_limit` and `streak_window_minutes` set the `effort-streak` guard when `[guards] effort_streak` and `effort_streak_minutes` are not set; setting both tables differently is a configuration error.
 
 ### 8.4 Finished tasks
 
-Each finished task of a governed group is handled once; `.trefoil/governor_seen.json` remembers which. On the very first run the tasks that are already finished are only marked as seen, so old failures do not hold lanes now. For the others, `failures.classify` reads the exit result from the queue, the last `log_lines` lines of `pueue log` and the final answer from `answer_files` in the task folder (files older than the run are ignored). The decline line of `seats/DECLINE.md` (`DECLINED (<class>): ...`) counts as `declined`. The handling stays on the release side:
+Each finished task of a governed group is handled once per mode; `.trefoil/governor_seen.json` (run) and `.trefoil/governor_seen.shadow.json` (shadow) remember which, so a shadow process never uses up an outcome that run mode must act on. On the very first run of a mode the tasks that are already finished are only marked as seen, so old failures do not hold lanes now; lane holds that are still running are restored from the `outcome` rows of the decision log instead, whichever mode wrote them. Shadow mode records nothing for routing and counts nothing for guard proposals. For the others, `failures.classify` reads the exit result from the queue, the last `log_lines` lines of `pueue log` and the final answer from `answer_files` in the task folder (files older than the run are ignored). After a failed exit the class whose matching line comes last in the log wins; a lane's `exhaustion_patterns` match whole words in the log only. After a clean exit the answer counts as a quota or content-filter stop only when it is nothing but the vendor's message. The decline line of `seats/DECLINE.md` (`DECLINED (<class>): ...`) counts as `declined`; an answer that opens by saying the task cannot be done and backs it with technical evidence is `limit`; an executor's preflight verdict `blocked: ...` (or a fresh `NEEDS_LEAD.md` that opens with `blocked:`) is `blocked`. The handling stays on the release side:
 
 | Class | What the governor does |
 | --- | --- |
-| `quota` | no new starts on the lane until its window ends (else its `cooldown_minutes`, else 15 min); run mode also records the hold in Trefoil's lane holds |
-| `declined`, `punted` | the outcome is recorded for routing and a reroute suggestion (`routing.next_lane`) is logged; a hard limit blocks the card in every lane |
+| `quota` | no new starts on the lane until the window it ran out in ends (else its `cooldown_minutes`, else 15 min), counted from when the task ended; no hold when that is already past; run mode also records the hold in Trefoil's lane holds |
+| `declined`, `punted` | the outcome is recorded for routing and a reroute suggestion (`routing.next_lane`, among lanes a governed group runs) is logged; a hard limit blocks the card in every lane |
+| `limit` | recorded for routing as `limit` (the lane is not asked again for the card) and a note to check the evidence |
+| `blocked` | a note for the commander; not recorded for routing (the brief lacked something, not the lane) |
 | `unknown` | counted; the second sighting writes a guard proposal (`trefoil guards proposals`, `trefoil guards accept NAME`) |
 | `lock-timeout`, `transient`, `build-broken`, `time-box`, `content-filter`, `cancelled` | a note saying what to do; dependents of a broken build stay held by their dependency |
 
-A finished task is never restarted or resubmitted by the governor. Outcomes `ok`, `declined`, `punted`, `build-broken`, `time-box` and `unknown` go to `.trefoil/routing.jsonl` (a clean run counts as `passed`); quota, cancellation, lock waits, network errors and content filters say nothing about a lane's work and are not recorded there. Outcome lines in the decision log carry `decision: finished | failed` and `class`, which the report reads.
+A finished task is never restarted or resubmitted by the governor. Outcomes `ok`, `declined`, `punted`, `limit`, `build-broken`, `time-box` and `unknown` go to `.trefoil/routing.jsonl` in run mode (a clean run counts as `passed`); quota, cancellation, lock waits, network errors, content filters and stated blockers say nothing about a lane's work and are not recorded there. Outcome lines in the decision log carry `decision: finished | failed` and `class`, which the report reads.
 
 ### 8.5 Differences from sections 5-7
 
-- `failures.classify(exit_result, log_tail, final_text, *, quota_patterns)` takes the final answer too and returns `FailureClass(kind, evidence, reset_hint)`. Kinds add `content-filter` (handling `hold_for_rewording`) and the non-failure `ok`; `unknown` has the handling `propose_guard`.
+- `failures.classify(exit_result, log_tail, final_text, *, quota_patterns)` takes the final answer too and returns `FailureClass(kind, evidence, reset_hint)`. Kinds add `content-filter` (handling `hold_for_rewording`), `limit` and `blocked` (handling `warn`) and the non-failure `ok`; `unknown` has the handling `propose_guard`.
 - `GuardContext` also carries `records` (review record, manifest) and `settings` (the `[guards]` keys), so examples state the settings they need.
 - Routing is `routing.next_lane(category, history, candidates, policy, *, card, text)` and returns `RouteDecision(lane, reason, refused, limit, scores)`. Results are `passed`, `failed`, `declined`, `punted` and `limit`; a decline can carry a class (`hard-limit`, `fit`, `capacity`, `rule-conflict`).
 - The preflight verdict is `go` or `blocked: <why>`; `GO-WITH-NOTES` and `HOLD` are also read.
@@ -162,18 +172,19 @@ A finished task is never restarted or resubmitted by the governor. Outcomes `ok`
 | `trefoil gov run [--once] [--interval S] [--ticks N]` | decide, log and release |
 | `trefoil gov status [--limit N] [--json]` | the last record per task, lane holds, full power |
 | `trefoil gov explain TASK_ID` | profile, effort, decision, guard hits or finished-task class; writes nothing |
-| `trefoil quick BRIEF --area A --lane L --dir D [--dry-run]` | a task folder from a short brief (`TASK.md`, `EFFORT.txt` with its reason, allowed writes, done criteria) |
+| `trefoil quick BRIEF --area A --lane L --dir D [--why W] [--dry-run] [--force]` | a task folder from a short brief (`TASK.md` with Why, Your call, a blocker exit and the hard-limits block; `EFFORT.txt` with its reason, allowed writes, done criteria). A brief that matches a hard limit is refused; `TASK.md` is linted and a lint error refuses the folder unless `--force` |
 | `trefoil guards list \| test \| proposals \| accept NAME` | the guards in force, their examples, drafts from repeated unknown failures |
 | `trefoil lint BRIEF_FILE [--folder DIR] [--seat S] [--task-type T]` | brief lint (`seats/LINT.md`); exit 1 on errors |
 | `trefoil report [--since TIME \| --all] [--json] [--no-deliver]` | the owner's report |
-| `trefoil power full --until 2h --confirm "<phrase>" \| off \| status` | full power after the typed confirmation (D40) |
+| `trefoil power full --until 2h \| off \| status` | full power after the owner types the confirmation with its one-time code at an interactive terminal (D40); at most `[power] max_hours` ahead |
 | `trefoil route explain CATEGORY [--card ID] [--text TEXT]` | lane scores and the next lane, or the hard limit that blocks the card |
 | `trefoil method suggest 3d\|video --need key=value...` | production methods scored from measured hardware |
 | `trefoil skills suggest BRIEF` | skill files that fit a brief |
 
 ### 8.7 Not built yet
 
-- The built-in worker (`trefoil submit` / `trefoil run`) does not call the effort, guard, lint, routing or failure modules yet; only governor mode does.
+- The built-in worker (`trefoil submit` / `trefoil run`) does not call the effort, guard, lint, routing or failure modules yet; only governor mode does. It does honour a card's declared slots and locks (`resources`; declared RAM and VRAM amounts are left to the resource-class estimates), puts `owner_authorization` on the first line of the prompt and attaches the `[policy] hard_limits` block.
 - `trefoil gov submit` (adding governed work stashed through `PueueClient.add_stashed`) has no command yet.
 - Rerouting is a suggestion in the log and the report; nothing resubmits a declined task automatically.
-- The governor does not check quota windows at admission; quota comes in through lane holds after an exhausted run and through the planner's tier.
+- The governor does not check quota windows at admission; quota comes in through lane holds after an exhausted run, through the planner's tier and through the candidate order (lanes under less quota pressure first).
+- The governor does not lint briefs at admission; `trefoil quick` lints what it writes and `trefoil lint` checks any brief. The fallback-lane effort check (`effort.fallback_check`) is not wired: cards name fallback models, not fallback lanes.

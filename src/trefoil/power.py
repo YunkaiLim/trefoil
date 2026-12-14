@@ -1,9 +1,12 @@
 """Full power mode: every lane at its top allowed tier, for a limited time (D40).
 
 It starts only with the exact confirmation phrase typed by the owner, it is logged with
-who, when and until when, and it ends by itself at ``until``. It never lifts an owner's
-cap: the top allowed tier of a lane is its highest accepted tier under any cap in effect
-(``effort.top_effort``), and it raises no parallel or account cap.
+who, when and until when, and it ends by itself at ``until``, which may lie at most
+``[power] max_hours`` (default 24) ahead. It never lifts an owner's cap: the top allowed
+tier of a lane is its highest accepted tier under any cap in effect (``effort.top_effort``),
+and it raises no parallel or account cap. The command line asks for the phrase with a
+one-time code at an interactive terminal only (``trefoil power full``), so a script or an
+agent's shell cannot turn it on by repeating a phrase it read in the help.
 
 State lives in ``<state dir>/power.json``; every start, stop and end is appended to
 ``<state dir>/power.jsonl``. A state file that cannot be read counts as "off".
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import getpass
 import json
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -23,11 +27,13 @@ from typing import Any
 from trefoil.effort import EffortChoice, EffortRules, clamp, top_effort
 from trefoil.timeutil import Clock, from_iso, to_iso, utcnow
 
-__all__ = ["CONFIRM_PHRASE", "FullPower", "PowerError", "PowerState", "parse_until"]
+__all__ = ["CONFIRM_PHRASE", "DEFAULT_MAX_HOURS", "FullPower", "PowerError", "PowerState", "load_max_hours",
+           "parse_until"]
 
 CONFIRM_PHRASE = "I confirm full power"
 STATE_FILE = "power.json"
 LOG_FILE = "power.jsonl"
+DEFAULT_MAX_HOURS = 24.0  # full power may be turned on for at most this long at once
 
 _DURATION = re.compile(r"(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+(?:\.\d+)?)m(?:in)?)?", re.IGNORECASE)
 
@@ -104,15 +110,20 @@ class FullPower:
     def log_path(self) -> Path:
         return self.state_dir / LOG_FILE
 
-    def start(self, until: str | datetime | timedelta, confirm_text: str, *, who: str | None = None) -> PowerState:
-        """Turn full power on until ``until``. ``confirm_text`` must be exactly
-        ``CONFIRM_PHRASE`` (surrounding spaces aside), as typed by the owner."""
+    def start(self, until: str | datetime | timedelta, confirm_text: str, *, who: str | None = None,
+              max_hours: float | None = DEFAULT_MAX_HOURS) -> PowerState:
+        """Turn full power on until ``until``, at most ``max_hours`` ahead (``None``: no cap).
+        ``confirm_text`` must be exactly ``CONFIRM_PHRASE`` (surrounding spaces aside), as
+        typed by the owner."""
         now = self.clock()
         if not isinstance(confirm_text, str) or confirm_text.strip() != CONFIRM_PHRASE:
-            self._log({"event": "refused", "at": to_iso(now), "who": who or _whoami(),
-                       "why": "confirmation phrase did not match"})
+            self.refuse("confirmation phrase did not match", who=who)
             raise PowerError(f"full power needs the exact confirmation {CONFIRM_PHRASE!r}")
         end = parse_until(until, now)
+        if max_hours is not None and end - now > timedelta(hours=max_hours):
+            self.refuse(f"end time {to_iso(end)} is more than {max_hours:g} h ahead", who=who)
+            raise PowerError(f"full power can be turned on for at most {max_hours:g} h at once "
+                             f"([power] max_hours); {to_iso(end)} is further ahead")
         state = PowerState(who=who or _whoami(), started_at=now, until=end, confirmation=confirm_text.strip())
         previous = self.state()
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -124,6 +135,10 @@ class FullPower:
             entry["replaces_until"] = to_iso(previous.until)
         self._log(entry)
         return state
+
+    def refuse(self, why: str, *, who: str | None = None) -> None:
+        """Log a refused start (wrong confirmation, no terminal, an end time too far ahead)."""
+        self._log({"event": "refused", "at": to_iso(self.clock()), "who": who or _whoami(), "why": why})
 
     def stop(self, *, who: str | None = None) -> bool:
         """Turn full power off by hand. Returns whether it was on."""
@@ -186,6 +201,21 @@ class FullPower:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with self.log_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def load_max_hours(root: Path) -> float:
+    """``[power] max_hours`` from ``<root>/trefoil.toml`` (default ``DEFAULT_MAX_HOURS``).
+    Raises ``PowerError`` listing every problem."""
+    from trefoil.config import load_extension_table  # here, so power stays importable on its own
+
+    table = load_extension_table(root, "power")
+    problems = [f"[power] unknown key {key!r}" for key in table if key != "max_hours"]
+    value = table.get("max_hours", DEFAULT_MAX_HOURS)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        problems.append("[power] max_hours must be a positive number of hours")
+    if problems:
+        raise PowerError("; ".join(problems))
+    return float(value)
 
 
 def _whoami() -> str:

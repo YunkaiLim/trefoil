@@ -309,3 +309,23 @@ def test_efforts_are_the_card_tiers():
     from trefoil.cards import EFFORTS as CARD_EFFORTS
 
     assert EFFORTS is CARD_EFFORTS
+
+
+# -- review fixes: a cap below the lane's lowest tier ----------------------------------------
+
+
+def test_a_cap_below_every_accepted_tier_is_refused_at_load():
+    with pytest.raises(EffortError) as caught:
+        EffortRules.from_table({"lanes": {"x": {"efforts": ["high", "xhigh"], "max_effort": "medium"}}})
+    assert caught.value.problems == [
+        "[effort.lanes.x] max_effort 'medium' is below every tier the lane accepts (high, xhigh); lower efforts or raise the cap"
+    ]
+
+
+def test_clamp_and_top_effort_never_go_above_an_owner_cap():
+    lane = LaneEffort(name="x", efforts=("high", "xhigh"), max_effort="medium")  # built by hand, past the loader
+    clamped = clamp("xhigh", lane)
+    assert clamped.effort == "medium" and "never raised above the cap" in clamped.reasons[-1]
+    assert top_effort(lane).effort == "medium"
+    open_lane = LaneEffort(name="y", efforts=("high", "xhigh"))
+    assert clamp("low", open_lane).effort == "high"  # without a cap, below the lowest tier is still raised

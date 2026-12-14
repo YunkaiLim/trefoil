@@ -430,3 +430,31 @@ def test_running_cancel_is_seen_only_by_the_owning_worker(config):
     worker, queue, _ = worker_for(config, {"claude": FakeAdapter("claude", running)})
     job = queue.submit(make_card(), role="r")
     assert worker.run().finished == {job.id: "cancelled"}
+
+
+# -- review fix: declared slots and locks, authorization and hard limits in the built-in worker --------
+
+
+def test_declared_engine_slots_serialise_jobs_and_the_prompt_carries_authorization_and_limits(root):
+    (root / "trefoil.toml").write_text(
+        '[policy]\nhard_limits = [{ name = "no-credentials", text = "Never collect passwords." }]\n', encoding="utf-8")
+    config = make_config(root, limits={"light": 4})
+    tracker = Tracker(hold_s=0.2)
+    prompts = []
+    base = tracker.behavior("light")
+
+    def behave(request):
+        prompts.append(request.prompt)
+        return base(request)
+
+    extra = "resources: [slot:engine, lock:engine]\nowner_authorization: the device is the user's own"
+    worker, queue, _ = worker_for(config, {"claude": FakeAdapter("claude", behave)})
+    queue.submit(make_card(goal="open engine A", extra=extra), role="r")
+    queue.submit(make_card(goal="open engine B", extra=extra), role="r")
+    queue.submit(make_card(goal="write the notes"), role="r")
+    summary = worker.run()
+    assert len(summary.finished) == 3
+    assert tracker.peak["light"] == 2  # the engine jobs never overlap; the notes job runs beside one of them
+    engine_prompts = [prompt for prompt in prompts if "open engine" in prompt]
+    assert all(prompt.startswith("Owner authorization: the device is the user's own\n") for prompt in engine_prompts)
+    assert all("## Hard limits" in prompt and "- Never collect passwords." in prompt for prompt in prompts)

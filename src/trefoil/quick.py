@@ -3,8 +3,10 @@
 ``build_task_folder`` writes, into one folder:
 
 * ``TASK.md``: a task card (front matter that ``cards.parse_card`` accepts) whose body
-  holds the skill pointers, the brief, the area's rules, the allowed writes, the
-  done criteria and a TIME BOX counted from the run's own start;
+  holds the skill pointers, the brief, why it is wanted, the area's rules, the allowed
+  writes, the done criteria, what the seat decides alone and what it asks first, the
+  blocker exit (``NEEDS_LEAD.md`` with ``blocked: <why>``), a TIME BOX counted from the
+  run's own start, and the owner's hard-limits block (D39);
 * ``EFFORT.txt`` and ``EFFORT_REASON.txt``: the tier and why (D37). There is no
   default tier: without an effort function the call fails with "needs effort";
 * ``ALLOWED_WRITES.txt``: the area's write globs, the job's own folder first;
@@ -26,7 +28,13 @@ Areas come from ``[quick.areas.<area>]`` in ``trefoil.toml``::
     skills = ["docs-style"]
     resources = ["slot:browser"]
     seat = "executor"
+    why = "New users get stuck on the install page."   # default: the owner asked for it as a quick task
+    your_call = "the wording and the order of the steps"  # default: the approach and the order of the work
 
+Before anything is written the brief is checked: a brief that matches one of the owner's
+``[policy] hard_limits`` is refused (it is not written for any lane), and the finished
+``TASK.md`` is linted (``brieflint``, the rules of ``seats/LINT.md``). A lint error refuses
+the folder unless ``force=True``; warnings are returned in ``TaskFolder.lint``.
 The default done criteria are: ``DONE.txt`` in the folder exists and does not start
 with ``partial:`` (the time-box way to hand in unfinished work), and every change
 stays inside the allowed writes.
@@ -46,9 +54,12 @@ from typing import Any
 
 import yaml
 
+from trefoil import brieflint
 from trefoil import skills as skill_lookup
 from trefoil.cards import EFFORTS, SEATS, CardError, TaskCard, parse_card
-from trefoil.config import RESOURCE_CLASSES, Config, load_extension_table
+from trefoil.config import RESOURCE_CLASSES, Config, ConfigError, load_extension_table
+from trefoil.routing import RoutingPolicy, blocking_limit
+from trefoil.seats import ensure_hard_limits, load_seats
 
 TASK_FILE = "TASK.md"
 EFFORT_FILE = "EFFORT.txt"
@@ -61,7 +72,8 @@ DEFAULT_RESOURCE_CLASS = "light"
 MAX_GOAL_CHARS = 200
 NOT_PARTIAL = r"(?i)\A\s*(?!partial:)\S"  # DONE.txt has content that does not start with 'partial:'
 _AREA_KEYS = {"allowed_writes", "rules", "done_when", "task_type", "resource_class", "time_box_minutes", "skills",
-              "resources", "seat"}
+              "resources", "seat", "why", "your_call"}
+DEFAULT_YOUR_CALL = "the approach, the order of the work and how to check it, inside the allowed writes"
 _QUICK_KEYS = {"areas", "time_box_minutes", "resource_class"}
 _AREA_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
@@ -88,6 +100,8 @@ class AreaTemplate:
     skills: tuple[str, ...] = ()
     resources: tuple[str, ...] = ()
     seat: str | None = None
+    why: str = ""  # why the area's work is wanted; default: the owner asked for it as a quick task
+    your_call: str = ""  # what the seat decides alone; default DEFAULT_YOUR_CALL
 
 
 @dataclass(frozen=True)
@@ -104,6 +118,7 @@ class TaskFolder:
     card: TaskCard
     dry_run: bool
     written: tuple[Path, ...] = ()  # empty on a dry run
+    lint: tuple[str, ...] = ()  # lint warnings (and, with force, errors) of TASK.md, described
 
 
 def load_settings(raw: Mapping[str, Any]) -> QuickSettings:
@@ -151,6 +166,8 @@ def build_task_folder(
     dry_run: bool = False,
     overwrite: bool = False,
     skill_roots: Sequence[Path] | None = None,
+    why: str = "",
+    force: bool = False,
 ) -> TaskFolder:
     """Build the files for one quick task and, unless ``dry_run``, write them.
 
@@ -160,7 +177,9 @@ def build_task_folder(
     ``effort.tier``'s ``EffortChoice``) or an ``(effort, reasons)`` pair. ``skills`` are
     skill names resolved in ``skill_roots`` (default: ``[skills] paths``); only their
     paths and one-line descriptions go into the brief. Existing files are refused
-    unless ``overwrite``; a ``DONE.txt`` in the folder is always refused. Raises
+    unless ``overwrite``; a ``DONE.txt`` in the folder is always refused. ``why`` says why
+    the work is wanted (else the area's ``why``). A brief that crosses a hard limit is
+    refused; a lint error in the finished ``TASK.md`` is refused unless ``force``. Raises
     ``QuickError`` listing every problem."""
     problems: list[str] = []
     if isinstance(templates, QuickSettings):
@@ -191,6 +210,13 @@ def build_task_folder(
         problems.append(f"{shown}/{DONE_MARKER} already exists: archive it first, or a new round may look done")
     if template is None or problems:
         raise QuickError(problems)
+    try:
+        seats_settings = load_seats(config)
+    except ConfigError as exc:
+        raise QuickError(exc.problems) from None
+    blocked = blocking_limit(text, RoutingPolicy(hard_limits=seats_settings.hard_limits))
+    if blocked is not None:
+        raise QuickError([f"{blocked[1]}; quick does not write it for any lane (D39)"])
 
     task_type = template.task_type or template.name
     effort, effort_reasons = _effort(effort_fn, text, task_type, lane, problems)
@@ -212,6 +238,7 @@ def build_task_folder(
     box = template.time_box_minutes or settings.time_box_minutes
 
     files: dict[str, str] = {}
+    lint_notes: tuple[str, ...] = ()
     if not problems:
         meta: dict[str, Any] = {
             "goal": _goal(text),
@@ -235,8 +262,15 @@ def build_task_folder(
             problems.extend(exc.problems)
         else:
             body_checks = "".join(f"- {check.describe()}\n" for check in checks)
-            task_text = front + "\n" + _body(text, template, resolved, allowed, body_checks, box, config.root)
+            body = _body(text, template, resolved, allowed, body_checks, box, config.root, why=why.strip())
+            task_text = ensure_hard_limits(front + "\n" + body, seats_settings.hard_limits)
             card = parse_card(task_text, source=f"{shown}/{TASK_FILE}")
+            seat = template.seat or seats_settings.seat_for(lane)
+            issues = brieflint.lint(task_text, None, seats_settings, seat=seat, task_type=task_type, root=config.root)
+            lint_notes = tuple(issue.describe() for issue in issues)
+            if brieflint.has_errors(issues) and not force:
+                problems.extend(f"{TASK_FILE} lint {issue.describe()}" for issue in brieflint.errors(issues))
+                problems.append("fix the brief or the area, or pass force to write it anyway")
             files = {
                 TASK_FILE: task_text,
                 EFFORT_FILE: f"{effort}\n",
@@ -258,18 +292,21 @@ def build_task_folder(
             target = absolute / name
             target.write_text(content, encoding="utf-8", newline="\n")
             written.append(target)
-    return TaskFolder(folder=absolute, files=MappingProxyType(files), card=card, dry_run=dry_run, written=tuple(written))
+    return TaskFolder(folder=absolute, files=MappingProxyType(files), card=card, dry_run=dry_run, written=tuple(written),
+                      lint=lint_notes)
 
 
 # --- pieces ------------------------------------------------------------------------
 
 def _body(brief: str, template: AreaTemplate, resolved: Sequence[skill_lookup.SkillRef], allowed: list[str],
-          checks: str, box: int, root: Path) -> str:
+          checks: str, box: int, root: Path, *, why: str = "") -> str:
     parts: list[str] = []
     section = skill_lookup.prompt_section(resolved, base=root)
     if section:
         parts.append(section.rstrip("\n"))
     parts.append("## Brief\n\n" + brief)
+    reason = why or template.why or f"The owner asked for this as a quick task in the {template.name} area."
+    parts.append("## Why\n\n" + reason)
     if template.rules:
         parts.append(f"## Area rules ({template.name})\n\n" + "\n".join(f"- {rule}" for rule in template.rules))
     parts.append(
@@ -278,6 +315,14 @@ def _body(brief: str, template: AreaTemplate, resolved: Sequence[skill_lookup.Sk
         + "\n".join(f"- `{glob}`" for glob in allowed)
     )
     parts.append("## Done when\n\n" + checks.rstrip("\n"))
+    parts.append(
+        "## Your call\n\n"
+        f"You decide: {template.your_call or DEFAULT_YOUR_CALL}.\n"
+        "Ask first, through NEEDS_LEAD.md with the evidence and your recommendation: a write outside the allowed "
+        "paths, deleting files, or a change to a public interface.\n"
+        "If something blocks the task, say so plainly: write NEEDS_LEAD.md starting with `blocked: <why>` and stop "
+        "that part rather than working around it."
+    )
     parts.append(
         "## Time box\n\n"
         f"TIME BOX: {box} min from this run's start. At the box: save your work and write {DONE_MARKER} "
@@ -351,6 +396,13 @@ def _area_from(name: str, table: Any, problems: list[str]) -> AreaTemplate | Non
     seat = table.get("seat")
     if seat is not None and seat not in SEATS:
         problems.append(f"{where} seat must be one of {', '.join(SEATS)}")
+    texts: dict[str, str] = {}
+    for key in ("why", "your_call"):
+        value = table.get(key, "")
+        if not isinstance(value, str):
+            problems.append(f"{where} {key} must be text")
+        else:
+            texts[key] = " ".join(value.split())
     if len(problems) > before:
         return None
     return AreaTemplate(
@@ -364,6 +416,8 @@ def _area_from(name: str, table: Any, problems: list[str]) -> AreaTemplate | Non
         skills=skills,
         resources=resources,
         seat=seat,
+        why=texts.get("why", ""),
+        your_call=texts.get("your_call", ""),
     )
 
 

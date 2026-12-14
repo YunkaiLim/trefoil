@@ -45,6 +45,13 @@ class Cli:
         self.clock = ManualClock()
         self.pueue = LoggingPueue(self.clock)
         self.sleeps: list[float] = []
+        self.terminal = False  # whether a person is at the terminal
+        self.typing = None  # (prompt) -> the line typed in answer
+        self.prompts: list[str] = []
+
+    def ask(self, prompt):
+        self.prompts.append(prompt)
+        return self.typing(prompt) if self.typing else ""
 
     def __call__(self, *argv):
         capture = Capture()
@@ -56,6 +63,8 @@ class Cli:
             err=capture.err,
             pueue_run=self.pueue,
             sleep=self.sleep,
+            ask=self.ask,
+            interactive=lambda: self.terminal,
         )
         code = main(["--project", str(self.root), *argv], services)
         return code, capture.out.getvalue(), capture.err.getvalue()
@@ -227,11 +236,25 @@ def test_report_prints_writes_and_remembers_when(cli):
     assert (cli.root / ".trefoil" / "report_state.json").is_file()
 
 
+def typed_code(prompt):
+    """What the owner types: the confirmation line the prompt shows, one-time code included."""
+    line = next(line for line in prompt.splitlines() if line.startswith("To confirm, type: "))
+    return line[len("To confirm, type: "):]
+
+
 def test_power_needs_the_typed_phrase_and_ends(cli):
-    code, _, err = cli("power", "full", "--until", "2h", "--confirm", "yes")
-    assert code == EXIT_USAGE and CONFIRM_PHRASE in err
-    code, out, _ = cli("power", "full", "--until", "2h", "--confirm", CONFIRM_PHRASE)
+    code, _, err = cli("power", "full", "--until", "2h")  # no terminal: a script or an agent's shell
+    assert code == EXIT_USAGE and "interactive terminal" in err and CONFIRM_PHRASE not in err
+    assert cli.prompts == []
+    cli.terminal = True
+    cli.typing = lambda prompt: CONFIRM_PHRASE  # the phrase from the help, without the code
+    code, _, err = cli("power", "full", "--until", "2h")
+    assert code == EXIT_USAGE and "did not match" in err and CONFIRM_PHRASE not in err
+    cli.typing = typed_code
+    code, out, _ = cli("power", "full", "--until", "2h")
     assert code == EXIT_OK and out.startswith("full power until")
+    first, second = cli.prompts[0], cli.prompts[1]
+    assert CONFIRM_PHRASE in first and typed_code(first) != typed_code(second)  # a new code every time
     code, out, _ = cli("power", "status", "--json")
     assert json.loads(out)["on"] is True
     code, out, _ = cli("power", "off")
@@ -239,7 +262,21 @@ def test_power_needs_the_typed_phrase_and_ends(cli):
     code, out, _ = cli("power", "status")
     assert out.strip() == "full power is off"
     log = (cli.root / ".trefoil" / "power.jsonl").read_text(encoding="utf-8").splitlines()
-    assert [json.loads(line)["event"] for line in log] == ["refused", "start", "stop"]
+    assert [json.loads(line)["event"] for line in log] == ["refused", "refused", "start", "stop"]
+
+
+def test_power_full_is_capped_in_time(cli):
+    cli.terminal, cli.typing = True, typed_code
+    code, _, err = cli("power", "full", "--until", "9999h")
+    assert code == EXIT_USAGE and "at most 24 h" in err
+    (cli.root / "trefoil.toml").write_text(CONFIG + "\n[power]\nmax_hours = 2\n", encoding="utf-8")
+    code, _, err = cli("power", "full", "--until", "3h")
+    assert code == EXIT_USAGE and "at most 2 h" in err
+    code, out, _ = cli("power", "full", "--until", "90m")
+    assert code == EXIT_OK and out.startswith("full power until")
+    (cli.root / "trefoil.toml").write_text(CONFIG + "\n[power]\nmax_hours = 0\n", encoding="utf-8")
+    code, _, err = cli("power", "full", "--until", "1h")
+    assert code == EXIT_USAGE and "max_hours must be a positive number" in err
 
 
 def test_route_explain_scores_the_candidates(cli):
@@ -283,3 +320,70 @@ def test_the_offline_guard_refuses_a_real_queue(tmp_path):
         PueueClient(exe=str(tmp_path / "pueue.exe")).status()
     with pytest.raises(AssertionError, match="real queue"):
         subprocess.run(["pueue", "status"], capture_output=True)
+
+
+# -- review fixes -----------------------------------------------------------------------------------
+
+
+def test_a_quick_folder_passes_brief_lint_and_a_hard_limit_is_refused(cli):
+    (cli.root / "trefoil.toml").write_text(
+        CONFIG + '\n[seats]\nexecutor = "codex"\n\n[policy]\nhard_limits = [{ name = "no-secrets", text = '
+                 '"never share credentials", patterns = ["(?i)password dump"] }]\n', encoding="utf-8")
+    code, _, err = cli("quick", "Tidy the install page.", "--area", "docs", "--lane", "codex", "--dir", "work/tidy",
+                       "--why", "New users stop at step 3 (issue 12).")
+    assert code == EXIT_OK, err
+    task = cli.root / "work" / "tidy" / "TASK.md"
+    text = task.read_text(encoding="utf-8")
+    assert "## Why\n\nNew users stop at step 3 (issue 12)." in text and "## Your call" in text and "blocked: <why>" in text
+    assert "- never share credentials" in text  # the hard-limits block travels with the brief
+    code, out, _ = cli("lint", str(task), "--seat", "executor")
+    assert code == EXIT_OK and "0 error(s)" in out
+    code, _, err = cli("quick", "Prepare a password dump of the test box.", "--area", "docs", "--lane", "codex",
+                       "--dir", "work/bad")
+    assert code == EXIT_USAGE and "hard limit 'no-secrets'" in err and not (cli.root / "work" / "bad").exists()
+
+
+def test_quick_refuses_a_brief_with_lint_errors_unless_forced(cli):
+    code, _, err = cli("quick", "Fix the {component} page.", "--area", "docs", "--lane", "codex", "--dir", "work/ph")
+    assert code == EXIT_USAGE and "TASK.md lint error TF07" in err and not (cli.root / "work" / "ph").exists()
+    code, _, err = cli("quick", "Fix the {component} page.", "--area", "docs", "--lane", "codex", "--dir", "work/ph",
+                       "--force")
+    assert code == EXIT_OK and "lint error TF07" in err and (cli.root / "work" / "ph" / "TASK.md").is_file()
+
+
+def test_gov_output_survives_a_narrow_console_encoding(root):
+    import io
+
+    (root / "trefoil.toml").write_text(CONFIG, encoding="utf-8")
+    cli = Cli(root)
+    cli.pueue.add(1, folder=task_folder(root, "t", f"Do it.\n{TIME_BOX}\n", "\u9ad8"), root=root)  # EFFORT.txt: a CJK word
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="cp1252")  # a redirected stdout on a Windows code page
+    services = Services(backend=lambda config: FakeBackend(IDLE), adapters=lambda config: {}, clock=cli.clock,
+                        out=out, err=out, pueue_run=cli.pueue, sleep=cli.sleep)
+    assert main(["--project", str(root), "gov", "run", "--once"], services) == EXIT_OK
+    out.flush()
+    assert "\\u9ad8" in raw.getvalue().decode("cp1252")  # written as an escape, not a crash
+
+
+def test_an_unwritable_report_folder_does_not_stop_the_governor(root):
+    (root / "trefoil.toml").write_text(CONFIG + '\n[report]\nevery_minutes = 60\ndir = "reports"\n', encoding="utf-8")
+    (root / "reports").write_text("a file where the report folder should be\n", encoding="utf-8")
+    cli = Cli(root)
+    cli.pueue.add(1, folder=task_folder(root, "t", f"Do it.\n{TIME_BOX}\n", "low"), root=root)
+    code, out, _ = cli("gov", "run", "--ticks", "3", "--interval", "30")
+    assert code == EXIT_PROBLEMS and "error: the periodic report could not be written" in out
+    assert cli.sleeps == [30, 30]  # it kept ticking
+
+
+@pytest.mark.parametrize("every, expected", [(1, 3), (0, 0)])
+def test_gov_writes_a_report_every_so_many_minutes(root, every, expected):
+    (root / "trefoil.toml").write_text(CONFIG + f"\n[report]\nevery_minutes = {every}\n", encoding="utf-8")
+    cli = Cli(root)
+    add(cli, 1, "a", f"Fix it.\n{TIME_BOX}\n")
+    code, _, err = cli("gov", "shadow", "--ticks", "5", "--interval", "30")
+    assert code == EXIT_OK, err
+    reports = list((root / ".trefoil" / "reports").glob("report-*.md")) if expected else []
+    assert len(reports) == expected
+    if not expected:
+        assert not (root / ".trefoil" / "reports").exists()

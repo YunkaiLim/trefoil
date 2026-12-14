@@ -191,11 +191,23 @@ def test_averaged_cpu_holds_and_a_single_spike_does_not():
 
 def test_missing_readings_are_notes_not_holds():
     gpu_task = demands_of(["vram_mb:4000"])
-    result = check(gpu_task, [], NO_GPU, [], {}, Thresholds(disk_free_mb_min=100, cpu_percent=0, ram_percent=0))
+    limits = Thresholds(disk_free_mb_min=100, cpu_percent=0, ram_percent=0)
+    result = check(gpu_task, [], NO_GPU, [], {}, limits, gpu_probe_off=True)  # [hardware] gpu_probe = "none"
     assert result.ok
     assert result.notes == ("disk check skipped: no free-space reading", "GPU checks skipped: fake backend without a GPU")
     blind = check(Demands(), [], None, [], {}, OFF)
     assert blind.ok and blind.notes == ("hardware checks skipped: no reading",)
+
+
+def test_a_failed_gpu_probe_holds_gpu_work_while_a_vram_limit_applies():
+    blind = HardwareReading(5.0, 4000.0, 32000.0, gpus=(), gpu_note="nvidia-smi did not answer within 10 s")
+    limits = Thresholds(**{**OFF.__dict__, "gpu_vram_used_mb_max": 6000})
+    held = check(demands_of(["slot:gpu-heavy", "vram_mb:6000"]), [], blind, [], {}, limits)
+    assert held.reasons == ("no GPU reading (nvidia-smi did not answer within 10 s); the VRAM limits cannot be checked, "
+                            "so GPU work waits",)
+    assert check(demands_of(["vram_mb:6000"]), [], blind, [], {}, OFF).ok is False  # its own amount cannot be checked
+    assert check(demands_of(["slot:gpu-heavy"]), [], blind, [], {}, OFF).ok  # no VRAM limit at all: a note
+    assert check(Demands(), [], blind, [], {}, limits).ok  # work that wants no GPU is not held
 
 
 def test_every_reason_is_listed_together():

@@ -36,6 +36,8 @@ class Services:
     confirm: Callable[[str], bool] | None = None  # asks the user a yes/no question
     pueue_run: Callable[..., Any] | None = None  # stands in for subprocess.run in pueue calls (tests: a fake queue)
     sleep: Callable[[float], None] | None = None  # between governor ticks (default: time.sleep)
+    ask: Callable[[str], str] | None = None  # reads one line the user types after a prompt (default: input)
+    interactive: Callable[[], bool] | None = None  # whether a person is at the terminal (default: stdin is a TTY)
 
 
 def _ask_on_terminal(question: str) -> bool:
@@ -43,6 +45,31 @@ def _ask_on_terminal(question: str) -> bool:
         return input(f"{question} [y/N] ").strip().lower() in {"y", "yes"}
     except EOFError:
         return False
+
+
+def _read_line(prompt: str) -> str:
+    try:
+        return input(prompt)
+    except EOFError:
+        return ""
+
+
+def _stdin_is_a_terminal() -> bool:
+    try:
+        return bool(sys.stdin is not None and sys.stdin.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def emit(text: str, stream: TextIO) -> None:
+    """Print one line to ``stream``. A character the stream's encoding cannot hold (a
+    redirected stdout on a Windows code page, for example) is written as an escape instead
+    of stopping the command: task text reaches the output, and work was already done."""
+    try:
+        print(text, file=stream, flush=True)
+    except UnicodeEncodeError:
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        print(text.encode(encoding, errors="backslashreplace").decode(encoding, errors="replace"), file=stream, flush=True)
 
 
 class _Context:
@@ -70,13 +97,19 @@ class _Context:
         self.queue = JobQueue(self.config.db_path, clock=services.clock)
 
     def say(self, text: str = "") -> None:
-        print(text, file=self.out, flush=True)
+        emit(text, self.out)
 
     def complain(self, text: str) -> None:
-        print(text, file=self.err, flush=True)
+        emit(text, self.err)
 
     def confirm(self, question: str) -> bool:
         return (self.services.confirm or _ask_on_terminal)(question)
+
+    def ask(self, prompt: str) -> str:
+        return (self.services.ask or _read_line)(prompt)
+
+    def interactive(self) -> bool:
+        return (self.services.interactive or _stdin_is_a_terminal)()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -163,12 +196,12 @@ def main(argv: Sequence[str] | None = None, services: Services | None = None) ->
         context = _Context(args, services)
         return args.handler(context)
     except ConfigError as exc:
-        print("trefoil: configuration problems:", file=err)
+        emit("trefoil: configuration problems:", err)
         for problem in exc.problems:
-            print(f"  - {problem}", file=err)
+            emit(f"  - {problem}", err)
         return EXIT_USAGE
     except (InvalidTransition, JobNotFound, projectmap.MapError, hygiene.HygieneError, RegistryError) as exc:
-        print(f"trefoil: {exc}", file=err)
+        emit(f"trefoil: {exc}", err)
         return EXIT_USAGE
 
 

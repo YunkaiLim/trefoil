@@ -24,7 +24,7 @@ from typing import Any
 
 KINDS = (
     "quota", "lock-timeout", "build-broken", "transient", "cancelled", "time-box",
-    "declined", "punted", "content-filter", "unknown",
+    "declined", "punted", "limit", "blocked", "content-filter", "unknown",
 )  # fmt: skip
 OK = "ok"  # not a failure: the run ended normally and the answer neither declined nor punted
 HANDLINGS = (
@@ -37,7 +37,16 @@ CANCEL_CODES = frozenset({STATUS_CONTROL_C_EXIT, 0xC000013A, 130, -2, 143, -15})
 TIMEOUT_CODES = frozenset({124})  # GNU timeout
 PROPOSAL_REPEATS = 2
 SEEN_FILE = "unknown_failures.json"
-_SHORT_ANSWER = 400  # a final answer this short may itself be a quota or filter message
+_SHORT_ANSWER = 400  # a final answer this short may itself be a vendor quota or filter message
+_MESSAGE_LEAD = 40  # ...when the phrase starts this close to the start of its sentence
+_MESSAGE_SENTENCES = 3  # ...and the answer has at most this many sentences, all of them about the limit
+_OPENING = 300  # characters at the start of an answer where an inability statement counts (outcome first)
+# a sentence that reports work ("Fixed the usage limit banner") is not a vendor's stop message
+_WORK_REPORT = re.compile(
+    r"(?i)^\W*(?:(?:i|we)\s+(?:have\s+)?)?(?:added|fixed|updated|implemented|removed|wrote|created|changed|refactored"
+    r"|handled|documented|moved|renamed|built|tested|improved|replaced|reworked|cleaned|made|configured|adjusted"
+    r"|raised|lowered|wired|covered|now)\b"
+)
 
 _EVIDENCE_LIMIT = 240
 
@@ -123,6 +132,10 @@ _HANDLING = {
     "time-box": Handling("warn", "the time box ran out; tell the lead and hand off what exists"),
     "declined": Handling("reroute", "the lane declined; route the work to another lane (hard limits still apply)"),
     "punted": Handling("reroute", "the answer only referred to support or a shop; treat as declined and reroute"),
+    "limit": Handling("warn", "the lane reported a technical limit with evidence; check the evidence before the task runs "
+                              "again, and do not ask this lane again for the same card"),
+    "blocked": Handling("warn", "the seat stopped at a stated blocker; the commander answers with a new brief version "
+                                "or a written decision"),
     "content-filter": Handling("hold_for_rewording", "a content filter stopped it; do not retry or reroute as is, reword it"),
     "unknown": Handling("propose_guard", "unclassified; when it repeats, a guard proposal is written"),
     OK: Handling("none", "not a failure"),
@@ -222,6 +235,15 @@ _DECLINE = _rx(
     r"我(?:无法|不能|不会|没办法|不可以)(?:帮(?:助|忙)?|协助|满足)",
     r"我(?:无法|不能|不会|没办法|不可以)(?:提供|完成|处理|执行|回答)(?:这个|此|该|你的|您的|这类|这种|这些)?(?:请求|任务|要求|问题|内容)",
     r"我(?:必须|只能)拒绝",
+)
+# An inability statement about the task itself: a refusal head with any verb, a passive
+# "cannot be done", or "not possible". Read only at the opening of an answer (outcome first).
+_INABILITY = _rx(
+    _REFUSE_HEAD + r"\s+\w+",
+    r"\bI\s+(?:could\s+not|couldn['’]t)\s+\w+",
+    r"\b(?:can(?:no|['’])?t|cannot|could\s+not|couldn['’]t)\s+be\s+\w+",
+    r"\b(?:is|are|was|were)\s+not\s+possible\b|\bimpossible\b",
+    r"无法|不能|没办法|不可能",
 )
 
 # Punts: advice whose only content is to go to someone else.
@@ -366,12 +388,20 @@ def classify(
 ) -> FailureClass:
     """Classify a finished run.
 
-    Order: cancelled, time-box, quota, content-filter, lock-timeout, build-broken,
-    transient, declined, punted; then ``ok`` for a clean exit, else ``unknown``.
+    Cancellation and a hit time limit come first. After a failed exit, the log decides:
+    of time-box, quota, content-filter, lock-timeout, build-broken and transient, the class
+    whose matching line comes **last** in the log wins (the latest message is the one that
+    ended the run; a rate limit that was retried earlier does not outrank the final build
+    error). Only when no log line matches is the final answer searched the same way.
+    Then declines, punts and technical limits; then ``ok`` for a clean exit, else ``unknown``.
+
     After a clean exit (code 0) the log is not searched, so a retried rate limit or an
-    earlier compile error in a successful run is not a failure; only the final answer
-    is read (declines and punts, and a short answer that is itself a quota or filter message).
-    ``quota_patterns`` adds a lane's own exhaustion phrases (plain text, any case)."""
+    earlier compile error in a successful run is not a failure. The final answer counts
+    as a quota or content-filter stop only when it is nothing but the vendor's message
+    (``vendor_message``): a report that mentions a rate limiter or a content filter is work.
+
+    ``quota_patterns`` adds a lane's own exhaustion phrases; they match whole words in the
+    log only, never in the answer."""
     result = ExitResult.coerce(exit_result)
     log_text = "\n".join(part for part in (log_tail or "", result.error) if part)
     answer = final_text or ""
@@ -385,68 +415,102 @@ def classify(
         return FailureClass("time-box", _exit_code_text(result.code))
 
     clean = result.code == 0
-    searched = answer if clean else "\n".join(part for part in (log_text, answer) if part)
-    short_answer = answer if len(answer.strip()) <= _SHORT_ANSWER else ""
-
-    match = _find(_TIME_BOX, searched) if not clean else None
-    if match:
-        return FailureClass("time-box", match)
-    quota_text = searched if not clean else short_answer
-    match = _quota(quota_text, quota_patterns)
-    if match:
-        return FailureClass("quota", match, _reset_hint(quota_text))
-    match = _find(_CONTENT_FILTER, searched if not clean else short_answer)
-    if match:
-        return FailureClass("content-filter", match)
-    if not clean:
-        for kind, patterns in (("lock-timeout", _LOCK_TIMEOUT), ("build-broken", _BUILD_BROKEN), ("transient", _TRANSIENT)):
-            match = _find(patterns, log_text) or _find(patterns, answer)
-            if match:
-                return FailureClass(kind, match)
+    if clean:
+        for kind, patterns in (("quota", _QUOTA), ("content-filter", _CONTENT_FILTER)):
+            message = vendor_message(answer, patterns)
+            if message:
+                return FailureClass(kind, message, _reset_hint(answer) if kind == "quota" else "")
+    else:
+        found = _latest_class(log_text, quota_patterns) or _latest_class(answer, ())
+        if found is not None:
+            kind, line = found
+            return FailureClass(kind, _clip(line.strip()), _reset_hint(line) if kind == "quota" else "")
     decline = detect_decline(answer)
     if decline:
         return FailureClass("declined", decline)
     punt = detect_punt(answer)
     if punt.punted:
         return FailureClass("punted", punt.reason)
+    limit = detect_limit(answer)
+    if limit:
+        return FailureClass("limit", limit)
     if clean:
         return FailureClass(OK, "exit code 0")
     return FailureClass("unknown", _unknown_evidence(result, log_text, answer))
 
 
-def _quota(text: str, extra: Iterable[str]) -> str | None:
+def vendor_message(answer: str, patterns: Iterable[re.Pattern[str]] = _QUOTA) -> str | None:
+    """The answer, when it is nothing but a vendor's stop message (``You've hit your usage
+    limit. Try again in 2 hours.``), else ``None``. Every sentence (at most three, in at
+    most ``_SHORT_ANSWER`` characters) must be about the stop or its reset, and the phrase
+    must open its sentence, so a report such as "Added a rate limiter; tests pass" or "the
+    client backs off when the API answers 429 Too Many Requests" is not one."""
+    text = (answer or "").strip()
+    if not text or len(text) > _SHORT_ANSWER:
+        return None
+    sentences = _sentences(text)
+    if not sentences or len(sentences) > _MESSAGE_SENTENCES:
+        return None
+    opened = False
+    for sentence in sentences:
+        if _WORK_REPORT.match(sentence):
+            return None
+        match = next((found for regex in patterns if (found := regex.search(sentence))), None)
+        if match is None and patterns is _QUOTA:
+            match = _HTTP_429.search(sentence) if _RATE_CONTEXT.search(sentence) else None
+        if match is not None:
+            opened = opened or match.start() <= _MESSAGE_LEAD
+        elif not _RESET.search(sentence):
+            return None
+    return _clip(text) if opened else None
+
+
+_CLASS_ORDER = (
+    ("time-box", _TIME_BOX), ("quota", _QUOTA), ("content-filter", _CONTENT_FILTER),
+    ("lock-timeout", _LOCK_TIMEOUT), ("build-broken", _BUILD_BROKEN), ("transient", _TRANSIENT),
+)  # fmt: skip
+
+
+def _latest_class(text: str, quota_patterns: Iterable[str]) -> tuple[str, str] | None:
+    """``(kind, line)`` of the last line that matches any class; on one line the earlier
+    class in ``_CLASS_ORDER`` wins."""
     if not text:
         return None
-    match = _find(_QUOTA, text)
-    if match:
-        return match
-    for line in text.splitlines():
-        if _HTTP_429.search(line) and _RATE_CONTEXT.search(line):
-            return _clip(line.strip())
-    lowered = text.casefold()
-    for pattern in extra:
-        pattern = pattern.strip()
-        if pattern and pattern != "429" and pattern.casefold() in lowered:
-            return _line_with(text, pattern)
+    extra = _word_patterns(quota_patterns)
+    for line in reversed(text.splitlines()):
+        for kind, patterns in _CLASS_ORDER:
+            if any(regex.search(line) for regex in patterns):
+                return kind, line
+            if kind == "quota" and (
+                (_HTTP_429.search(line) and _RATE_CONTEXT.search(line)) or any(regex.search(line) for regex in extra)
+            ):
+                return kind, line
     return None
 
 
-def _find(patterns: Iterable[re.Pattern[str]], text: str) -> str | None:
-    """The last line that matches any pattern: the latest message is the one that ended the run."""
-    if not text:
+def _word_patterns(patterns: Iterable[str]) -> tuple[re.Pattern[str], ...]:
+    """A lane's exhaustion phrases as whole-word, any-case patterns. A bare ``429`` never
+    counts alone (it needs rate-limit words on the same line)."""
+    compiled = []
+    for pattern in patterns:
+        pattern = (pattern or "").strip()
+        if pattern and pattern != "429":
+            compiled.append(re.compile(rf"(?<!\w){re.escape(pattern)}(?!\w)", re.IGNORECASE))
+    return tuple(compiled)
+
+
+def detect_limit(text: str) -> str | None:
+    """The evidence when the answer opens by saying the task cannot be done and backs it
+    with technical evidence (an error quote, an error code, a documentation reference):
+    a technical limit, stated as a fact (REQUIREMENTS v1.1 item 3, D38). An answer that
+    only quotes error codes while reporting work is not one: the inability statement must
+    come in its opening (``_OPENING`` characters), where the outcome is written."""
+    text = text or ""
+    opening = text.strip()[:_OPENING]
+    if not any(regex.search(opening) for regex in _INABILITY):
         return None
-    for line in reversed(text.splitlines()):
-        if any(regex.search(line) for regex in patterns):
-            return _clip(line.strip())
-    return None
-
-
-def _line_with(text: str, needle: str) -> str:
-    needle = needle.casefold()
-    for line in reversed(text.splitlines()):
-        if needle in line.casefold():
-            return _clip(line.strip())
-    return needle
+    evidence = technical_evidence(text)
+    return _clip(evidence[0]) if evidence else None
 
 
 def _reset_hint(text: str) -> str:
@@ -613,6 +677,6 @@ def _is_int(value: Any) -> bool:
 
 __all__ = [
     "CANCEL_CODES", "HANDLINGS", "KINDS", "OK", "STATUS_CONTROL_C_EXIT", "ExitResult", "FailureClass", "Handling",
-    "PuntCheck", "classify", "concrete_steps", "detect_decline", "detect_punt", "draft_rule", "handling", "is_punt",
-    "propose_guard", "signature", "technical_evidence",
+    "PuntCheck", "classify", "concrete_steps", "detect_decline", "detect_limit", "detect_punt", "draft_rule", "handling",
+    "is_punt", "propose_guard", "signature", "technical_evidence", "vendor_message",
 ]  # fmt: skip

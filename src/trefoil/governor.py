@@ -14,6 +14,7 @@ command. Every decision goes to ``<state_dir>/governor.jsonl``.
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import re
@@ -37,7 +38,7 @@ from trefoil.locks import LockSpec, LockState, PidAlive, load_lock_specs, read_l
 from trefoil.quota import QuotaState, estimate_minutes, overlap_minutes, window_bounds
 from trefoil.resources import Demands, ResourceSettings, check, load_resource_settings, parse_resources
 from trefoil.scheduler import JobView, cap_reasons
-from trefoil.timeutil import Clock, to_iso, utcnow
+from trefoil.timeutil import Clock, from_iso, to_iso, utcnow
 
 SHADOW = "shadow"
 RUN = "run"
@@ -45,11 +46,15 @@ MODES = (SHADOW, RUN)
 RELEASE = "release"
 HOLD = "hold"
 SKIP = "skip"
-DEFAULT_FOLDER_PATTERN = r"--task-dir (\S+)"
+# the task folder after --task-dir: double-quoted, single-quoted (paths with spaces) or bare
+DEFAULT_FOLDER_PATTERN = r"""--task-dir[ =](?:"([^"]+)"|'([^']+)'|(\S+))"""
 DEFAULT_BRIEF_FILES = ("TASK.md", "BRIEF.md", "CARD.md")
 DEFAULT_WARMUP_SECONDS = 60.0
 LOG_FILE = "governor.jsonl"
-SEEN_FILE = "governor_seen.json"  # finished tasks whose outcome was already handled
+SEEN_FILE = "governor_seen.json"  # finished tasks whose outcome run mode already handled
+SHADOW_SEEN_FILE = "governor_seen.shadow.json"  # the same for shadow mode, so shadow never uses up run's outcomes
+RESUMED_FILE = "governor_resumed.json"  # paused_by_governor ids already resumed once; never resumed again
+HOLDS_READ_LIMIT = 2 * 1024 * 1024  # bytes of the decision log read to restore lane holds at start
 EFFORT_FILE = "EFFORT.txt"
 EFFORT_REASON_FILE = "EFFORT_REASON.txt"
 RESOURCES_FILE = "RESOURCES.txt"
@@ -62,8 +67,13 @@ _READ_LIMIT = 256 * 1024  # bytes read from any one file in a task folder
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
 HoldsProvider = Callable[[str, datetime], "str | None"]  # (lane, now) -> why the lane is held, or None
-# (brief, task_type, lane) -> (effort, reasons), or an object with .effort and .reasons (effort.EffortChoice)
-EffortTier = Callable[[str, str, str], Any]
+# (candidates, their profiles, now) -> candidate ids in the order to assess them (see wiring.plan_order)
+CandidateOrder = Callable[[Sequence[ExternalTask], Mapping[int, "TaskProfile"], datetime], Sequence[int]]
+ModelFor = Callable[[str, str], str]  # (lane, effort) -> the model that tier becomes on the lane, described
+# (brief, task_type, lane) -> (effort, reasons), or an object with .effort and .reasons (effort.EffortChoice).
+# A callable that also takes the keywords ``priority`` and ``critical`` gets the task's queue
+# priority and the card's ``critical: true`` (so the planner never lowers critical work).
+EffortTier = Callable[..., Any]
 
 
 # -- settings --------------------------------------------------------------------
@@ -87,7 +97,7 @@ class GovernorSettings:
     """The ``[governor]`` table."""
 
     groups: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))  # external group -> lane
-    folder_pattern: str = DEFAULT_FOLDER_PATTERN  # regex over the command; group 1 is the task folder
+    folder_pattern: str = DEFAULT_FOLDER_PATTERN  # regex over the command; the first group that matched is the folder
     brief_files: tuple[str, ...] = DEFAULT_BRIEF_FILES  # the first one found in the folder is the brief
     infer: tuple[InferRule, ...] = ()
     warmup_seconds: float = DEFAULT_WARMUP_SECONDS  # a task started this recently is still "warming"
@@ -99,6 +109,7 @@ class GovernorSettings:
     write_effort: bool = True  # run mode: write the planner's tier to EFFORT.txt before a release
     answer_files: tuple[str, ...] = DEFAULT_ANSWER_FILES  # where a finished task's final answer is read
     log_lines: int = DEFAULT_LOG_LINES  # lines of a finished task's queue log read to classify it (0 = none)
+    raise_parallel: bool = False  # run mode may also raise a group's parallel up to the lane cap (else only lower it)
 
 
 def governor_settings_from_table(
@@ -110,13 +121,14 @@ def governor_settings_from_table(
         pueue_exe = "pueue"
         pueue_config = ""          # the daemon's config file, if not pueue's default
         warmup_seconds = 60
-        folder_pattern = '--task-dir (\\S+)'
+        folder_pattern = '--task-dir (\\S+)'   # default also reads "quoted paths with spaces"
         brief_files = ["TASK.md"]
         stash_held_queued = true
         paused_by_governor = []
         write_effort = true        # run mode writes the planner's tier to EFFORT.txt before a release
         answer_files = ["REPORT.md", "NEEDS_LEAD.md"]   # a finished task's final answer
         log_lines = 200            # lines of a finished task's queue log read to classify it
+        raise_parallel = false     # true: run mode may raise a group's parallel up to the lane cap
 
         [governor.groups]          # external group -> Trefoil lane
         agents = "codex"
@@ -133,7 +145,7 @@ def governor_settings_from_table(
         raise ConfigError(["[governor] must be a table"])
     problems: list[str] = []
     known = {"groups", "folder_pattern", "brief_files", "infer", "warmup_seconds", "stash_held_queued", "paused_by_governor",
-             "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines"}
+             "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel"}
     for key in table:
         if key not in known:
             problems.append(f"[governor] unknown key {key!r}")
@@ -205,6 +217,10 @@ def governor_settings_from_table(
     if not _is_int(log_lines) or log_lines < 0:
         problems.append("[governor] log_lines must be a whole number of 0 or more")
         log_lines = DEFAULT_LOG_LINES
+    raise_parallel = table.get("raise_parallel", False)
+    if not isinstance(raise_parallel, bool):
+        problems.append("[governor] raise_parallel must be true or false")
+        raise_parallel = False
 
     if problems:
         raise ConfigError(problems)
@@ -222,6 +238,7 @@ def governor_settings_from_table(
         write_effort=write_effort,
         answer_files=tuple(answer_files),
         log_lines=log_lines,
+        raise_parallel=raise_parallel,
     )
 
 
@@ -312,6 +329,7 @@ class TaskProfile:
     brief: str = ""  # the brief file's text (a bounded prefix), front matter included
     brief_file: str = ""  # its name in the task folder
     card: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))  # the brief's front matter
+    problem: str = ""  # why the governor cannot judge the task (its folder is missing or unreadable); it is held
 
     @property
     def demands(self) -> Demands:
@@ -319,11 +337,13 @@ class TaskProfile:
 
 
 def find_folder(task: ExternalTask, pattern: str = DEFAULT_FOLDER_PATTERN) -> Path | None:
-    """The task folder named in the command, relative to the task's working directory."""
+    """The task folder named in the command (the first capture group that matched),
+    relative to the task's working directory."""
     for command in (task.original_command, task.command):
         match = re.search(pattern, command or "")
-        if match and match.group(1):
-            raw = match.group(1).strip().strip("\"'")
+        found = next((group for group in match.groups() if group), None) if match else None
+        if found:
+            raw = found.strip().strip("\"'")
             if not raw:
                 continue
             folder = Path(raw)
@@ -357,10 +377,13 @@ def profile(
     folder = find_folder(task, settings.folder_pattern)
     effort_line = resources_lines = None
     brief_name, brief_text = "", ""
+    problem = ""
     if folder is None:
         notes.append("no task folder in the command")
     elif not _is_dir(folder):
         notes.append(f"task folder {folder} does not exist")
+        problem = (f"task folder {folder} named in the command does not exist, so its brief, effort and resources "
+                   f"cannot be read")
     else:
         effort_line = _first_line(_read_text(folder / EFFORT_FILE, notes))
         resources_lines = _lines(_read_text(folder / RESOURCES_FILE, notes))
@@ -373,7 +396,8 @@ def profile(
     task_type = front.get("task_type") if isinstance(front.get("task_type"), str) else "general"
 
     effort, effort_reason, effort_source = _effort(
-        effort_line, front, brief_name, brief_text, task_type, lane, effort_tier if lane is not None else None, notes
+        effort_line, front, brief_name, brief_text, task_type, lane, effort_tier if lane is not None else None, notes,
+        priority=task.priority, critical=front.get("critical") is True,
     )
 
     matching = [rule for rule in settings.infer if rule.matches(f"{brief_text}\n{task.original_command or task.command}")]
@@ -418,6 +442,7 @@ def profile(
         brief=brief_text,
         brief_file=brief_name,
         card=MappingProxyType(dict(front)),
+        problem=problem,
     )
 
 
@@ -430,6 +455,9 @@ def _effort(
     lane: str | None,
     effort_tier: EffortTier | None,
     notes: list[str],
+    *,
+    priority: int = 0,
+    critical: bool = False,
 ) -> tuple[str | None, str, str]:
     if line:
         value = line.strip().lower()
@@ -443,7 +471,10 @@ def _effort(
         notes.append(f"effort {value!r} in {brief_name} is not one of: {', '.join(EFFORTS)}")
     if effort_tier is not None:
         try:
-            choice = effort_tier(brief_text, task_type, lane or "")
+            if _takes_keyword(effort_tier, "priority"):
+                choice = effort_tier(brief_text, task_type, lane or "", priority=priority, critical=critical)
+            else:
+                choice = effort_tier(brief_text, task_type, lane or "")
             chosen, reasons = (choice.effort, choice.reasons) if hasattr(choice, "effort") else choice
         except Exception as exc:  # a planner failure must not stop the governor
             notes.append(f"effort planner failed: {exc}")
@@ -493,8 +524,9 @@ def _front_matter(text: str, name: str, notes: list[str]) -> Mapping[str, Any]:
         return {}
     try:
         data = yaml.safe_load(match.group(1))
-    except yaml.YAMLError as exc:
-        notes.append(f"front matter of {name} is not valid YAML: {str(exc).splitlines()[0]}")
+    except Exception as exc:  # noqa: BLE001 - YAMLError, and ValueError for a date such as 2026-02-30
+        first = (str(exc).splitlines() or [type(exc).__name__])[0]
+        notes.append(f"front matter of {name} is not valid YAML: {first}")
         return {}
     if not isinstance(data, dict):
         notes.append(f"front matter of {name} is not a mapping")
@@ -682,6 +714,8 @@ class Governor:
         outcome_hook: OutcomeHook | None = None,
         hold_lane: LaneHoldSink | None = None,
         record: bool = True,
+        order: CandidateOrder | None = None,
+        model_for: ModelFor | None = None,
     ):
         self.config = config
         self.client = client
@@ -698,6 +732,7 @@ class Governor:
         self._pid_alive = pid_alive
         self._local_tz = local_tz
         self._resumable = set(self.settings.paused_by_governor) | set(paused_by_governor)
+        self._resumed: dict[str, str] | None = None  # paused_by_governor ids resumed once (persisted), -> start time
         self._released: dict[int, datetime] = {}  # task id -> when this governor released it (run mode)
         self._parallel_applied = False
         self._last_logged: dict[int, tuple[Any, ...]] = {}
@@ -705,9 +740,14 @@ class Governor:
         self.outcome_hook = outcome_hook
         self.hold_lane = hold_lane
         self.record = record  # False: nothing is written (decision log, seen list, holds); for `gov explain`
+        self.order = order
+        self.model_for = model_for
         self.seen_path = self.log_path.parent / SEEN_FILE
-        self._seen: dict[str, str] | None = None  # task id -> end time of finished tasks already handled
+        self.shadow_seen_path = self.log_path.parent / SHADOW_SEEN_FILE
+        self.resumed_path = self.log_path.parent / RESUMED_FILE
+        self._seen: dict[str, dict[str, str]] = {}  # mode -> task id -> end time of finished tasks already handled
         self._lane_holds: dict[str, tuple[datetime, str]] = {}  # lane -> (until, why), from finished tasks
+        self._holds_restored = False
         self.tasks: tuple[ExternalTask, ...] = ()  # what the last tick read
         self.last_snapshot: GovernorSnapshot | None = None
         self.last_profiles: Mapping[int, TaskProfile] = MappingProxyType({})
@@ -774,33 +814,40 @@ class Governor:
             notes.extend(self._parallel_drift(groups))
         reading = self._read_hardware(errors)
         locks = read_locks(self.lock_specs, now, self._pid_alive, self._local_tz)
+        self._restore_holds(mode, now, errors)
 
         by_id = {task.id: task for task in tasks}
-        profiles = {task.id: self._profile(task) for task in tasks if task.status not in (DONE,)}
+        profiles = {task.id: self._safe_profile(task) for task in tasks if task.status not in (DONE,)}
         self._forget_started(by_id, now)
         outcomes = self._finished(tasks, mode, now, errors)
         tick = _TickState(self, now, by_id, profiles, groups)
+        shared = (tuple(tasks), MappingProxyType(dict(locks)), MappingProxyType(dict(groups)), MappingProxyType(profiles),
+                  tuple(task.id for task in tasks if task.status == RUNNING))
 
-        snapshot = GovernorSnapshot(
-            now=now, mode=mode, hardware=reading, locks=MappingProxyType(dict(locks)), tasks=tuple(tasks),
-            groups=MappingProxyType(dict(groups)), profiles=MappingProxyType(profiles),
-            running=tuple(task.id for task in tasks if task.status == RUNNING),
-            starting=tuple(self._released), warming=tuple(tick.warming_ids),
-            lane_running=MappingProxyType(dict(tick.lane_counts())),
-        )
-        self.last_snapshot = snapshot
+        def snapshot() -> GovernorSnapshot:
+            """What the guards see for the next candidate: the tasks released earlier in this
+            pass (on any lane) count as starting, so concurrency guards see them too."""
+            all_tasks, lock_view, group_view, profile_view, running = shared
+            return GovernorSnapshot(
+                now=now, mode=mode, hardware=reading, locks=lock_view, tasks=all_tasks, groups=group_view,
+                profiles=profile_view, running=running,
+                starting=tuple(dict.fromkeys([*self._released, *tick.started_ids])), warming=tuple(tick.warming_ids),
+                lane_running=MappingProxyType(dict(tick.lane_counts())),
+            )
+
+        self.last_snapshot = snapshot()
         self.last_profiles = MappingProxyType(profiles)
 
-        candidates = sorted(
-            (task for task in tasks
+        candidates = self._ordered(
+            [task for task in tasks
              if task.status in (STASHED, QUEUED, PAUSED) and self.settings.groups.get(task.group)
-             and task.id not in self._released),
-            key=lambda task: (-task.priority, task.id),
+             and task.id not in self._released],
+            profiles, now, notes,
         )
         decisions: list[Decision] = []
         taken: dict[int, bool] = {}
         for task in candidates:
-            decision = self._assess(task, profiles[task.id], tick, snapshot, reading, locks)
+            decision = self._assess(task, profiles[task.id], tick, snapshot(), reading, locks)
             done = False
             if decision.action == RELEASE and mode == RUN:
                 decision = self._write_effort(decision, profiles[task.id])
@@ -813,11 +860,14 @@ class Governor:
                     done = self._call(decision.via, task.id, actions, errors)
                     if done:
                         self._released[task.id] = now
-                        self._resumable.discard(task.id)
+                        if task.status == PAUSED:
+                            self._mark_resumed(task)
                     else:
                         decision = replace(decision, notes=decision.notes + (f"{decision.via} {task.id} failed",))
                 tick.add_started(task)
-            elif decision.action == HOLD and mode == RUN and task.status == QUEUED and self.settings.stash_held_queued:
+            elif mode == RUN and task.status == QUEUED and self.settings.stash_held_queued:
+                # held or refused: a queued task left as it is would be started by the queue's own
+                # scheduler at the next free slot, past every check (GOVERNOR.md 8.3: it stays stashed)
                 done = self._call("stash", task.id, actions, errors)
                 decision = replace(decision, via="stash" if done else "")
             decisions.append(decision)
@@ -825,6 +875,22 @@ class Governor:
         result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes))
         self._log_tick(result, taken, by_id)
         return result
+
+    def _ordered(self, candidates: list[ExternalTask], profiles: Mapping[int, TaskProfile], now: datetime,
+                 notes: list[str]) -> list[ExternalTask]:
+        """Candidates by priority, then id; or in the order the ``order`` hook gives (the
+        planner's quota-aware order). Ids the hook leaves out keep their place after it."""
+        default = sorted(candidates, key=lambda task: (-task.priority, task.id))
+        if self.order is None or not candidates:
+            return default
+        try:
+            wanted = [int(task_id) for task_id in self.order(default, profiles, now)]
+        except Exception as exc:  # noqa: BLE001 - a planner failure must not stop the governor
+            notes.append(f"candidate order fell back to priority and id: {exc}")
+            return default
+        by_id = {task.id: task for task in default}
+        ordered = [by_id[task_id] for task_id in dict.fromkeys(wanted) if task_id in by_id]
+        return ordered + [task for task in default if task not in ordered]
 
     # -- one candidate -----------------------------------------------------------
 
@@ -841,15 +907,22 @@ class Governor:
         notes = list(task_profile.notes)
         if task_profile.effort_source == "planner":
             notes.append(f"effort {task_profile.effort} chosen by the planner: {task_profile.effort_reason}")
+        if self.model_for is not None and lane and task_profile.effort:
+            try:
+                notes.append(f"model: {self.model_for(lane, task_profile.effort)}")
+            except Exception as exc:  # noqa: BLE001 - a description, never a reason to stop
+                notes.append(f"model could not be resolved: {exc}")
         base = Decision(task.id, SKIP, lane=lane, status=task.status)
         if task.status == STASHED and task.enqueue_at is not None and task.enqueue_at > tick.now:
             return replace(base, reasons=(
                 f"the queue enqueues it by itself at {task.enqueue_at:%Y-%m-%d %H:%M} UTC (delayed when submitted)",
             ), notes=tuple(notes))
-        if task.status == PAUSED and task.id not in self._resumable:
-            return replace(base, reasons=(
-                "paused outside the governor; only tasks paused on its behalf are resumed",
-            ), notes=tuple(notes))
+        if task.status == PAUSED and not self._may_resume(task):
+            why = ("paused again after the governor resumed it once; a later pause is the owner's"
+                   if task.id in self._resumable else "paused outside the governor; only tasks paused on its behalf are resumed")
+            return replace(base, reasons=(why,), notes=tuple(notes))
+        if task_profile.problem:
+            return replace(base, action=HOLD, reasons=(task_profile.problem,), notes=tuple(notes))
 
         guard_holds: list[str] = []
         refusals: list[str] = []
@@ -879,11 +952,11 @@ class Governor:
         if group is not None and group.status == "Paused":
             reasons.append(f"group {task.group} is paused")
         if group is not None and group.parallel:
-            in_group = tick.group_counts.get(task.group, 0)
+            in_group = tick.group_count(task.group, except_id=task.id)  # paused tasks keep their slot, as in pueue
             if in_group >= group.parallel:
                 reasons.append(f"group {task.group} runs {in_group} of its {group.parallel} parallel tasks")
         reasons.extend(tick.dependency_reasons(task))
-        reasons.extend(cap_reasons(tick.view(task), tick.views, self.config, tick.now, tick.finished_runs))
+        reasons.extend(cap_reasons(tick.view(task), tick.views_except(task.id), self.config, tick.now, tick.finished_runs))
         if lane in tick.released_lanes:
             reasons.append(f"lane {lane} already released task {tick.released_lanes[lane]} in this pass")
         held = None
@@ -902,10 +975,12 @@ class Governor:
         if task.status == PAUSED:
             demands = demands.without_amounts()
             notes.append("a paused task already holds its memory; only its slots, locks and limits are checked")
-        members = [item for item in (task.label, task_profile.folder.name if task_profile.folder else None) if item]
+        members: list[str] = []
+        if task.status == PAUSED:  # only a task paused while it held its lock owns that lock; one that never ran does not
+            members = [item for item in (task.label, task_profile.folder.name if task_profile.folder else None) if item]
         fit = check(
             demands, tick.occupying_except(task.id), reading, tick.warming, locks, self.config.thresholds,
-            settings=self.resource_settings, members=members,
+            settings=self.resource_settings, members=members, gpu_probe_off=self.config.hardware.gpu_probe == "none",
         )
         reasons.extend(fit.reasons)
         notes.extend(note for note in fit.notes if reading is not None or not note.startswith("hardware"))
@@ -951,13 +1026,17 @@ class Governor:
     # -- finished tasks --------------------------------------------------------------
 
     def _finished(self, tasks: Sequence[ExternalTask], mode: str, now: datetime, errors: list[str]) -> list[Outcome]:
-        """Hand each finished task of a governed group to ``outcome_hook`` once. On the very
-        first run (no seen list yet) the tasks that are already finished are only recorded
-        as seen: old failures must not hold lanes or write proposals now."""
+        """Hand each finished task of a governed group to ``outcome_hook`` once per mode. On
+        the very first run of a mode (no seen list yet) the tasks that are already finished
+        are only recorded as seen: old failures must not hold lanes or write proposals now.
+        Shadow and run keep separate seen lists, so a shadow process never uses up an outcome
+        that run mode still has to act on; lane holds both modes set are restored from the
+        decision log when a governor starts (``_restore_holds``)."""
         if not self.record or self.outcome_hook is None:
             return []
-        first_run = self._seen is None and not self.seen_path.exists()
-        seen = self._load_seen()
+        path = self._seen_path(mode)
+        first_run = mode not in self._seen and not path.exists()
+        seen = self._load_seen(mode)
         done = {str(task.id): to_iso(task.end) if task.end else "" for task in tasks
                 if task.status == DONE and self.settings.groups.get(task.group)}
         outcomes: list[Outcome] = []
@@ -971,7 +1050,7 @@ class Governor:
             if first_run:
                 continue
             try:
-                outcome = self.outcome_hook(task, self._profile(task), mode, now)
+                outcome = self.outcome_hook(task, self._safe_profile(task), mode, now)
             except Exception as exc:  # one unreadable task must not stop the governor
                 errors.append(f"cannot classify finished task {task.id}: {exc}")
                 continue
@@ -994,30 +1073,88 @@ class Governor:
             del seen[key]  # gone from the queue (cleaned); a reused id is new work
             changed = True
         if changed:
-            self._save_seen(seen)
+            self._save_json(path, {"seen": dict(seen)})
         return outcomes
 
-    def _load_seen(self) -> dict[str, str]:
-        if self._seen is None:
-            self._seen = {}
-            try:
-                data = json.loads(self.seen_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                data = {}
-            if isinstance(data, Mapping) and isinstance(data.get("seen"), Mapping):
-                self._seen = {str(key): str(value) for key, value in data["seen"].items()}
-        return self._seen
+    def _seen_path(self, mode: str) -> Path:
+        return self.seen_path if mode == RUN else self.shadow_seen_path
 
-    def _save_seen(self, seen: Mapping[str, str]) -> None:
+    def _load_seen(self, mode: str) -> dict[str, str]:
+        if mode not in self._seen:
+            data = _read_json(self._seen_path(mode))
+            seen = data.get("seen") if isinstance(data, Mapping) else None
+            self._seen[mode] = {str(key): str(value) for key, value in seen.items()} if isinstance(seen, Mapping) else {}
+        return self._seen[mode]
+
+    def _save_json(self, path: Path, data: Mapping[str, Any]) -> None:
         try:
-            _ensure_state_dir(self.seen_path.parent)
-            temp = self.seen_path.with_suffix(".tmp")
-            temp.write_text(json.dumps({"seen": dict(seen)}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-            temp.replace(self.seen_path)
+            _ensure_state_dir(path.parent)
+            temp = path.with_suffix(".tmp")
+            temp.write_text(json.dumps(dict(data), indent=1, sort_keys=True) + "\n", encoding="utf-8")
+            temp.replace(path)
         except OSError:
             pass  # handled again next time; outcomes are idempotent records
 
+    def _restore_holds(self, mode: str, now: datetime, errors: list[str]) -> None:
+        """Once per governor: lane holds that finished tasks set and that still run, read from
+        the ``outcome`` rows of the decision log (either mode). A governor started after the
+        failure was seen, by another process or in the other mode, holds the lane all the same."""
+        if self._holds_restored:
+            return
+        self._holds_restored = True
+        for row in _tail_records(self.log_path, HOLDS_READ_LIMIT):
+            if row.get("event") != "outcome" or not row.get("lane") or not row.get("hold_lane_until"):
+                continue
+            try:
+                until = from_iso(str(row["hold_lane_until"]))
+            except ValueError:
+                continue
+            lane = str(row["lane"])
+            if until <= now or (lane in self._lane_holds and self._lane_holds[lane][0] >= until):
+                continue
+            why = (f"lane {lane} is held until {until:%Y-%m-%d %H:%M} UTC: task {row.get('task')} ended with "
+                   f"{row.get('class') or row.get('decision')} ({row.get('evidence') or 'see the decision log'})")
+            self._lane_holds[lane] = (until, why)
+            if mode == RUN and self.record and self.hold_lane is not None:
+                try:
+                    self.hold_lane(lane, until)
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"cannot record the hold of lane {lane}: {exc}")
+
+    # -- paused tasks ------------------------------------------------------------------
+
+    def _load_resumed(self) -> dict[str, str]:
+        if self._resumed is None:
+            data = _read_json(self.resumed_path)
+            resumed = data.get("resumed") if isinstance(data, Mapping) else None
+            self._resumed = {str(k): str(v) for k, v in resumed.items()} if isinstance(resumed, Mapping) else {}
+        return self._resumed
+
+    def _may_resume(self, task: ExternalTask) -> bool:
+        """A paused task listed in ``paused_by_governor`` is resumed once. A later pause of the
+        same task came from the owner (the governor never pauses anything), so it stays paused,
+        also after a restart: resumed ids are kept in the state directory."""
+        return task.id in self._resumable and str(task.id) not in self._load_resumed()
+
+    def _mark_resumed(self, task: ExternalTask) -> None:
+        resumed = self._load_resumed()
+        resumed[str(task.id)] = to_iso(task.start) if task.start else ""
+        if self.record:
+            self._save_json(self.resumed_path, {"resumed": dict(resumed)})
+
     # -- inputs ------------------------------------------------------------------------
+
+    def _safe_profile(self, task: ExternalTask) -> TaskProfile:
+        """``_profile``, or a profile that holds the task when its folder cannot be read at all:
+        one bad task folder must not stop the tick for every other task."""
+        try:
+            return self._profile(task)
+        except Exception as exc:  # noqa: BLE001 - files written by anyone, in any shape
+            why = f"its task folder could not be read: {type(exc).__name__}: {exc}"
+            return TaskProfile(
+                lane=self.settings.groups.get(task.group), seat=None, resources=(), effort=None, effort_reason="",
+                estimate_minutes=estimate_minutes(Quota(), None), tags=(), folder=None, notes=(why,), problem=why,
+            )
 
     def _profile(self, task: ExternalTask) -> TaskProfile:
         if task.status != RUNNING:
@@ -1055,7 +1192,9 @@ class Governor:
         return lane.max_parallel if lane is not None else None
 
     def _apply_parallel(self, groups: dict[str, GroupState], actions: list[str], errors: list[str], notes: list[str]) -> None:
-        """Run mode, first tick: each governed group's parallel becomes its lane cap."""
+        """Run mode, first tick: a governed group whose parallel is above its lane cap (or
+        unlimited) is lowered to the cap. A lower limit is the owner's and is never raised
+        (REQUIREMENTS v1.1 item 2), unless ``[governor] raise_parallel = true``."""
         ok = True
         for group, lane in self.settings.groups.items():
             cap = self._lane_cap(lane)
@@ -1067,6 +1206,10 @@ class Governor:
                 notes.append(f"group {group} is not in the queue")
                 continue
             if state.parallel == cap:
+                continue
+            if state.parallel and state.parallel < cap and not self.settings.raise_parallel:
+                notes.append(f"group {group} parallel {state.parallel} is below lane {lane} cap {cap}; left alone "
+                             f"(an owner's lower limit is never raised; [governor] raise_parallel = true allows it)")
                 continue
             try:
                 self.client.set_parallel(group, cap)
@@ -1082,8 +1225,11 @@ class Governor:
         drift = []
         for group, lane in self.settings.groups.items():
             cap, state = self._lane_cap(lane), groups.get(group)
-            if cap is not None and state is not None and state.parallel != cap:
-                drift.append(f"group {group} parallel is {state.parallel}, lane {lane} cap is {cap}")
+            if cap is None or state is None or state.parallel == cap:
+                continue
+            if state.parallel and state.parallel < cap and not self.settings.raise_parallel:
+                continue  # an owner's lower limit; said once when run mode starts
+            drift.append(f"group {group} parallel is {state.parallel}, lane {lane} cap is {cap}")
         return drift
 
     def _call(self, via: str, task_id: int, actions: list[str], errors: list[str]) -> bool:
@@ -1150,10 +1296,11 @@ class _TickState:
         self.profiles = profiles
         self.groups = groups
         self.released_lanes: dict[str, int] = {}
+        self.started_ids: list[int] = []  # released in this pass (both modes)
         self._occupying: dict[int, Demands] = {}  # slots and locks in use, with the memory still to come
         self._warming: dict[int, Demands] = {}
-        self._views: dict[int, JobView] = {}  # governed running and starting tasks, for the lane caps
-        self._groups: dict[int, str] = {}  # running and starting tasks, for the group limits
+        self._views: dict[int, JobView] = {}  # governed running, paused and starting tasks, for the lane caps
+        self._groups: dict[int, str] = {}  # running, paused and starting tasks, for the group limits
         warmup = governor.warmup
         for task in by_id.values():
             if task.status == RUNNING:
@@ -1161,8 +1308,9 @@ class _TickState:
             elif task.id in governor._released:
                 self._count(task, warming=True)
             elif task.status == PAUSED:
-                # suspended mid-run: it keeps its slots and locks (and its memory is in the reading)
-                self._occupying[task.id] = self.demands(task).without_amounts()
+                # suspended mid-run: it keeps its slots and locks (its memory is in the reading),
+                # and the queue still counts it against its group's parallel limit
+                self._count(task, warming=False)
 
     def _count(self, task: ExternalTask, warming: bool) -> None:
         demands = self.demands(task)
@@ -1177,6 +1325,7 @@ class _TickState:
 
     def add_started(self, task: ExternalTask) -> None:
         self._count(task, warming=True)
+        self.started_ids.append(task.id)
 
     @property
     def views(self) -> list[JobView]:
@@ -1196,6 +1345,13 @@ class _TickState:
         for group in self._groups.values():
             counts[group] = counts.get(group, 0) + 1
         return counts
+
+    def group_count(self, group: str, except_id: int | None = None) -> int:
+        """Tasks holding a slot of ``group``, not counting ``except_id`` (a paused candidate holds its own)."""
+        return sum(name == group for task_id, name in self._groups.items() if task_id != except_id)
+
+    def views_except(self, task_id: int) -> list[JobView]:
+        return [view for other, view in self._views.items() if other != task_id]
 
     def occupying_except(self, task_id: int) -> list[Demands]:
         return [demands for other, demands in self._occupying.items() if other != task_id]
@@ -1263,6 +1419,43 @@ def _guard_item(hit: Any) -> tuple[str, str] | None:
         return None
     reason = hit.describe() if callable(getattr(hit, "describe", None)) else str(getattr(hit, "reason", ""))
     return str(action).strip(), reason
+
+
+def _takes_keyword(function: Callable[..., Any], name: str) -> bool:
+    try:
+        parameters = inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in parameters or any(item.kind == inspect.Parameter.VAR_KEYWORD for item in parameters.values())
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _tail_records(path: Path, limit: int) -> list[dict[str, Any]]:
+    """The JSON object lines of the newest ``limit`` bytes of a log; unreadable lines are skipped."""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as stream:
+            if size > limit:
+                stream.seek(size - limit)
+                stream.readline()  # a partial first line
+            raw = stream.read()
+    except OSError:
+        return []
+    rows = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            rows.append(item)
+    return rows
 
 
 def _ensure_state_dir(directory: Path) -> None:

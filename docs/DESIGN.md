@@ -40,7 +40,8 @@ Trefoil stores project state under .trefoil/. Opening the database creates .tref
 | `.trefoil/tools/` | crystallized tool definitions and replay cases (M3) |
 | `.trefoil/hygiene/` | last hygiene report and proposed diff (M2) |
 | `.trefoil/governor.jsonl` | governor decisions, parallel changes, errors and finished-task outcomes (v1.1) |
-| `.trefoil/governor_seen.json` | finished external tasks whose outcome was already handled |
+| `.trefoil/governor_seen.json`, `governor_seen.shadow.json` | finished external tasks whose outcome run (shadow) mode already handled |
+| `.trefoil/governor_resumed.json` | `paused_by_governor` tasks already resumed once; never resumed again |
 | `.trefoil/routing.jsonl` | routing outcomes per lane and category: passed, failed, declined, punted, limit |
 | `.trefoil/proposals/` | draft guards from repeated unknown failures; `accepted/` keeps accepted ones |
 | `.trefoil/power.json`, `power.jsonl` | full power state and its start, stop and end log |
@@ -336,7 +337,7 @@ Missing evidence is a failed check, never a skipped one. The runner marks a job 
 | `trefoil guards list` / `test` / `proposals` / `accept NAME` | v1.1 | guards and their examples |
 | `trefoil lint BRIEF_FILE` | v1.1 | brief lint |
 | `trefoil report` | v1.1 | the owner's report |
-| `trefoil power full --until T --confirm PHRASE` / `off` / `status` | v1.1 | full power |
+| `trefoil power full --until T` / `off` / `status` | v1.1 | full power, confirmed at an interactive terminal with a one-time code |
 | `trefoil route explain CATEGORY` / `method suggest KIND` / `skills suggest BRIEF` | v1.1 | routing, method and skill advice |
 
 Exit 0 indicates success. Exit 1 indicates failed work or a finding. Exit 2 indicates invalid input. The worker exits 3 when work remains held and it started no jobs.

@@ -18,8 +18,11 @@ from trefoil.gate import GateContext, GateResult, evaluate
 from trefoil.gitutil import changed_paths, head_commit
 from trefoil.hardware.base import HardwareBackend, HardwareReading
 from trefoil.jobqueue import AWAITING, CANCELLED, STOPPING, DONE, FAILED, NEEDS_WORK, QUEUED, Job, JobQueue, QueueFacts, Verdict
+from trefoil.locks import load_lock_specs, read_locks
 from trefoil.procs import ProcessIdentity, is_alive
 from trefoil.prompts import build_prompt
+from trefoil.resources import Demands, check, load_resource_settings, parse_resources
+from trefoil.seats import load_seats
 from trefoil.quota import QuotaState, estimate_minutes, overlap_minutes, window_bounds
 from trefoil.scheduler import JobView, Snapshot, cap_reasons, decide
 from trefoil.timeutil import Clock, utcnow
@@ -72,6 +75,10 @@ class Worker:
         self._sleep = sleep
         self._log = log
         self._identity = ProcessIdentity.current()
+        # declared slots and locks (card ``resources``) and the owner's hard limits, read once
+        self._resource_settings = load_resource_settings(config)
+        self._lock_specs = load_lock_specs(config)
+        self._hard_limits = load_seats(config).hard_limits
 
     # -- the loop ----------------------------------------------------------
 
@@ -131,6 +138,9 @@ class Worker:
             caps = cap_reasons(self._view(job), running, self.config, self._clock(), facts.finished_runs)
             if caps:
                 return Verdict(False, caps[0])  # the first binding cap, as before
+            held = self._resource_reasons(job, facts, cache)
+            if held:
+                return Verdict(False, held[0])
             if "snapshot" not in cache:
                 cache["snapshot"] = self._snapshot(facts, reading, usage)
             admission = decide(self._view(job), cache["snapshot"], self.config)  # type: ignore[arg-type]
@@ -138,6 +148,20 @@ class Worker:
 
         approval = [name for name, lane in self.config.lanes.items() if lane.requires_approval]
         return self.queue.claim_next(verdict, self._identity, approval)
+
+    def _resource_reasons(self, job: Job, facts: QueueFacts, cache: dict[str, object]) -> tuple[str, ...]:
+        """The card's declared slots and locks (``resources``) against the running jobs' and
+        the lock files: an engine slot or lock serialises the jobs that declare it. Declared
+        RAM and VRAM amounts are left to the resource-class estimates of ``scheduler.decide``."""
+        demands = _slots_and_locks(job)
+        if not demands.slots and not demands.locks:
+            return ()
+        if "locks" not in cache:
+            cache["locks"] = read_locks(self._lock_specs, self._clock())
+        running = [_slots_and_locks(other) for other in facts.running]
+        fit = check(demands, running, None, [], cache["locks"], self.config.thresholds,  # type: ignore[arg-type]
+                    settings=self._resource_settings)
+        return fit.reasons
 
     def _recover(self, summary: RunSummary) -> None:
         notes = self.queue.recover(is_alive, self.config.max_attempts, self._identity)
@@ -239,7 +263,7 @@ class Worker:
             self._finish(job, FAILED, {"error": f"lane {job.lane!r} is not configured"}, None)
             return FAILED
 
-        prompt = build_prompt(job.card, job.role, self.extra_prompt_sections(job))
+        prompt = build_prompt(job.card, job.role, self.extra_prompt_sections(job), hard_limits=self._hard_limits)
         (job_dir / "prompt.md").write_text(prompt, encoding="utf-8")
         start_commit = head_commit(root)
         self.queue.set_start_commit(job.id, start_commit)
@@ -410,6 +434,11 @@ class Worker:
         following = self.queue.submit(card, role=card.role or lane.role, card_path=shown, handoff_from=job.id,
                                       requires_approval=lane.requires_approval)
         self._log(f"{job.id} handed off to {following.id}: {card.goal}")
+
+
+def _slots_and_locks(job: Job) -> Demands:
+    demands, _ = parse_resources(job.card.resources)  # validated when the card was parsed
+    return demands.without_amounts()
 
 
 def lane_usage(config, facts, now, usage):

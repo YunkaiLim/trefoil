@@ -103,11 +103,20 @@ def test_jobs_started_moments_ago_count_toward_the_projection(root):
     assert decide(view("gpu-heavy"), snap(running={"gpu-heavy": 1}), config).admit
 
 
-def test_missing_gpu_readings_skip_gpu_checks_and_say_so(root):
-    config = make_config(root, hardware={"estimates": {"gpu-heavy": {"gpu_vram_mb": 8000}}})
+def test_missing_gpu_readings_skip_gpu_checks_and_say_so_when_the_probe_is_off(root):
+    config = make_config(root, hardware={"gpu_probe": "none", "estimates": {"gpu-heavy": {"gpu_vram_mb": 8000}}})
     admission = decide(view("gpu-heavy"), snap(hardware=NO_GPU), config)
     assert admission.admit
     assert admission.notes == ("GPU checks skipped: fake backend without a GPU",)
+
+
+def test_a_failed_gpu_probe_holds_gpu_jobs_while_a_vram_limit_applies(root):
+    config = make_config(root, hardware={"estimates": {"gpu-heavy": {"gpu_vram_mb": 8000}}})
+    admission = decide(view("gpu-heavy"), snap(hardware=NO_GPU), config)
+    assert not admission.admit
+    assert admission.reasons == ("no GPU reading (fake backend without a GPU); the VRAM limits cannot be checked, "
+                                 "so GPU work waits",)
+    assert decide(view("light"), snap(hardware=NO_GPU), config).admit  # work that wants no GPU still runs
 
 
 # -- quota windows ---------------------------------------------------------

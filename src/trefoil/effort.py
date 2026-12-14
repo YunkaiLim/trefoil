@@ -12,6 +12,8 @@ Example ``[effort]`` table::
     premium_models = ["top-model"]    # models that need a lane's approval file on every lane
     streak_limit = 5                  # the 5th submission in a row at one tier is refused...
     streak_window_minutes = 30        # ...inside this many minutes, unless a reason is given
+                                      # (both feed the effort-streak guard; [guards] effort_streak and
+                                      #  effort_streak_minutes are the same rule, so set one table only)
 
     [effort.task_types]               # default tier per task type
     translation = "low"
@@ -235,13 +237,17 @@ def top_effort(lane: LaneEffort, now: datetime | None = None) -> EffortChoice:
     cap = lane_cap(lane, now)
     if cap is not None and rank(cap[0]) < rank(top):
         allowed = [name for name in lane.efforts if rank(name) <= rank(cap[0])]
-        return EffortChoice(allowed[-1] if allowed else lane.efforts[0], (cap[1],))
+        if allowed:
+            return EffortChoice(allowed[-1], (cap[1],))
+        # never above the owner's cap, even when the lane accepts nothing that low
+        return EffortChoice(cap[0], (f"{cap[1]}, below every tier it accepts ({', '.join(lane.efforts)})",))
     return EffortChoice(top, (f"{top} is the highest tier lane {lane.name} accepts",))
 
 
 def clamp(effort: str, lane: LaneEffort, now: datetime | None = None) -> EffortChoice:
     """``effort`` as the lane will run it: lowered to the owner's cap and to a tier the lane
-    accepts, never raised (except from below the lane's lowest tier). Every change is explained."""
+    accepts, never raised (except from below the lane's lowest tier, and never above an owner
+    cap in effect). Every change is explained."""
     rank(effort)
     reasons: list[str] = []
     result = effort
@@ -251,10 +257,15 @@ def clamp(effort: str, lane: LaneEffort, now: datetime | None = None) -> EffortC
         result = cap[0]
     if result not in lane.efforts:
         below = [name for name in lane.efforts if rank(name) < rank(result)]
-        chosen = below[-1] if below else lane.efforts[0]
-        verb = "lowered" if below else "raised"
-        reasons.append(f"lane {lane.name} does not accept {result}: {verb} to {chosen}")
-        result = chosen
+        if below:
+            reasons.append(f"lane {lane.name} does not accept {result}: lowered to {below[-1]}")
+            result = below[-1]
+        elif cap is not None and rank(lane.efforts[0]) > rank(cap[0]):
+            reasons.append(f"lane {lane.name} accepts no tier at or below its cap {cap[0]} ({', '.join(lane.efforts)}); "
+                           f"kept at {result}, never raised above the cap")
+        else:
+            reasons.append(f"lane {lane.name} does not accept {result}: raised to {lane.efforts[0]}")
+            result = lane.efforts[0]
     return EffortChoice(result, tuple(reasons))
 
 
@@ -542,6 +553,9 @@ def _lane(name: str, raw: Any, premium: tuple[str, ...], problems: list[str]) ->
     max_effort = raw.get("max_effort")
     if max_effort is not None and max_effort not in EFFORTS:
         problems.append(f"{where} max_effort must be one of {', '.join(EFFORTS)} (got {max_effort!r})")
+    elif max_effort is not None and rank(max_effort) < rank(efforts_sorted[0]):
+        problems.append(f"{where} max_effort {max_effort!r} is below every tier the lane accepts "
+                        f"({', '.join(efforts_sorted)}); lower efforts or raise the cap")
     until = None
     if "max_effort_until" in raw:
         until = _aware(raw["max_effort_until"])

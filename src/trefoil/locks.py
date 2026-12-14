@@ -37,6 +37,7 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _CLOCK_LINE = re.compile(r"(?:(.*?)\s+)?(\d{1,2}):(\d{2})")
 _EXTRA_DIGITS = re.compile(r"(\.\d{6})\d+")
 _READ_LIMIT = 4096  # a lock line is short; never read more than this
+_MAX_PID = 2**32 - 1  # a larger number in the pid field is not a pid (epoch milliseconds, interleaved writes)
 
 PidAlive = Callable[[int], bool]
 
@@ -80,10 +81,12 @@ class LockState:
 
 
 def default_pid_alive(pid: int) -> bool:
-    """True while a process with this pid exists. Only reads the process table."""
+    """True while a process with this pid exists. Only reads the process table. A pid the
+    process table cannot look up (out of range on this platform, for example) counts as
+    not running; the lock still holds, only its stale hint says so."""
     try:
         return psutil.pid_exists(pid)
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001 - OverflowError on Windows for pids of 2**31 and above, among others
         return False
 
 
@@ -93,8 +96,16 @@ def read_locks(
     pid_alive: PidAlive | None = None,
     local_tz: tzinfo | None = None,
 ) -> dict[str, LockState]:
-    """``{name: LockState}`` for every spec. Read-only: nothing is created or removed."""
-    return {spec.name: read_lock(spec, now, pid_alive, local_tz) for spec in specs}
+    """``{name: LockState}`` for every spec. Read-only: nothing is created or removed.
+    A lock that cannot be read for any reason is held (fail closed), with the reason as
+    its stale hint: one malformed lock file must not stop the caller."""
+    states: dict[str, LockState] = {}
+    for spec in specs:
+        try:
+            states[spec.name] = read_lock(spec, now, pid_alive, local_tz)
+        except Exception as exc:  # noqa: BLE001 - a lock file written by anyone, in any shape
+            states[spec.name] = LockState(held=True, stale_hint=f"cannot be read: {type(exc).__name__}: {exc}")
+    return states
 
 
 def read_lock(spec: LockSpec, now: datetime, pid_alive: PidAlive | None = None, local_tz: tzinfo | None = None) -> LockState:
@@ -138,7 +149,8 @@ def parse_pid_owner_iso(line: str, local_tz: tzinfo | None = None) -> LockState:
     owner, sep2, stamp = rest.rpartition("|") if sep else ("", "", "")
     if not sep or not sep2:
         return LockState(True, owner=text, stale_hint="not in the pid|owner|time format")
-    pid = int(head.strip()) if head.strip().isdigit() else None
+    digits = head.strip()
+    pid = int(digits) if digits.isascii() and digits.isdigit() and int(digits) <= _MAX_PID else None
     since = _timestamp(stamp.strip(), local_tz)
     hint = ""
     if pid is None:
@@ -245,9 +257,12 @@ def _timestamp(text: str, local_tz: tzinfo | None) -> datetime | None:
         moment = datetime.fromisoformat(text)
     except ValueError:
         return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=local_tz) if local_tz is not None else moment.astimezone()
-    return moment.astimezone(timezone.utc)
+    try:
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=local_tz) if local_tz is not None else moment.astimezone()
+        return moment.astimezone(timezone.utc)
+    except (OverflowError, OSError, ValueError):  # year 1 with an offset, or before 1970 on Windows
+        return None
 
 
 def _is_file(path: Path) -> bool:
@@ -260,7 +275,7 @@ def _is_file(path: Path) -> bool:
 def _mtime(path: Path) -> datetime | None:
     try:
         return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
-    except OSError:
+    except (OSError, OverflowError, ValueError):
         return None
 
 

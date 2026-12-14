@@ -13,7 +13,7 @@
 
 [lanes.codex]
 adapter = "codex"
-max_parallel = 2            # governor mode sets the mapped queue group's parallel to this
+max_parallel = 2            # governor mode lowers the mapped queue group's parallel to this (never raises it)
 cost_weight = 1
 
 [lanes.claude]
@@ -53,11 +53,14 @@ ram_mb = 4000
 [governor]
 pueue_exe = "pueue"                 # or a full path to the executable
 pueue_config = ""                   # the daemon's config file, relative to this file; "" = pueue's default
-folder_pattern = '--task-dir (\S+)' # regex over the task command; group 1 is the task folder
+# regex over the task command; the first group that matched is the task folder. The default
+# reads --task-dir "a path with spaces", --task-dir 'one like this' and --task-dir bare\path.
+folder_pattern = '''--task-dir[ =](?:"([^"]+)"|'([^']+)'|(\S+))'''
 brief_files = ["TASK.md", "BRIEF.md", "CARD.md"]   # the first one found is the brief
 warmup_seconds = 60                 # a task started this recently still counts its expected memory
-stash_held_queued = true            # run mode: a queued task the governor holds is stashed again
-paused_by_governor = []             # ids of paused tasks the governor may resume; others are left alone
+stash_held_queued = true            # run mode: a queued task the governor holds or refuses is stashed again
+raise_parallel = false              # true: run mode may also raise a group's parallel up to the lane cap
+paused_by_governor = []             # ids of paused tasks the governor may resume, once; others are left alone
 write_effort = true                 # run mode: write the planner's tier to EFFORT.txt before a release
 answer_files = ["REPORT.md", "NEEDS_LEAD.md"]   # where a finished task's final answer is read
 log_lines = 200                     # lines of `pueue log` read to classify a finished task (0 = none)
@@ -105,7 +108,7 @@ stale_after_minutes = 20
 
 [effort]
 default = "medium"
-streak_limit = 5
+streak_limit = 5                    # the effort-streak guard: set it here or as [guards] effort_streak, not both
 streak_window_minutes = 30
 premium_models = []
 
@@ -138,7 +141,10 @@ max_effort_until = "2027-01-01T00:00:00+00:00"   # ...until this time (leave out
 low_quota_percent = 20              # below this share left, non-critical jobs go one tier down
 suggest_reset_minutes = 60
 suggest_unused_percent = 20
-critical_priority = 10              # tasks at this priority or above are never lowered
+critical_priority = 10              # tasks at this priority or above (or with critical: true) are never lowered
+
+[power]
+max_hours = 24                      # `trefoil power full --until` may lie at most this far ahead
 
 # -- guards (GUARDS.md) -----------------------------------------------------------------------
 
@@ -204,6 +210,8 @@ allowed_writes = ["docs/**"]
 rules = ["Keep pages short because they are read on small screens."]
 task_type = "docs"
 seat = "executor"
+why = "The docs are read by new users first."      # the brief's Why section (--why overrides it)
+your_call = "the wording, the order of the sections and the examples"
 
 [skills]
 paths = [".claude/skills", "skills"]

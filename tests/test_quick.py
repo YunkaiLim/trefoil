@@ -236,3 +236,16 @@ def test_bare_areas_mapping_and_settings_object(config):
     assert isinstance(settings, QuickSettings) and list(settings.areas) == ["docs"]
     result = build_task_folder(BRIEF, "docs", "writer", "jobs/a", config, effort_fn, templates=settings, dry_run=True)
     assert result.card.time_box_minutes == 120
+
+
+def test_area_why_and_your_call_reach_the_brief_and_are_validated(config):
+    templates = {"areas": {"docs": {"allowed_writes": ["docs/**"], "why": "Readers get stuck at step 3.",
+                                    "your_call": "the wording"}}}
+    result = build_task_folder(BRIEF, "docs", "writer", "jobs/a", config, effort_fn, templates=templates, dry_run=True)
+    body = result.card.body
+    assert "## Why\n\nReaders get stuck at step 3." in body and "You decide: the wording." in body
+    assert "NEEDS_LEAD.md starting with `blocked: <why>`" in body and "## Hard limits" in body
+    assert not [issue for issue in result.lint if issue.startswith("error")]
+    with pytest.raises(QuickError, match=r"\[quick.areas.docs\] why must be text"):
+        build_task_folder(BRIEF, "docs", "writer", "jobs/b", config, effort_fn,
+                          templates={"areas": {"docs": {"allowed_writes": ["docs/**"], "why": 3}}})

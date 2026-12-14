@@ -390,7 +390,8 @@ def test_shadow_mode_never_calls_a_release_method(root, clock, pueue):
                    lanes={"codex": {"max_parallel": 1}})
     for _ in range(3):
         result = gov.tick("shadow")
-        assert result.released == (1,) and result.actions_taken == () and result.errors == ()
+        # the paused task keeps the lane's one slot (as pueue counts it), so resuming it is the release
+        assert result.released == (3,) and result.actions_taken == () and result.errors == ()
         assert result.decision(2).action == HOLD and result.decision(2).via == ""
         assert "group agents parallel is 8, lane codex cap is 1" in result.notes
     assert pueue.release_calls == []
@@ -639,3 +640,149 @@ def test_a_governor_is_wired_from_trefoil_toml(root, clock, pueue):
 
     client = make_client(config, gov.settings, run=pueue)
     assert client.exe == "pueue-x" and client.env["PUEUE_CONFIG_PATH"] == str(root / "queue" / "pueue.yml")
+
+
+# -- review fixes -------------------------------------------------------------------------------
+
+
+def test_run_mode_stashes_a_queued_task_a_guard_refuses_so_the_queue_cannot_start_it(root, clock, pueue):
+    pueue.add(1, "Running", started=clock() - timedelta(minutes=5), root=root)
+    pueue.add(2, "Queued", root=root)  # added without --stashed
+    gov = governor(root, clock, pueue, guard_eval=lambda task, task_profile, snapshot: (
+        [("refuse", "brief has no time box")] if task.id == 2 else []))
+    result = gov.tick("run")
+    assert result.decision(2).action == SKIP and result.decision(2).via == "stash"
+    assert result.decision(2).reasons == ("refused by a guard: brief has no time box",)
+    assert ["stash", "2"] in pueue.release_calls
+    pueue.set(1, status="Done", result="Success")
+    pueue.schedule()  # the queue's own scheduler: a stashed task is never started by it
+    assert pueue.tasks[2]["status"] == "Stashed"
+
+
+def test_an_impossible_date_in_any_brief_does_not_stop_the_tick(root, clock):
+    pueue = FakePueue(clock, {"agents": 2, "other": 1})
+    pueue.add(1, folder=folder(root, "fine", brief="Do it.\n"), root=root)
+    pueue.add(2, group="other", folder=folder(root, "typo", brief="---\ndeadline: 2026-02-30\n---\nDo it.\n"), root=root)
+    pueue.add(3, folder=folder(root, "typo2", brief="---\ncount: !!int abc\n---\nDo it.\n"), root=root)
+    gov = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}})
+    result = gov.tick("run")
+    assert result.released[0] == 1 and result.errors == ()
+    assert any(note.startswith("front matter of TASK.md is not valid YAML") for note in result.decision(3).notes)
+
+
+def test_a_task_whose_folder_cannot_be_profiled_is_held_and_the_rest_go_on(root, clock, pueue, monkeypatch):
+    import trefoil.governor as governor_module
+
+    real = governor_module.profile
+
+    def flaky(task, *args, **kwargs):
+        if task.id == 2:
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(task, *args, **kwargs)
+
+    monkeypatch.setattr(governor_module, "profile", flaky)
+    pueue.add(1, root=root)
+    pueue.add(2, "Queued", root=root)
+    result = governor(root, clock, pueue).tick("run")
+    assert result.decision(1).action == RELEASE
+    assert result.decision(2).action == HOLD and result.decision(2).via == "stash"
+    assert result.decision(2).reasons == (
+        "its task folder could not be read: RecursionError: maximum recursion depth exceeded",)
+
+
+def test_a_paused_task_keeps_its_group_and_lane_slot(root, clock, pueue):
+    pueue.add(1, "Running", started=clock() - timedelta(minutes=5), root=root)
+    pueue.add(2, "Paused", started=clock() - timedelta(hours=1), root=root)  # paused by the owner
+    pueue.add(3, "Queued", root=root)
+    pueue.add(4, root=root)
+    gov = governor(root, clock, pueue)  # group parallel 2, lane cap 2
+    result = gov.tick("run")
+    assert result.released == ()
+    assert result.decision(3).reasons[:2] == ("group agents runs 2 of its 2 parallel tasks", "lane codex max_parallel 2 reached")
+    assert result.decision(3).via == "stash" and ["start", "3"] not in pueue.release_calls
+    clock.advance(minutes=2)
+    assert gov.tick("run").released == ()  # nothing is force-started after the warm-up either
+
+
+def test_a_quoted_task_folder_with_a_space_is_read(root, clock, pueue):
+    spaced = root / "my tasks" / "e1"
+    spaced.mkdir(parents=True)
+    (spaced / "RESOURCES.txt").write_text("slot:engine\nlock:engine\n", encoding="utf-8")
+    lock = root / "engine.lock"
+    lock.write_text("777|outside-tool|2026-01-05T11:00:00Z", encoding="utf-8")
+    pueue.add(1, root=root)
+    pueue.tasks[1]["command"] = f'python agent.py --task-dir "{spaced}"'
+    pueue.add(2, root=root)
+    pueue.tasks[2]["command"] = "python agent.py --task-dir work/never-made"
+    gov = governor(root, clock, pueue, lock_specs=[LockSpec("engine", lock, PID_OWNER_ISO)], pid_alive=lambda pid: True)
+    result = gov.tick("run")
+    assert gov.last_profiles[1].folder == spaced and gov.last_profiles[1].resources == ("slot:engine", "lock:engine")
+    assert result.decision(1).reasons == ("lock engine is held by 'outside-tool' since 2026-01-05 11:00 UTC",)
+    assert result.decision(2).action == HOLD
+    assert result.decision(2).reasons[0].startswith(f"task folder {root / 'work' / 'never-made'} named in the command does not exist")
+
+
+def test_a_lock_named_after_a_task_that_never_ran_still_holds_it(root, clock, pueue):
+    lock = root / "engine.lock"
+    lock.write_text("4321|level-03|2026-01-05T11:00:00Z", encoding="utf-8")  # an earlier attempt's child still holds it
+    pueue.add(1, label="level-03", folder=folder(root, "level-03", ["slot:engine", "lock:engine"]), root=root)
+    gov = governor(root, clock, pueue, lock_specs=[LockSpec("engine", lock, PID_OWNER_ISO)], pid_alive=lambda pid: True)
+    result = gov.tick("run")
+    assert result.decision(1).action == HOLD
+    assert result.decision(1).reasons == ("lock engine is held by 'level-03' since 2026-01-05 11:00 UTC",)
+
+
+def test_a_task_paused_on_the_governors_behalf_is_resumed_once_even_across_restarts(root, clock, pueue):
+    pueue.add(7, "Paused", started=clock() - timedelta(hours=1), root=root)
+    first = governor(root, clock, pueue, table={"paused_by_governor": [7]})
+    assert first.tick("run").decision(7).via == "start"
+    pueue.set(7, status="Paused")  # the owner pauses it by hand afterwards
+    clock.advance(minutes=2)
+    assert first.tick("run").decision(7).action == SKIP
+    second = governor(root, clock, pueue, table={"paused_by_governor": [7]})  # the governor restarted
+    decision = second.tick("run").decision(7)
+    assert decision.action == SKIP
+    assert decision.reasons == ("paused again after the governor resumed it once; a later pause is the owner's",)
+    assert pueue.release_calls.count(["start", "7"]) == 1
+
+
+def test_an_owners_lower_group_parallel_is_never_raised(root, clock, pueue):
+    pueue.groups["agents"]["parallel_tasks"] = 1  # the owner keeps it at 1
+    result = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 2}}).tick("run")
+    assert ["parallel", "--group", "agents", "2"] not in pueue.release_calls
+    assert any(note.startswith("group agents parallel 1 is below lane codex cap 2; left alone") for note in result.notes)
+    pueue.groups["agents"]["parallel_tasks"] = 0  # unlimited: lowered to the cap
+    governor(root, clock, pueue, lanes={"codex": {"max_parallel": 2}}).tick("run")
+    assert ["parallel", "--group", "agents", "2"] in pueue.release_calls
+    pueue.groups["agents"]["parallel_tasks"] = 1
+    governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}}, table={"raise_parallel": True}).tick("run")
+    assert ["parallel", "--group", "agents", "3"] in pueue.release_calls  # only with raise_parallel = true
+
+
+def test_a_gpu_task_waits_when_the_gpu_probe_fails(root, clock, pueue):
+    pueue.add(1, folder=folder(root, "render", ["vram_mb:6000"]), root=root)
+    blind = HardwareReading(5.0, 4000.0, 32000.0, gpus=(), gpu_note="nvidia-smi did not answer within 10 s")
+    result = governor(root, clock, pueue, thresholds={"gpu_vram_used_mb_max": 6000}, readings=blind).tick("run")
+    assert result.decision(1).action == HOLD
+    assert result.decision(1).reasons == ("no GPU reading (nvidia-smi did not answer within 10 s); the VRAM limits "
+                                          "cannot be checked, so GPU work waits",)
+    config = make_config(root, lanes={"codex": {"max_parallel": 2}}, hardware={"gpu_probe": "none"})
+    settings = governor_settings_from_table({"groups": {"agents": "codex"}}, config)
+    off = Governor(config, PueueClient(run=pueue), FakeBackend(blind), clock, settings=settings).tick("shadow")
+    assert off.decision(1).action == RELEASE  # the owner switched GPU readings off: a note, not a hold
+    assert any(note.startswith("GPU checks skipped") for note in off.decision(1).notes)
+
+
+def test_the_candidate_order_hook_decides_who_goes_first(root, clock):
+    pueue = FakePueue(clock, {"a": 1, "b": 1})
+    pueue.add(1, group="a", folder=folder(root, "x", ["slot:engine"]), root=root)
+    pueue.add(2, group="b", folder=folder(root, "y", ["slot:engine"]), root=root)
+    lanes = {"codex": {"max_parallel": 1}, "claude": {"max_parallel": 1}}
+    gov = governor(root, clock, pueue, groups={"a": "codex", "b": "claude"}, lanes=lanes,
+                   order=lambda candidates, profiles, now: [2, 1])
+    result = gov.tick("shadow")
+    assert result.released == (2,) and result.decision(1).reasons == ("slot engine is full (1 of 1 in use)",)
+    broken = governor(root, clock, pueue, groups={"a": "codex", "b": "claude"}, lanes=lanes,
+                      order=lambda candidates, profiles, now: 1 / 0)
+    result = broken.tick("shadow")
+    assert result.released == (1,) and any(note.startswith("candidate order fell back") for note in result.notes)

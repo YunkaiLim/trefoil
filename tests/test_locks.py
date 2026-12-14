@@ -160,3 +160,34 @@ def test_lock_table_lists_every_problem(tmp_path):
     ]
     with pytest.raises(ValueError, match="format must be one of"):
         LockSpec("engine", tmp_path, "json")
+
+
+# -- review fixes: a malformed lock file never stops the reader ------------------------------
+
+
+@pytest.mark.parametrize("line, hint", [
+    ("1736073600000|tool|2026-01-05T11:00:00Z", "no readable pid"),  # epoch milliseconds in the pid field
+    ("\u00b2|tool|2026-01-05T11:00:00Z", "no readable pid"),  # a digit to str.isdigit, not to int()
+    ("123|tool|0001-01-01T00:00:00+08:00", "no readable time"),  # converting it to UTC overflows
+])
+def test_malformed_lock_lines_hold_with_a_hint_instead_of_raising(tmp_path, line, hint):
+    (tmp_path / "engine.lock").write_text(line, encoding="utf-8")
+    state = read_locks([LockSpec("engine", tmp_path / "engine.lock", PID_OWNER_ISO)], NOW, alive(123))["engine"]
+    assert state.held and state.stale_hint == hint
+
+
+def test_the_default_pid_check_survives_a_pid_the_process_table_cannot_look_up(tmp_path):
+    from trefoil.locks import default_pid_alive
+
+    assert default_pid_alive(2**31 + 5) is False  # OverflowError on Windows; never raised
+
+
+def test_a_lock_that_cannot_be_read_at_all_is_held(tmp_path, monkeypatch):
+    import trefoil.locks as locks
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("unexpected shape")
+
+    monkeypatch.setattr(locks, "read_lock", broken)
+    state = read_locks([LockSpec("engine", tmp_path / "engine.lock", PID_OWNER_ISO)], NOW)["engine"]
+    assert state.held and state.stale_hint == "cannot be read: RuntimeError: unexpected shape"

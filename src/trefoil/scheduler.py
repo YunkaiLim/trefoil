@@ -177,7 +177,12 @@ def _hardware_reasons(job: JobView, snapshot: Snapshot, config: Config, notes: l
             )
     sized_gpus = [gpu for gpu in reading.gpus if gpu.vram_total_mb > 0]
     if wants_gpu and not sized_gpus:
-        notes.append(f"GPU checks skipped: {reading.gpu_note or 'no GPU readings'}")
+        limited = bool(limits.gpu_vram_percent or limits.gpu_vram_used_mb_max or estimate.gpu_vram_mb > 0)
+        if config.hardware.gpu_probe == "none" or not limited:
+            notes.append(f"GPU checks skipped: {reading.gpu_note or 'no GPU readings'}")
+        else:  # a failed or timed-out probe is not a free card (D34)
+            reasons.append(f"no GPU reading ({reading.gpu_note or 'no GPU readings'}); the VRAM limits cannot be "
+                           f"checked, so GPU work waits")
     elif estimate.gpu_vram_mb > 0:
         if limits.gpu_vram_percent:
             projected = min(100.0 * (gpu.vram_used_mb + pending_vram) / gpu.vram_total_mb for gpu in sized_gpus)

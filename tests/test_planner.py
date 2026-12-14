@@ -173,3 +173,10 @@ def test_settings_load_from_the_effort_table(tmp_path):
     settings = load_settings(tmp_path)
     assert settings.low_quota_percent == 35 and settings.critical_priority == 3
     assert EffortRules.from_table({"planner": {"low_quota_percent": 35}}).default == "medium"
+
+
+def test_full_power_lowers_to_a_ceiling_the_lane_accepts(config):
+    rules = EffortRules.from_table({"ceilings": {"docs": "medium"}, "lanes": {"codex": {"efforts": ["low", "high", "xhigh"]}}})
+    power = PowerState(who="owner", started_at=NOW - timedelta(minutes=5), until=NOW + timedelta(hours=1))
+    [result] = plan([job("a", task_type="docs")], {}, NOW, config, rules=rules, power=power)
+    assert result.effort == "low" and "lane codex does not accept medium: lowered to low" in result.reason

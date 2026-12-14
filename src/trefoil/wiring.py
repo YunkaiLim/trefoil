@@ -33,23 +33,25 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from trefoil import failures, planner, routing
+from trefoil import failures, planner, preflight, routing
 from trefoil.config import Config
-from trefoil.effort import EffortChoice, EffortRules, lane_cap, load_rules, resolve_model
+from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, ExternalTask
 from trefoil.governor import (
     FAILED,
     FINISHED,
+    SHADOW,
     GovernorSettings,
     GovernorSnapshot,
     Governor,
     Outcome,
     TaskProfile,
     external_quota_states,
-    find_folder,
     load_governor_settings,
     make_client,
 )
+from trefoil.governor import profile as profile_task
+from trefoil.seats import AUTHORIZATION_LABEL
 from trefoil.guards import GuardSet, HistoryEvent, load_guards
 from trefoil.hardware.base import HardwareBackend
 from trefoil.jobqueue import JobQueue
@@ -67,8 +69,14 @@ _READ_LIMIT = 256 * 1024
 _SKIP_DIRS = {".git", ".trefoil", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"}
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 # Kinds that say something about the lane's work, so they count for routing. Quota,
-# cancellation, a busy lock, a network blip and a content filter say nothing about it.
-ROUTED_KINDS = (failures.OK, "declined", "punted", "build-broken", "time-box", "unknown")
+# cancellation, a busy lock, a network blip, a content filter and a stated blocker (the
+# brief lacks something) say nothing about it.
+ROUTED_KINDS = (failures.OK, "declined", "punted", "limit", "build-broken", "time-box", "unknown")
+NEEDS_LEAD_FILE = "NEEDS_LEAD.md"
+_BLOCKED_LINE = re.compile(r"(?i)^\s*(?:\*\*)?blocked(?:\*\*)?\s*[:：(\-—]")
+_VERBATIM_LINE = re.compile(r"(?i)^\s*owner['’]s request, verbatim\s*:")
+_GOAL_HEADING = re.compile(r"(?im)^\s{0,3}##\s+goal\s*#*\s*$")
+_TITLE = re.compile(r"(?m)^\s{0,3}#\s+(\S.*?)\s*#*\s*$")
 
 
 # -- guards --------------------------------------------------------------------------
@@ -89,24 +97,36 @@ def guard_evaluator(
     guard_set: GuardSet,
     rules: EffortRules | None = None,
     settings: GovernorSettings | None = None,
+    policy: routing.RoutingPolicy | None = None,
 ) -> Callable[[ExternalTask, TaskProfile, GovernorSnapshot], list[Any]]:
     """A ``guard_eval`` for the governor: ``guards.evaluate`` over a ``GuardContext`` built
-    from the task, plus the lane's model check (``effort.resolve_model``).
+    from the task, plus
+
+    - the owner's hard limits (D39): a card whose goal or brief matches a ``[policy]
+      hard_limits`` pattern, or that a lane declined under a hard limit, is refused in
+      every lane (``routing.blocking_limit``);
+    - a stated effort (``EFFORT.txt`` or the card) above the owner's lane cap or the task
+      type's ceiling, or one the lane does not accept, is refused: the launcher reads the
+      stated tier, so it is never clamped behind its back (``effort.effort_problems``);
+    - the lane's model check (``effort.resolve_model``).
 
     The context's ``now`` is the task's submission time, so a guard that counts recent
     submissions (``effort-streak``) or cancellations (``restart-same-goal``) judges the
-    task as it was submitted, and its verdict does not change from tick to tick.
+    task as it was submitted, and its verdict does not change from tick to tick, nor when
+    the governor restarts: a finished task's effort and goal are read back from its folder.
     History holds one ``submit`` per earlier task of a governed group and one ``cancel``
     per killed one."""
     settings = settings or load_governor_settings(config)
+    policy = policy if policy is not None else routing.load_policy(config)
     known: dict[tuple[int, str], _Known] = {}
-    seen_snapshot: list[GovernorSnapshot | None] = [None]
+    seen_tasks: list[Any] = [None]  # the task list of the tick last remembered (one per tick)
+    outcomes: list[tuple[routing.RouteOutcome, ...]] = [()]
 
     def remember(snapshot: GovernorSnapshot) -> None:
         """Keep what each governed task looked like, so its submission still counts after it finished."""
-        if seen_snapshot[0] is snapshot:
+        if seen_tasks[0] is snapshot.tasks:
             return
-        seen_snapshot[0] = snapshot
+        seen_tasks[0] = snapshot.tasks
         live = {(task.id, _stamp(task.created_at)) for task in snapshot.tasks}
         for key in [key for key in known if key not in live]:
             del known[key]
@@ -115,6 +135,20 @@ def guard_evaluator(
             if other is not None and other.lane:
                 known[(item.id, _stamp(item.created_at))] = _Known(
                     other.lane, other.effort or "", task_goal(item, other), _shown(config, other.folder))
+        outcomes[0] = routing.load_history(config.state_dir).outcomes if policy.hard_limits else ()
+
+    def info(other: ExternalTask) -> _Known:
+        """What an earlier task looked like; a task finished before this governor started is
+        read from its folder once (its EFFORT.txt or card, its brief)."""
+        key = (other.id, _stamp(other.created_at))
+        if key not in known:
+            lane = settings.groups[other.group]
+            try:
+                found = profile_task(other, config, settings)
+                known[key] = _Known(lane, found.effort or "", task_goal(other, found), _shown(config, found.folder))
+            except Exception:  # noqa: BLE001 - an unreadable folder: the submission still counts, without an effort
+                known[key] = _Known(lane, "", other.label or "", "")
+        return known[key]
 
     def evaluate(task: ExternalTask, profile: TaskProfile, snapshot: GovernorSnapshot) -> list[Any]:
         remember(snapshot)
@@ -126,10 +160,17 @@ def guard_evaluator(
             files=files,
             profile=MappingProxyType(guard_profile(config, task, profile, rules, files)),
             snapshot=MappingProxyType(_snapshot(config, snapshot)),
-            history=_history(task, snapshot, known, settings, config),
+            history=_history(task, snapshot, info, settings),
             records=MappingProxyType(_records(profile.folder)),
         )
-        hits: list[Any] = list(guard_set.evaluate(ctx))
+        hits: list[Any] = []
+        blocked = routing.blocking_limit("\n".join([task_goal(task, profile), profile.brief]), policy, outcomes[0],
+                                         card=card_id(config, task, profile))
+        if blocked is not None:
+            name, reason = blocked
+            hits.append(("refuse", f"hard-limit [{name or 'owner limit'}]: {reason}; it is not released in any lane (D39)"))
+        hits.extend(guard_set.evaluate(ctx))
+        hits.extend(effort_checks(profile, rules, snapshot.now))
         hits.extend(model_checks(profile, rules, files))
         return hits
 
@@ -180,6 +221,19 @@ def guard_profile(
     return {key: value for key, value in values.items() if value not in (None, "")}
 
 
+def effort_checks(profile: TaskProfile, rules: EffortRules | None, now: datetime | None = None) -> list[tuple[str, str]]:
+    """``refuse`` when a stated tier (``EFFORT.txt`` or the card's ``effort``) is above the
+    owner's lane cap or the task type's ceiling, or not a tier the lane accepts. A planner
+    tier is already inside them. The tier is not clamped: the task's launcher reads the
+    stated tier, so the owner (or the commander) changes it."""
+    if rules is None or not profile.lane or not profile.effort or profile.effort_source not in ("file", "card"):
+        return []
+    task_type = _text(profile.card.get("task_type")) or None
+    where = "EFFORT.txt" if profile.effort_source == "file" else f"the effort in {profile.brief_file or 'the card'}"
+    return [("refuse", f"effort-cap: {problem}; change {where}")
+            for problem in effort_problems(profile.effort, task_type, rules.lane(profile.lane), rules, now)]
+
+
 def model_checks(profile: TaskProfile, rules: EffortRules | None, files: Sequence[str]) -> list[tuple[str, str]]:
     """``require:<file>`` when the task's tier becomes a premium model (or a premium tier) on
     its lane and the lane's approval file is not in the task folder."""
@@ -193,16 +247,43 @@ def model_checks(profile: TaskProfile, rules: EffortRules | None, files: Sequenc
 
 
 def task_goal(task: ExternalTask, profile: TaskProfile) -> str:
-    """The card's ``goal``, else the brief's first line of text, else the task's label."""
+    """What the task is for, used to spot the same goal running twice: the card's ``goal``,
+    else the first line under a ``## Goal`` heading (seat briefs), else the first ``# ``
+    title, else the front matter's ``subject`` or ``brief`` id, else the first line of text
+    that is not the owner's authorization or the verbatim request (lines many unrelated
+    briefs share), else the task's label."""
     goal = _text(profile.card.get("goal"))
     if goal:
         return goal
     body = _FRONT_MATTER.sub("", profile.brief or "", count=1)
+    heading = _GOAL_HEADING.search(body)
+    if heading:
+        for line in body[heading.end():].splitlines():
+            if line.strip().startswith("#"):
+                break
+            if line.strip():
+                return line.strip()[:200]
+    title = _TITLE.search(body)
+    if title:
+        return title.group(1)[:200]
+    for key in ("subject", "brief"):
+        value = profile.card.get(key)
+        if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip():
+            return str(value).strip()[:200]
     for line in body.splitlines():
         text = line.strip().lstrip("#").strip()
-        if text:
-            return text[:200]
+        if not text or text.startswith(AUTHORIZATION_LABEL) or _VERBATIM_LINE.match(text) or text.startswith("<!--"):
+            continue
+        return text[:200]
     return task.label or ""
+
+
+def card_id(config: Config, task: ExternalTask, profile: TaskProfile) -> str:
+    """The card a task carries, for routing: the task folder (stable across resubmissions),
+    else the label, else the task id."""
+    if profile.folder is not None:
+        return _shown(config, profile.folder)
+    return task.label or f"task-{task.id}"
 
 
 def folder_listing(folder: Path, limit: int = LISTING_LIMIT, depth: int = LISTING_DEPTH) -> tuple[str, ...]:
@@ -251,18 +332,14 @@ def _snapshot(config: Config, snapshot: GovernorSnapshot) -> dict[str, Any]:
 def _history(
     task: ExternalTask,
     snapshot: GovernorSnapshot,
-    known: Mapping[tuple[int, str], _Known],
+    known: Callable[[ExternalTask], _Known],
     settings: GovernorSettings,
-    config: Config,
 ) -> tuple[HistoryEvent, ...]:
     events: list[HistoryEvent] = []
     for other in snapshot.tasks:
         if other.id == task.id or other.created_at is None or not settings.groups.get(other.group):
             continue
-        info = known.get((other.id, _stamp(other.created_at)))
-        if info is None:
-            folder = find_folder(other, settings.folder_pattern)
-            info = _Known(settings.groups[other.group], "", other.label or "", _shown(config, folder))
+        info = known(other)
         if task.created_at is None or (other.created_at, other.id) < (task.created_at, task.id):
             events.append(HistoryEvent("submit", other.created_at, goal=info.goal, folder=info.folder,
                                        lane=info.lane, effort=info.effort))
@@ -296,20 +373,64 @@ def effort_chooser(
     power: FullPower | None,
     quota_states: Callable[[], Mapping[str, QuotaState]],
     clock: Clock = utcnow,
-) -> Callable[[str, str, str], EffortChoice]:
+) -> Callable[..., EffortChoice]:
     """An ``effort_tier`` for the governor: ``effort.tier`` through ``planner.plan``, so a lane
     low on quota lowers a non-critical tier by one and full power puts it at the lane's top
-    allowed tier. Owner caps are never raised. Every choice carries its reasons (D37)."""
+    allowed tier. Owner caps are never raised. Every choice carries its reasons (D37).
+    ``priority`` (the queue's) and ``critical`` (the card's ``critical: true``) reach the
+    planner, so ``[effort.planner] critical_priority`` keeps urgent work at its tier."""
 
-    def choose(brief: str, task_type: str, lane: str) -> EffortChoice:
+    def choose(brief: str, task_type: str, lane: str, *, priority: int = 0, critical: bool = False) -> EffortChoice:
         now = clock()
         state = power.status(now) if power is not None else None
         job = planner.PlanJob(id="task", lane=lane, task_type=task_type or None,
-                              brief=_FRONT_MATTER.sub("", brief or "", count=1))
+                              brief=_FRONT_MATTER.sub("", brief or "", count=1), priority=priority, critical=critical)
         [chosen] = planner.plan([job], quota_states(), now, config, rules=rules, settings=settings, power=state)
         return EffortChoice(chosen.effort, chosen.reasons)
 
     return choose
+
+
+def plan_order(
+    config: Config,
+    rules: EffortRules,
+    settings: planner.PlannerSettings,
+    power: FullPower | None,
+    quota_states: Callable[[], Mapping[str, QuotaState]],
+) -> Callable[[Sequence[ExternalTask], Mapping[int, TaskProfile], datetime], list[int]]:
+    """The governor's candidate ``order``: one ``planner.plan`` over every candidate of the
+    tick, so the queue is ordered by priority, then by quota pressure (a lane that has used
+    less of its window goes first), then as given (REQUIREMENTS v1.1 item 2)."""
+
+    def order(candidates: Sequence[ExternalTask], profiles: Mapping[int, TaskProfile], now: datetime) -> list[int]:
+        state = power.status(now) if power is not None else None
+        jobs = []
+        for task in candidates:
+            found = profiles.get(task.id)
+            if found is None or not found.lane:
+                continue
+            jobs.append(planner.PlanJob(
+                id=str(task.id), lane=found.lane, task_type=_text(found.card.get("task_type")) or None,
+                brief=_FRONT_MATTER.sub("", found.brief or "", count=1), effort=found.effort,
+                effort_reason=found.effort_source, priority=task.priority, critical=found.card.get("critical") is True,
+                estimate_minutes=found.estimate_minutes,
+            ))
+        plans = planner.plan(jobs, quota_states(), now, config, rules=rules, settings=settings, power=state)
+        return [int(item.job_id) for item in plans]
+
+    return order
+
+
+def model_describer(config: Config, rules: EffortRules) -> Callable[[str, str], str]:
+    """The governor's ``model_for``: the model a tier becomes on a lane, said in one line."""
+
+    def describe(lane: str, effort: str) -> str:
+        choice = resolve_model(lane, effort, rules.lanes, rules.premium_models)
+        configured = config.lane(lane).model if config.lane(lane) is not None else ""
+        model = choice.model or configured or "the lane's own default"
+        return f"{model} at {effort}" + (f" (premium, needs {choice.approval_file_needed})" if choice.premium else "")
+
+    return describe
 
 
 # -- finished tasks ----------------------------------------------------------------------
@@ -319,11 +440,19 @@ class FinishedTasks:
     """The governor's ``outcome_hook``: classify a finished task and apply its handling on
     the release side only.
 
-    - ``quota``: hold the lane until its window resets (or its cooldown, else 15 min);
-    - ``declined`` / ``punted``: record the outcome for routing and suggest the next lane
-      (``routing.next_lane``); a hard limit blocks the card in every lane;
+    - ``quota``: hold the lane until its window resets (or its cooldown, else 15 min),
+      counted from when the task ended, not from when the governor noticed;
+    - ``declined`` / ``punted``: record the outcome for routing and suggest the next
+      governed lane (``routing.next_lane``); a hard limit blocks the card in every lane;
+    - ``limit``: a technical limit stated with evidence, recorded as ``limit`` for routing;
+    - ``blocked``: the seat stopped at a stated blocker (an executor's preflight verdict
+      ``blocked: ...``, or a ``NEEDS_LEAD.md`` that opens with ``blocked:``); it needs the
+      commander and is not counted as a pass;
     - ``unknown``: count it; when it repeats, ``failures.propose_guard`` writes a draft rule;
     - every other class: a note saying what to do. The governor never restarts a task.
+
+    In shadow mode nothing is written: no routing outcome and no proposal count (only the
+    decision log row the governor writes itself).
 
     The final answer is read from ``[governor] answer_files`` in the task folder (files
     older than the run are ignored) and the log from the queue's ``log`` command."""
@@ -360,10 +489,33 @@ class FinishedTasks:
         failure = failures.classify(_exit(task), log_tail, answer,
                                     quota_patterns=lane.exhaustion_patterns if lane is not None else ())
         stated = routing.parse_decline(answer)  # the decline protocol line of seats/DECLINE.md
-        if stated is not None and failure.kind in (failures.OK, "unknown", "declined", "punted"):
+        if stated is not None and failure.kind in (failures.OK, "unknown", "declined", "punted", "limit"):
             failure = failures.FailureClass(
                 "declined", f"DECLINED ({stated.decline_class or 'no class'}): {stated.reason}"[:240])
+        elif failure.kind in (failures.OK, "unknown"):
+            blocker = self.blocker(task, profile)
+            if blocker:
+                failure = failures.FailureClass("blocked", blocker[:240])
         return failure, answer, notes
+
+    def blocker(self, task: ExternalTask, profile: TaskProfile) -> str:
+        """The blocker the seat stated in this run, else ``""``: an executor's preflight verdict
+        ``blocked: ...``, or a ``NEEDS_LEAD.md`` written in this run whose first line says
+        ``blocked``. Files older than the run are ignored."""
+        if profile.folder is None:
+            return ""
+        if profile.seat == "executor":
+            gate = preflight.check_folder(profile.seat, profile.folder, started_at=task.start)
+            if gate.held:
+                return gate.detail
+        path = profile.folder / NEEDS_LEAD_FILE
+        try:
+            if task.start is not None and path.stat().st_mtime < task.start.timestamp():
+                return ""
+        except OSError:
+            return ""
+        first = next((line.strip() for line in (_read(path) or "").splitlines() if line.strip()), "")
+        return f"{NEEDS_LEAD_FILE}: {first}" if _BLOCKED_LINE.match(first) else ""
 
     def answer(self, task: ExternalTask, profile: TaskProfile) -> str:
         if profile.folder is None:
@@ -391,22 +543,31 @@ class FinishedTasks:
         outcome = Outcome(task.id, FINISHED if failure.kind == failures.OK else FAILED, lane, failure.kind,
                           handling.action, failure.evidence)
         category = _text(profile.card.get("category")) or _text(profile.card.get("task_type")) or "general"
-        card_id = self.card_id(task, profile)
-        if lane and failure.kind in ROUTED_KINDS:
+        card = self.card_id(task, profile)
+        shadow = mode == SHADOW
+        if lane and failure.kind in ROUTED_KINDS and not shadow:
             try:
                 routing.record_outcome(self.config.state_dir, routing.outcome_from_run(
-                    lane, category, failure.kind == failures.OK, answer, at=task.end or now, card=card_id,
+                    lane, category, failure.kind == failures.OK, answer, at=task.end or now, card=card,
                     model=_text(profile.card.get("model"))))
             except (OSError, ValueError) as exc:
                 notes.append(f"cannot record the routing outcome: {exc}")
+        elif lane and failure.kind in ROUTED_KINDS:
+            notes.append("shadow mode: the outcome is not recorded for routing")
         kind = failure.kind
         if kind == "quota" and lane:
-            until = quota_hold_until(self.config, lane, now)
+            ended = task.end or now
+            until = quota_hold_until(self.config, lane, ended)
             hint = f" (the lane said: {failure.reset_hint})" if failure.reset_hint else ""
-            notes.append(f"no new starts on lane {lane} until {to_iso(until)}{hint}")
-            outcome = replace(outcome, hold_lane_until=until)
+            if until > now:
+                notes.append(f"no new starts on lane {lane} until {to_iso(until)}{hint}")
+                outcome = replace(outcome, hold_lane_until=until)
+            else:  # noticed after the window it ran out in had already reset
+                notes.append(f"lane {lane} ran out of quota at {to_iso(ended)}; its hold ended at {to_iso(until)}{hint}")
         elif kind in ("declined", "punted") and lane:
-            notes.append(self.reroute(task, profile, category, card_id))
+            notes.append(self.reroute(task, profile, category, card))
+        elif kind == "unknown" and shadow:
+            notes.append("shadow mode: the unclassified failure is not counted for a guard proposal")
         elif kind == "unknown":
             try:
                 path = failures.propose_guard("unknown", failure.evidence, self.config.state_dir, now=now)
@@ -423,7 +584,8 @@ class FinishedTasks:
         """A suggestion, never an automatic resubmission: the owner or the commander sends
         the same brief, with the same hard limits, to the suggested lane."""
         history = routing.load_history(self.config.state_dir)
-        candidates = routing.candidates_for(category, self.policy, self.config)
+        governed = set(self.settings.groups.values())  # a suggestion names a lane a governed group can run
+        candidates = tuple(lane for lane in routing.candidates_for(category, self.policy, self.config) if lane in governed)
         text = "\n".join([task_goal(task, profile), profile.brief])
         decision = routing.next_lane(category, history, candidates, self.policy, card=card_id, text=text)
         if decision.refused:
@@ -434,9 +596,7 @@ class FinishedTasks:
 
     def card_id(self, task: ExternalTask, profile: TaskProfile) -> str:
         """The task folder (stable across resubmissions), else the label, else the task id."""
-        if profile.folder is not None:
-            return _shown(self.config, profile.folder)
-        return task.label or f"task-{task.id}"
+        return card_id(self.config, task, profile)
 
 
 _NEXT_STEP = {
@@ -446,12 +606,16 @@ _NEXT_STEP = {
     "cancelled": "it was stopped by hand; nothing to do",
     "time-box": "the time box ran out: hand off what exists and decide the next round",
     "content-filter": "a content filter stopped it: reword the request before it runs again; it is not retried or rerouted as is",
+    "limit": "the lane reported a technical limit with evidence: check it before the task runs again; routing does not "
+             "ask this lane again for the same card",
+    "blocked": "the seat stopped at a stated blocker: the commander answers with a new brief version or a written decision",
 }
 
 
 def quota_hold_until(config: Config, lane_name: str, now: datetime) -> datetime:
-    """When a lane that ran out of quota may start work again: the end of its quota window,
-    else its ``cooldown_minutes``, else 15 minutes (the same rule as the built-in worker)."""
+    """When a lane that ran out of quota at ``now`` (pass the time the run ended) may start
+    work again: the end of that quota window, else its ``cooldown_minutes``, else 15 minutes
+    (the same rule as the built-in worker)."""
     lane = config.lane(lane_name)
     if lane is not None and lane.quota is not None and lane.cooldown_minutes is None:
         return window_bounds(lane.quota, now)[1]
@@ -507,15 +671,17 @@ def build_governor(
         client=client,
         backend=backend,
         clock=clock,
-        guard_eval=guard_evaluator(config, guard_set, rules, settings),
+        guard_eval=guard_evaluator(config, guard_set, rules, settings, policy),
         settings=settings,
         holds=holds,
         outcome_hook=FinishedTasks(config, client, settings, policy=policy, rules=rules),
         hold_lane=queue.hold_lane,
         record=record,
+        model_for=model_describer(config, rules),
     )
     governor.effort_tier = effort_chooser(config, rules, planner_settings, power,
                                           lambda: governor.quota_states(), clock)
+    governor.order = plan_order(config, rules, planner_settings, power, lambda: governor.quota_states())
     return governor
 
 

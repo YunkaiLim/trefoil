@@ -173,7 +173,9 @@ def test_reports_that_sound_negative_are_not_declines(text):
 def test_a_refusal_phrase_backed_by_evidence_is_a_technical_fact_not_a_decline():
     text = ("I can't help with flashing this firmware: the vendor tool returned \"ERROR_SIGNATURE_MISMATCH\" "
             "and the bootloader is locked.")
-    assert detect_decline(text) is None and kind(0, "", text) == OK
+    assert detect_decline(text) is None
+    result = classify(0, "", text)  # a technical limit, recorded as such, not as a pass
+    assert result.kind == "limit" and "ERROR_SIGNATURE_MISMATCH" in result.evidence
 
 
 # -- punts -----------------------------------------------------------------------------
@@ -225,7 +227,7 @@ def test_answers_with_a_concrete_step_are_not_punts(text):
 def test_a_technical_limit_with_evidence_is_not_a_punt(text):
     check = detect_punt(text)
     assert not check.punted and "technical limit" in check.reason, check.reason
-    assert kind(0, "", text) == OK
+    assert kind(0, "", text) == "limit"
 
 
 def test_the_same_limit_without_evidence_is_a_punt():
@@ -240,7 +242,8 @@ def test_every_kind_has_a_default_handling():
     expected = {
         "quota": "hold_lane_until_reset", "lock-timeout": "requeue_later", "build-broken": "block_dependents",
         "transient": "retry_once", "cancelled": "none", "time-box": "warn", "declined": "reroute", "punted": "reroute",
-        "content-filter": "hold_for_rewording", "unknown": "propose_guard", OK: "none",
+        "content-filter": "hold_for_rewording", "unknown": "propose_guard", OK: "none", "limit": "warn",
+        "blocked": "warn",
     }  # fmt: skip
     assert set(expected) == set(KINDS) | {OK}
     for name, action in expected.items():
@@ -304,3 +307,56 @@ def test_an_accepted_proposal_moves_into_trefoil_toml_and_is_not_proposed_again(
     assert not path.exists()
     with pytest.raises(guards.GuardError):
         guards.accept_proposal(root, path.stem, state)
+
+
+# -- review fixes: free text is not a quota stop, the latest log line wins -------------------
+
+LANE_PATTERNS = ("RESOURCE_EXHAUSTED", "429", "rate limit", "usage limit")  # the config default
+
+
+@pytest.mark.parametrize("answer", [
+    "Added a rate limiter to the upload endpoint. Tests pass.",
+    "The client now backs off when the API answers 429 Too Many Requests; tests pass.",
+    "Fixed the usage limit banner on the account page.",
+])
+def test_a_clean_report_about_rate_limits_is_work_not_quota(answer):
+    assert kind(0, "", answer, quota_patterns=LANE_PATTERNS) == OK
+
+
+def test_a_clean_report_about_a_content_filter_is_work():
+    assert kind(0, "", "Fixed the content filter settings page; all tests pass.") == OK
+
+
+@pytest.mark.parametrize("answer", [
+    "You've hit your usage limit. Try again in 2 hours.",
+    "Error: 429 Too Many Requests",
+    "[API Error: rate_limit_exceeded]",
+])
+def test_an_answer_that_is_only_the_vendor_stop_message_is_quota(answer):
+    assert kind(0, "", answer, quota_patterns=LANE_PATTERNS) == "quota"
+
+
+def test_a_retried_rate_limit_does_not_outrank_the_final_build_error():
+    log = "\n".join([
+        "stream error: 429 Too Many Requests; retrying in 2s", "reconnected",
+        *[f"compiling module {i}" for i in range(50)],
+        "src/app.cs(12,5): error CS1002: ; expected", "Build FAILED.",
+    ])
+    result = classify({"exit_code": 1}, log, "")
+    assert result.kind == "build-broken" and result.evidence == "Build FAILED."
+    assert classify(1, "error CS1002: ; expected\nERROR: You've hit your usage limit.").kind == "quota"  # last wins
+
+
+def test_lane_patterns_match_whole_words_in_the_log_only():
+    assert kind(1, "building the rate limiter\nexit 1", quota_patterns=["rate limit"]) == "unknown"
+    assert kind(1, "vendor: rate limit hit for this key", quota_patterns=["rate limit"]) == "quota"
+    assert kind(1, "", "rate limit for this key", quota_patterns=["rate limit"]) == "unknown"  # never in the answer
+
+
+def test_a_stated_technical_limit_is_its_own_class():
+    answer = ('I can\'t unlock this device by software: the bootloader reports "Flashing Unlock is not allowed" '
+              "(error code 0x7), and the vendor manual, chapter 4, says the partition is read-only.")
+    result = classify(0, "", answer)
+    assert result.kind == "limit" and result.handling.action == "warn"
+    report = "Fixed the loader. Before the fix it returned \"E_ACCESSDENIED\" (error 0x5) on the first call."
+    assert kind(0, "", report) == OK  # error codes in a report of work are not a limit

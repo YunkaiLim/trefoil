@@ -79,7 +79,7 @@ Positive voice targets with a short avoid list checked by a lint count, a facts 
 - Wikipedia, Signs of AI writing: https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing
 - Surge AI, Hemingway-bench: https://surgehq.ai/blog/hemingway-bench-ai-writing-leaderboard
 - Verbalized Sampling (arXiv 2510.01171): https://arxiv.org/html/2510.01171v2
-- Meincke, Mollick and Terwiesch, idea diversity: https://papers.ssrn.com/abstract=4708466
+- Idea diversity in AI-assisted brainstorming (SSRN 4708466): https://papers.ssrn.com/abstract=4708466
 - Cross-document contradiction detection: https://arxiv.org/html/2510.03418v2
 - Anthropic, Prompting Claude Fable 5.2 ("communicating clearly", caution pile-up): https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2
 - OpenAI cookbook, GPT-5 prompting guide (contradictory instructions): https://developers.openai.com/cookbook/examples/gpt-5/gpt-5_prompting_guide.md

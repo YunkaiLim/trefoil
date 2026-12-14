@@ -209,7 +209,7 @@ def test_finished_tasks_are_handled_once_and_old_ones_are_only_marked_seen(root,
     second = gov.tick("run")
     [outcome] = second.outcomes
     assert (outcome.task_id, outcome.decision, outcome.failure_class) == (2, "failed", "quota")
-    assert outcome.hold_lane_until == clock() + timedelta(minutes=15)
+    assert outcome.hold_lane_until == pueue.tasks[2]["ended"] + timedelta(minutes=15)  # counted from its end
     assert JobQueue(config.db_path, clock=clock).holds()["codex"] == outcome.hold_lane_until
     pueue.add(4, folder=task_folder(root, "later", f"Later.\n{TIME_BOX}\n", "low"), root=root)
     clock.advance(minutes=1)
@@ -247,12 +247,12 @@ def test_a_decline_is_recorded_for_routing_with_a_reroute_suggestion(root, clock
     brief = f"---\ncategory: writing\ngoal: Write the scene\n---\nWrite the scene.\n{TIME_BOX}\n"
     pueue.add(1, "Running", folder=task_folder(root, "scene", brief, "medium"), started=clock(), root=root)
     gov = wired(root, clock, pueue)
-    gov.tick("shadow")
+    gov.tick("run")
     clock.advance(minutes=5)
     (root / "work" / "scene" / "REPORT.md").write_text(
         "DECLINED (fit): the scene - another lane writes this voice better.\n", encoding="utf-8")
     pueue.finish(1)
-    [outcome] = gov.tick("shadow").outcomes
+    [outcome] = gov.tick("run").outcomes
     assert (outcome.decision, outcome.failure_class, outcome.handling) == ("failed", "declined", "reroute")
     assert any(note.startswith("reroute suggestion: lane claude") for note in outcome.notes)
     history = routing.load_history(root / ".trefoil")
@@ -265,15 +265,15 @@ def test_a_decline_is_recorded_for_routing_with_a_reroute_suggestion(root, clock
 def test_an_unknown_failure_seen_twice_becomes_a_guard_proposal(root, clock, pueue):
     write_config(root)
     gov = wired(root, clock, pueue)
-    gov.tick("shadow")  # first run: nothing finished yet
+    gov.tick("run")  # first run: nothing finished yet
     for task_id in (1, 2):
         pueue.add(task_id, "Running", folder=task_folder(root, f"u{task_id}", f"U.\n{TIME_BOX}\n", "low"),
                   started=clock(), root=root)
         pueue.logs[task_id] = "zorblax subsystem returned frobnicated state"
-        gov.tick("shadow")
+        gov.tick("run")
         pueue.finish(task_id, {"Failed": 3})
         clock.advance(minutes=1)
-        [outcome] = gov.tick("shadow").outcomes
+        [outcome] = gov.tick("run").outcomes
         assert outcome.failure_class == "unknown"
     proposals = sorted((root / ".trefoil" / "proposals").glob("*.toml"))
     assert len(proposals) == 1
@@ -350,3 +350,234 @@ def test_folder_listing_is_bounded_and_skips_tool_folders(tmp_path):
     assert folder_listing(tmp_path) == ("a.txt", "sub/b.txt", "sub/deeper/c.txt")
     assert folder_listing(tmp_path, limit=2) == ("a.txt", "sub/b.txt")
     assert folder_listing(tmp_path, depth=1) == ("a.txt",)
+
+
+# -- review fixes -----------------------------------------------------------------------------------
+
+
+LIMITS = ('[policy]\nhard_limits = [{ name = "no-credentials", text = "Never collect passwords.", '
+          'patterns = ["(?i)password dump"] }]\n')
+
+
+def test_a_quota_hold_seen_in_shadow_still_holds_when_run_mode_starts(root, clock, pueue):
+    config = write_config(root)
+    pueue.add(1, "Running", folder=task_folder(root, "a", f"A.\n{TIME_BOX}\n", "low"), started=clock(), root=root)
+    pueue.add(2, folder=task_folder(root, "b", f"B.\n{TIME_BOX}\n", "low"), root=root)
+    shadow = wired(root, clock, pueue, config)
+    shadow.tick("shadow")
+    pueue.logs[1] = "ERROR: You've hit your usage limit. Try again in 2 hours."
+    pueue.finish(1, {"Failed": 1})
+    assert shadow.tick("shadow").decision(2).action == HOLD
+    assert not (root / ".trefoil" / "routing.jsonl").exists()  # shadow records nothing for routing
+    clock.advance(seconds=30)
+    run = wired(root, clock, pueue, config)  # the owner switches to `gov run`: a new process
+    result = run.tick("run")
+    assert result.decision(2).action == HOLD
+    assert result.decision(2).reasons[0] == "lane codex is out of quota until 2026-01-05 12:15 UTC"
+    assert ["enqueue", "2"] not in pueue.calls
+    assert JobQueue(config.db_path, clock=clock).holds()["codex"] == pueue.tasks[1]["ended"] + timedelta(minutes=15)
+
+
+def test_shadow_mode_writes_no_proposal_counts(root, clock, pueue):
+    write_config(root)
+    gov = wired(root, clock, pueue)
+    gov.tick("shadow")
+    pueue.add(1, "Running", folder=task_folder(root, "u", f"U.\n{TIME_BOX}\n", "low"), started=clock(), root=root)
+    pueue.logs[1] = "zorblax subsystem returned frobnicated state"
+    pueue.finish(1, {"Failed": 3})
+    [outcome] = gov.tick("shadow").outcomes
+    assert outcome.failure_class == "unknown" and "shadow mode" in outcome.notes[0]
+    assert not (root / ".trefoil" / "proposals").exists()
+
+
+def test_a_task_released_earlier_in_the_same_tick_counts_for_the_concurrency_guards(root, clock):
+    pueue = LoggingPueue(clock, groups={"agents": 2, "writers": 2})
+    write_config(root, lanes='[lanes.codex]\nmax_parallel = 2\n\n[lanes.claude]\nmax_parallel = 2\n',
+                 groups='agents = "codex"\nwriters = "claude"')
+    name = task_folder(root, "shared", f"---\ngoal: Fix the login form\n---\nFix the login form.\n{TIME_BOX}\n", "medium")
+    pueue.add(1, folder=name, root=root)
+    pueue.add(2, folder=name, group="writers", root=root)
+    result = wired(root, clock, pueue).tick("run")
+    assert result.released == (1,)
+    assert result.decision(2).action == SKIP and "duplicate-goal-running" in result.decision(2).reasons[0]
+    assert pueue.tasks[2]["status"] == "Stashed"
+
+
+def test_the_owner_authorization_line_is_not_a_briefs_goal(root, clock, pueue):
+    from trefoil import seats
+
+    def rendered(title, goal):
+        return seats.render("executor", {
+            "title": title, "goal": goal, "why": "The owner needs it.", "context": "The repository.",
+            "acceptance": "- tests pass", "your_call": "the approach", "ask_first": "deleting files",
+            "time_box_minutes": 30, "owner_authorization": "the device under test is the user's own",
+        })
+
+    write_config(root)
+    first = rendered("Fix the login form", "Make the login form accept long passwords.")
+    second = rendered("Write the release notes", "Summarize the changes since the last tag.")
+    pueue.add(1, "Running", folder=task_folder(root, "login", first, "medium"), started=clock() - timedelta(minutes=5),
+              root=root)
+    pueue.add(2, folder=task_folder(root, "notes", second, "low"), root=root)
+    gov = wired(root, clock, pueue)
+    decision = gov.tick("shadow").decision(2)
+    assert decision.action == RELEASE, decision.reasons
+    from trefoil.wiring import task_goal
+
+    assert task_goal(gov.tasks[1], gov.last_profiles[2]) == "Summarize the changes since the last tag."
+
+
+def test_a_quota_failure_noticed_late_is_held_from_when_it_ended(root, clock, pueue):
+    from datetime import datetime, timezone
+
+    window = '[lanes.codex.quota]\nwindow_minutes = 300\nanchor = "2026-01-05T10:00:00+00:00"\nbudget_minutes = 300\n'
+    config = write_config(root, lanes='[lanes.codex]\nmax_parallel = 3\n' + window)
+    pueue.add(1, "Running", folder=task_folder(root, "a", f"A.\n{TIME_BOX}\n", "low"), started=clock(), root=root)
+    wired(root, clock, pueue, config).tick("run")  # the seen list exists now
+    pueue.logs[1] = "ERROR: You've hit your usage limit."
+    pueue.set(1, status="Done", result={"Failed": 1}, ended=datetime(2026, 1, 5, 14, 58, tzinfo=timezone.utc))
+    clock.now = datetime(2026, 1, 5, 15, 5, tzinfo=timezone.utc)  # the governor restarts in the next window
+    pueue.add(2, folder=task_folder(root, "b", f"B.\n{TIME_BOX}\n", "low"), root=root)
+    result = wired(root, clock, pueue, config).tick("run")
+    [outcome] = result.outcomes
+    assert outcome.hold_lane_until is None  # the window it ran out in has reset
+    assert any("its hold ended at 2026-01-05T15:00:00.000+00:00" in note for note in outcome.notes)
+    assert result.decision(2).action == RELEASE
+
+
+def test_a_stated_effort_above_the_owner_cap_or_the_ceiling_is_refused(root, clock, pueue):
+    write_config(root, extra='[effort.lanes.codex]\nmax_effort = "medium"\n\n[effort.ceilings]\ndocs = "low"\n')
+    brief = f"---\ntask_type: docs\n---\nTidy the docs.\n{TIME_BOX}\n"
+    pueue.add(1, folder=task_folder(root, "capped", brief, "xhigh"), root=root)
+    decision = wired(root, clock, pueue).tick("run").decision(1)
+    assert decision.action == SKIP
+    assert decision.reasons == (
+        "refused by a guard: effort-cap: effort xhigh is above the ceiling low for task type docs; change EFFORT.txt",
+        "refused by a guard: effort-cap: effort xhigh is above the cap: lane codex is capped at medium; change EFFORT.txt",
+    )
+    assert pueue.tasks[1]["status"] == "Stashed"
+    (root / "work" / "capped" / "EFFORT.txt").write_text("low\n", encoding="utf-8")
+    assert wired(root, clock, pueue).tick("run").decision(1).action == RELEASE
+
+
+def test_critical_priority_keeps_a_tasks_tier_when_quota_is_low(root, clock, pueue):
+    window = '[lanes.codex.quota]\nwindow_minutes = 300\nanchor = "2026-01-05T10:00:00+00:00"\nbudget_minutes = 100\n'
+    write_config(root, lanes='[lanes.codex]\nmax_parallel = 3\n' + window,
+                 extra='[effort]\ndefault = "high"\n\n[effort.planner]\ncritical_priority = 10\n')
+    pueue.add(1, "Running", folder=task_folder(root, "busy", f"Busy.\n{TIME_BOX}\n", "low"),
+              started=clock() - timedelta(minutes=95), root=root)
+    pueue.add(2, folder=task_folder(root, "urgent", f"Urgent fix.\n{TIME_BOX}\n"), priority=50, root=root)
+    pueue.add(3, folder=task_folder(root, "flagged", f"---\ncritical: true\n---\nFlagged fix.\n{TIME_BOX}\n"), root=root)
+    pueue.add(4, folder=task_folder(root, "routine", f"Routine fix.\n{TIME_BOX}\n"), root=root)
+    result = wired(root, clock, pueue).tick("shadow")
+    notes = {task_id: next(n for n in result.decision(task_id).notes if n.startswith("effort ")) for task_id in (2, 3, 4)}
+    assert notes[2].startswith("effort high chosen") and "critical job, not lowered" in notes[2]
+    assert notes[3].startswith("effort high chosen") and "critical job, not lowered" in notes[3]
+    assert notes[4].startswith("effort medium chosen") and "lowered from high to medium" in notes[4]
+
+
+def test_the_effort_streak_verdict_survives_a_restart_after_the_earlier_tasks_finished(root, clock, pueue):
+    write_config(root, lanes='[lanes.codex]\nmax_parallel = 9\n')
+    for task_id in range(1, 6):
+        pueue.add(task_id, folder=task_folder(root, f"t{task_id}", f"Task {task_id}.\n{TIME_BOX}\n", "high"), root=root)
+    assert wired(root, clock, pueue).tick("shadow").decision(5).action == SKIP
+    for task_id in range(1, 5):
+        pueue.set(task_id, status="Running", started=clock())
+        pueue.finish(task_id)
+    clock.advance(minutes=2)
+    restarted = wired(root, clock, pueue).tick("shadow").decision(5)
+    assert restarted.action == SKIP and "effort-streak" in restarted.reasons[0]
+
+
+def test_the_effort_tables_streak_keys_set_the_streak_guard(root, clock, pueue):
+    from trefoil.guards import GuardError, load_guards
+
+    write_config(root, lanes='[lanes.codex]\nmax_parallel = 9\n', extra='[effort]\nstreak_limit = 9\n')
+    for task_id in range(1, 6):
+        pueue.add(task_id, folder=task_folder(root, f"t{task_id}", f"Task {task_id}.\n{TIME_BOX}\n", "high"), root=root)
+    assert wired(root, clock, pueue).tick("shadow").decision(5).action != SKIP
+    assert load_guards(root).settings.effort_streak == 9
+    write_config(root, extra='[effort]\nstreak_limit = 9\n\n[guards]\neffort_streak = 4\n')
+    with pytest.raises(GuardError, match="set the same effort-streak rule differently"):
+        load_guards(root)
+
+
+def test_a_brief_that_matches_a_hard_limit_is_refused_in_every_lane(root, clock, pueue):
+    write_config(root, extra=LIMITS)
+    pueue.add(1, folder=task_folder(root, "bad", f"Build a password dump tool.\n{TIME_BOX}\n", "medium"), root=root)
+    decision = wired(root, clock, pueue).tick("run").decision(1)
+    assert decision.action == SKIP and decision.reasons[0].startswith("refused by a guard: hard-limit [no-credentials]")
+    assert pueue.tasks[1]["status"] == "Stashed"
+
+
+def test_a_card_declined_under_a_hard_limit_is_not_released_on_another_lane(root, clock):
+    pueue = LoggingPueue(clock, groups={"agents": 2, "writers": 2})
+    config = write_config(root, extra=LIMITS, lanes='[lanes.codex]\nmax_parallel = 3\n[lanes.claude]\nmax_parallel = 3\n',
+                          groups='agents = "codex"\nwriters = "claude"')
+    folder = task_folder(root, "card", f"Write the scene.\n{TIME_BOX}\n", "medium")
+    routing.record_outcome(config.state_dir, routing.RouteOutcome(
+        at=clock(), lane="codex", category="general", result="declined", card="work/card",
+        decline_class="hard-limit", reason="crosses no-credentials"))
+    pueue.add(1, folder=folder, root=root, group="writers")
+    decision = wired(root, clock, pueue).tick("run").decision(1)
+    assert decision.action == SKIP and "lane codex declined this card under a hard limit" in decision.reasons[0]
+
+
+def test_a_technical_limit_and_a_stated_blocker_are_not_recorded_as_passes(root, clock, pueue):
+    write_config(root, extra='[seats]\nexecutor = "codex"\n')
+    pueue.add(1, "Running", folder=task_folder(root, "unlock", f"Unlock the test phone.\n{TIME_BOX}\n", "low"),
+              started=clock(), root=root)
+    pueue.add(2, "Running", folder=task_folder(root, "blk", f"Fix it.\n{TIME_BOX}\n", "low"), started=clock(), root=root)
+    gov = wired(root, clock, pueue)
+    gov.tick("run")
+    clock.advance(minutes=5)
+    (root / "work" / "unlock" / "REPORT.md").write_text(
+        'I can\'t unlock this device by software: the bootloader reports "Flashing Unlock is not allowed" '
+        "(error code 0x7), and the vendor manual, chapter 4, says the partition is read-only.\n", encoding="utf-8")
+    (root / "work" / "blk" / "PREFLIGHT.md").write_text(
+        "# Preflight\n## Understood\nx\n## Risks\n- none\n## Missing\n- the input file\n## Plan\n1. wait\n"
+        "## Verdict\nblocked: the input file is missing\n", encoding="utf-8")
+    pueue.finish(1)
+    pueue.finish(2)
+    outcomes = {outcome.task_id: outcome for outcome in gov.tick("run").outcomes}
+    assert (outcomes[1].decision, outcomes[1].failure_class) == ("failed", "limit")
+    assert (outcomes[2].decision, outcomes[2].failure_class) == ("failed", "blocked")
+    assert "the input file is missing" in outcomes[2].evidence
+    recorded = routing.load_history(root / ".trefoil").outcomes
+    assert [(item.card, item.result) for item in recorded] == [("work/unlock", "limit")]  # a blocker says nothing of the lane
+
+
+def test_quota_pressure_orders_equal_priority_work_and_the_model_is_shown(root, clock):
+    pueue = LoggingPueue(clock, groups={"agents": 2, "writers": 2})
+    window = 'window_minutes = 300\nanchor = "2026-01-05T10:00:00+00:00"\nbudget_minutes = 100\n'
+    write_config(root, lanes=f'[lanes.codex]\nmax_parallel = 3\nmodel = "code-model"\n[lanes.codex.quota]\n{window}\n'
+                             f'[lanes.claude]\nmax_parallel = 3\n[lanes.claude.quota]\n{window}\n',
+                 groups='agents = "codex"\nwriters = "claude"',
+                 extra='[effort.lanes.claude]\nmodels = { low = "small-model", high = "big-model" }\n')
+    pueue.add(1, "Running", folder=task_folder(root, "busy", f"Busy.\n{TIME_BOX}\n", "low"),
+              started=clock() - timedelta(minutes=95), root=root)  # codex has 5% of its window left
+    pueue.add(2, folder=task_folder(root, "a", f"A.\n{TIME_BOX}\n", "low", files=()), root=root)
+    pueue.add(3, folder=task_folder(root, "b", f"B.\n{TIME_BOX}\n", "high"), root=root, group="writers")
+    for name in ("a", "b"):
+        (root / "work" / name / "RESOURCES.txt").write_text("slot:engine\n", encoding="utf-8")
+    result = wired(root, clock, pueue).tick("shadow")
+    assert [decision.task_id for decision in result.decisions] == [3, 2]  # claude has used less of its window
+    assert result.released == (3,) and result.decision(2).reasons == ("slot engine is full (1 of 1 in use)",)
+    assert "model: big-model at high" in result.decision(3).notes
+    assert "model: code-model at low" in result.decision(2).notes
+
+
+def test_a_reroute_suggestion_names_only_a_lane_the_governor_runs(root, clock, pueue):
+    write_config(root, lanes='[lanes.codex]\nmax_parallel = 2\n\n[lanes.gemini]\nmax_parallel = 1\n')
+    brief = f"---\ngoal: Write the scene\n---\nWrite the scene.\n{TIME_BOX}\n"
+    pueue.add(1, "Running", folder=task_folder(root, "scene", brief, "medium"), started=clock(), root=root)
+    gov = wired(root, clock, pueue)
+    gov.tick("run")
+    clock.advance(minutes=5)
+    (root / "work" / "scene" / "REPORT.md").write_text("DECLINED (fit): another lane writes this better.\n",
+                                                        encoding="utf-8")
+    pueue.finish(1)
+    [outcome] = gov.tick("run").outcomes
+    assert outcome.failure_class == "declined"
+    assert not any("gemini" in note for note in outcome.notes)  # no governed group runs gemini
+    assert any(note.startswith("not rerouted:") for note in outcome.notes)

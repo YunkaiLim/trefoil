@@ -201,6 +201,13 @@ def _effort_for(
         if ceiling and rank(effort) > rank(ceiling):
             reasons.append(f"task type {job.task_type} is capped at {ceiling}: lowered from {effort}")
             effort = ceiling
+            clamped = clamp(effort, lane, now)  # the ceiling may be a tier the lane does not accept
+            if rank(clamped.effort) <= rank(ceiling):
+                reasons.extend(clamped.reasons)
+                effort = clamped.effort
+            else:
+                reasons.append(f"lane {job.lane} accepts no tier at or below the ceiling {ceiling} "
+                               f"({', '.join(lane.efforts)}); kept at {ceiling}")
         return effort, tuple(reasons)
 
     if job.effort is not None and job.effort in EFFORTS:

@@ -180,9 +180,11 @@ def fits(
     *,
     settings: ResourceSettings | None = None,
     members: Collection[str] = (),
+    gpu_probe_off: bool = False,
 ) -> tuple[bool, tuple[str, ...]]:
     """``(ok, reasons)``: can a task with ``demands`` start now? See ``check``."""
-    result = check(demands, running_demands, hardware, warming, locks, thresholds, settings=settings, members=members)
+    result = check(demands, running_demands, hardware, warming, locks, thresholds, settings=settings, members=members,
+                   gpu_probe_off=gpu_probe_off)
     return result.ok, result.reasons
 
 
@@ -196,6 +198,7 @@ def check(
     *,
     settings: ResourceSettings | None = None,
     members: Collection[str] = (),
+    gpu_probe_off: bool = False,
 ) -> Fit:
     """Every reason a task with ``demands`` cannot start now.
 
@@ -203,10 +206,15 @@ def check(
     - Locks: capacity 1. A lock is busy while a running task declared it, or while its
       lock file is held by anyone else. A lock whose owner line names one of ``members``
       (the task's own label or folder name) is the task's own and does not hold it, so a
-      task paused while holding a lock can be resumed.
+      task paused while holding a lock can be resumed. Pass ``members`` only for such a
+      paused task: for a task that never ran, a lock named after it belongs to someone else.
     - Hardware: readings already past a threshold hold every task (GPU limits only tasks
       that want a GPU). The task's RAM and VRAM plus what ``warming`` tasks will add must
       leave ``max(reserve, absolute minimum)`` free and stay under the VRAM maximum.
+    - A task that wants a GPU is held when there is no GPU reading (the probe failed or
+      timed out, often because the card is saturated) while a VRAM limit applies to it: a
+      VRAM threshold, a VRAM reserve, or its own ``vram_mb``. Only ``gpu_probe_off`` (the
+      owner's ``[hardware] gpu_probe = "none"``) or no VRAM limit at all turns this into a note.
     """
     settings = settings or ResourceSettings()
     reasons: list[str] = []
@@ -261,7 +269,13 @@ def check(
         pending_vram = demands.vram_mb + warm_vram
         warm_note = _warming_note(sum(other.vram_mb > 0 for other in warming))
         if not sized:
-            notes.append(f"GPU checks skipped: {hardware.gpu_note or 'no GPU readings'}")
+            limited = bool(thresholds.gpu_vram_percent or thresholds.gpu_vram_used_mb_max or settings.vram_reserve_mb
+                           or demands.vram_mb > 0)
+            if gpu_probe_off or not limited:
+                notes.append(f"GPU checks skipped: {hardware.gpu_note or 'no GPU readings'}")
+            else:
+                reasons.append(f"no GPU reading ({hardware.gpu_note or 'no GPU readings'}); the VRAM limits cannot be "
+                               f"checked, so GPU work waits")
         elif pending_vram > 0:
             best = max(sized, key=lambda gpu: gpu.vram_free_mb)
             left = best.vram_free_mb - pending_vram

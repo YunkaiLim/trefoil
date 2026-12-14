@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import functools
 import json
+import secrets
+import sqlite3
 import subprocess
 import time
 from collections.abc import Callable
@@ -20,7 +22,7 @@ from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PueueError
 from trefoil.governor import LOG_FILE, RELEASE, SHADOW, Governor, TickResult, load_governor_settings, make_client
 from trefoil.governor import profile as profile_task
-from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError
+from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError, load_max_hours, parse_until
 from trefoil.seats import SeatError
 from trefoil.timeutil import from_iso, to_iso
 from trefoil.wiring import build_governor, compose_report, effort_chooser, read_decision_log
@@ -73,6 +75,8 @@ def register(commands: Any) -> None:
     quick_cmd.add_argument("--skill", action="append", default=[], metavar="NAME", help="a skill to point to (repeatable)")
     quick_cmd.add_argument("--dry-run", action="store_true", help="print the files instead of writing them")
     quick_cmd.add_argument("--overwrite", action="store_true", help="replace files that exist (never DONE.txt)")
+    quick_cmd.add_argument("--why", default="", help="why the work is wanted (default: the area's why)")
+    quick_cmd.add_argument("--force", action="store_true", help="write the folder even when TASK.md has lint errors")
     quick_cmd.set_defaults(handler=_quick)
 
     guard_cmd = commands.add_parser("guards", help="list, test and accept guards")
@@ -105,9 +109,11 @@ def register(commands: Any) -> None:
 
     power = commands.add_parser("power", help="full power: every lane at its top allowed tier, after a typed confirmation")
     power_actions = power.add_subparsers(dest="power_command", required=True, metavar="ACTION")
-    full = power_actions.add_parser("full", help="turn full power on until a time")
-    full.add_argument("--until", required=True, help="a duration such as 2h or 90m, or an ISO time with an offset")
-    full.add_argument("--confirm", required=True, metavar="PHRASE", help=f'type exactly: "{CONFIRM_PHRASE}"')
+    full = power_actions.add_parser(
+        "full", help="turn full power on until a time; asks the owner, at an interactive terminal, to type a one-time "
+                     "confirmation")
+    full.add_argument("--until", required=True, help="a duration such as 2h or 90m, or an ISO time with an offset "
+                                                     "(at most [power] max_hours ahead, default 24)")
     full.set_defaults(handler=_power_full)
     off = power_actions.add_parser("off", help="turn full power off now")
     off.set_defaults(handler=_power_off)
@@ -174,9 +180,14 @@ def _gov_loop(ctx: Any) -> int:
         return EXIT_USAGE
     try:
         while True:
-            ended = power.sweep()
-            if ended is not None:
-                _log(ctx, f"full power ended at {to_iso(ended.until)}")
+            try:
+                ended = power.sweep()
+            except OSError as exc:  # the state directory is unwritable: the tick still runs
+                failed = True
+                _log(ctx, f"error: cannot record the end of full power: {exc}")
+            else:
+                if ended is not None:
+                    _log(ctx, f"full power ended at {to_iso(ended.until)}")
             result = governor.tick(mode)
             _print_tick(ctx, result, shown)
             failed = failed or bool(result.errors)
@@ -184,8 +195,12 @@ def _gov_loop(ctx: Any) -> int:
             if report_settings.every_minutes > 0:
                 now = ctx.services.clock()
                 if next_report is None or now >= next_report:
-                    _deliver_report(ctx, governor=governor, quiet=True)
                     next_report = now + _minutes(report_settings.every_minutes)
+                    try:
+                        _deliver_report(ctx, governor=governor, quiet=True)
+                    except (OSError, sqlite3.Error) as exc:  # a full disk or a locked file must not stop the governor
+                        failed = True
+                        _log(ctx, f"error: the periodic report could not be written: {exc}")
             if args.once or (args.ticks is not None and count >= args.ticks):
                 break
             sleep(args.interval)
@@ -295,6 +310,8 @@ def _gov_explain(ctx: Any) -> int:
         return EXIT_OK
     ctx.say(f"lane {lane}, seat {task_profile.seat or '-'}, folder {task_profile.folder or '-'}")
     ctx.say(f"effort {task_profile.effort or '-'} ({task_profile.effort_source or 'none'}): {task_profile.effort_reason}")
+    if governor.model_for is not None and task_profile.effort:
+        ctx.say(f"model: {governor.model_for(lane, task_profile.effort)}")
     ctx.say(f"resources: {', '.join(task_profile.resources) or 'none'}; estimate {task_profile.estimate_minutes:g} min")
     for note in task_profile.notes:
         ctx.say(f"profile note: {note}")
@@ -340,7 +357,9 @@ def _quick(ctx: Any) -> int:
     chooser = effort_chooser(ctx.config, rules, planner.load_settings(ctx.config.root), power, lambda: {}, ctx.services.clock)
     built = quick.build_task_folder(text, ctx.args.area, ctx.args.lane, Path(ctx.args.folder), ctx.config,
                                     effort_fn=chooser, skills=ctx.args.skill, dry_run=ctx.args.dry_run,
-                                    overwrite=ctx.args.overwrite)
+                                    overwrite=ctx.args.overwrite, why=ctx.args.why, force=ctx.args.force)
+    for issue in built.lint:
+        ctx.complain(f"lint {issue}")
     if built.dry_run:
         for name, content in built.files.items():
             ctx.say(f"===== {name}")
@@ -507,12 +526,33 @@ def _power(ctx: Any) -> FullPower:
 
 @_problems
 def _power_full(ctx: Any) -> int:
+    """Full power after the owner types a confirmation with a one-time code at an interactive
+    terminal (D40). Without a terminal it is refused: the phrase is in the help, so a script
+    or an agent's shell could repeat it, but it cannot know a code printed only on the owner's
+    screen. The end time is capped by ``[power] max_hours``."""
     switch = _power(ctx)
+    max_hours = load_max_hours(ctx.config.root)
     try:
-        state = switch.start(ctx.args.until, ctx.args.confirm)
+        until = parse_until(ctx.args.until, ctx.services.clock())
     except PowerError as exc:
         ctx.complain(f"trefoil: {exc}")
-        ctx.complain(f'Full power needs the owner to type: --confirm "{CONFIRM_PHRASE}"')
+        return EXIT_USAGE
+    if not ctx.interactive():
+        switch.refuse("not asked at an interactive terminal")
+        ctx.complain("trefoil: full power is confirmed by the owner at an interactive terminal; it cannot be turned "
+                     "on from a script or a redirected input (D40)")
+        return EXIT_USAGE
+    expected = f"{CONFIRM_PHRASE} {secrets.token_hex(3)}"
+    typed = ctx.ask(f"Full power puts every lane at its top allowed tier until {to_iso(until)}.\n"
+                    f"To confirm, type: {expected}\n> ")
+    if " ".join((typed or "").split()) != expected:
+        switch.refuse("the typed confirmation did not match")
+        ctx.complain("trefoil: the confirmation did not match; full power stays off")
+        return EXIT_USAGE
+    try:
+        state = switch.start(until, CONFIRM_PHRASE, max_hours=max_hours)
+    except PowerError as exc:
+        ctx.complain(f"trefoil: {exc}")
         return EXIT_USAGE
     ctx.say(state.describe())
     rules = switch.rules
