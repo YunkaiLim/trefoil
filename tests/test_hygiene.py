@@ -244,7 +244,7 @@ def test_section_reasons_bare_labels_and_runtime_paths(root):
 
 # Another section
 - Always reply in Chinese.
-- See `wip/orig` and `ArtSource/other.py` in the other repo.
+- See `wip/orig` and `source_art/other.py` in the other repo.
 - Logs go to `GOAL_STATUS.txt` at run time.
 - See `unrelated/docs/x.md` or `../other/guide.md`.
 # Another explanation
