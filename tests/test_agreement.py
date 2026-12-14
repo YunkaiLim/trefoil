@@ -152,6 +152,41 @@ def test_a_task_gone_from_the_queue_is_a_disagreement_with_that_reason():
     assert report.disagreements[0].reality == "no longer in the queue (removed or cleaned)"
 
 
+def reading_row(at, ram_free, cpu=10.0, vram=1000, **extra):
+    return {"at": at.isoformat(), "mode": "shadow", "event": "reading", "ram_free_mb": ram_free, "ram_total_mb": 32000,
+            "cpu_percent": cpu, "cpu_avg_percent": cpu,
+            "gpus": [{"index": 0, "vram_used_mb": vram, "vram_total_mb": 16000}], **extra}
+
+
+def test_each_disagreement_shows_the_reading_shadow_had_at_that_moment():
+    rows = ticks(t(10, 0), t(10, 30))
+    rows += [reading_row(t(10, 0), 9000), reading_row(t(10, 4), 3000, cpu=70.5, vram=15000,
+                                                       probe_errors=["the GPU tool answered late"])]
+    rows += [decision(t(10, 1), 1, "release"),  # too loose at 10:01: the first reading was in force
+             decision(t(10, 5), 2, "hold", "starting it would leave 2000 MB of free RAM (minimum 4000 MB)"),
+             decision(t(10, 1), 3, "release")]
+    report = agreement.compare(rows, [task(2, t(10, 6)), task(3, t(10, 1, 20))], GROUPS, t(10, 30))
+    loose, strict = by_task(report, "release")[1], by_task(report, "start")[2]
+    assert loose.reading == "free RAM 9000 MB, CPU avg 10%, GPU 0 VRAM 1000/16000 MB"
+    assert strict.reading == ("free RAM 3000 MB, CPU avg 70.5%, GPU 0 VRAM 15000/16000 MB, "
+                              "probe error: the GPU tool answered late")
+    assert by_task(report, "start")[3].agreed is True and by_task(report, "start")[3].reading == ""  # agreements carry none
+    text = agreement.render(report)
+    assert "; reading: free RAM 9000 MB" in text and "; reading: free RAM 3000 MB" in text
+    assert strict.to_dict()["reading"] == strict.reading
+
+
+def test_a_disagreement_before_any_reading_row_or_with_a_failed_reading():
+    rows = ticks(t(10, 0), t(10, 30)) + [decision(t(10, 1), 1, "release"),
+                                          {"at": t(10, 2).isoformat(), "mode": "shadow", "event": "reading",
+                                           "missing": True, "probe_errors": ["cannot read the hardware: offline"]},
+                                          decision(t(10, 3), 2, "release")]
+    report = agreement.compare(rows, [], GROUPS, t(10, 30))
+    releases = by_task(report, "release")
+    assert releases[1].reading == "" and "reading:" not in agreement.render(report).split("#2")[0]
+    assert releases[2].reading == "no reading (cannot read the hardware: offline)"
+
+
 def test_a_quick_restart_relogs_decisions_without_a_new_episode_or_a_gap():
     rows = ticks(t(10, 0), t(10, 10))
     rows += [decision(t(10, 1), 1, "hold", "group agents is paused"), decision(t(10, 2), 1, "release"),

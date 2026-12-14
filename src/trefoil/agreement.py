@@ -86,6 +86,7 @@ class Item:
     group: str = ""  # the reason group a disagreement falls in
     unsafe: bool = False  # reality started it although shadow held it for a hard cap, hardware or hard limit
     why_unjudged: str = ""
+    reading: str = ""  # for a disagreement: the hardware reading shadow had in force at that moment
 
     @property
     def verdict(self) -> str:
@@ -99,7 +100,7 @@ class Item:
         return {
             "kind": self.kind, "task": self.task, "lane": self.lane, "at": to_iso(self.at), "verdict": self.verdict,
             "shadow": self.shadow, "reality": self.reality, "group": self.group, "unsafe": self.unsafe,
-            "why_unjudged": self.why_unjudged,
+            "why_unjudged": self.why_unjudged, "reading": self.reading,
         }
 
 
@@ -228,6 +229,7 @@ def compare(
     notes: list[str] = []
     ticks: set[datetime] = set()
     decisions: dict[int, list[tuple[datetime, str, tuple[str, ...], str]]] = {}
+    readings: list[tuple[datetime, Mapping[str, Any]]] = []
     unreadable = 0
     for row in records:
         if not isinstance(row, Mapping) or row.get("mode") != SHADOW:
@@ -238,6 +240,9 @@ def compare(
             unreadable += 1
             continue
         ticks.add(at)
+        if row.get("event") == "reading":
+            readings.append((at, row))
+            continue
         task = row.get("task")
         decision = row.get("decision")
         if row.get("event") or not isinstance(task, int) or isinstance(task, bool) or not isinstance(decision, str):
@@ -275,6 +280,8 @@ def compare(
                 continue
             items.append(_judge_release(task_id, task, lane or _lane(task, groups), at, window, tick_delta, now))
 
+    readings.sort(key=lambda entry: entry[0])
+    items = [_replace(item, reading=_reading_at(readings, item.at)) if item.agreed is False else item for item in items]
     items.sort(key=lambda item: (item.at, item.task, item.kind))
     return AgreementReport(
         since=since, now=now, window_minutes=window_minutes, tick_seconds=tick, tick_source=source,
@@ -415,4 +422,30 @@ def _replace(item: Item, **changes: Any) -> Item:
 
 def _item_line(item: Item) -> str:
     lane = f" [{item.lane}]" if item.lane else ""
-    return f"#{item.task}{lane} at {to_iso(item.at)}: {item.shadow}; reality: {item.reality}"
+    reading = f"; reading: {item.reading}" if item.reading else ""
+    return f"#{item.task}{lane} at {to_iso(item.at)}: {item.shadow}; reality: {item.reality}{reading}"
+
+
+def _reading_at(readings: Sequence[tuple[datetime, Mapping[str, Any]]], at: datetime) -> str:
+    """The last reading row written at or before ``at``, in words. Reading rows are written only
+    when the reading moved by a step, so the last one is the reading shadow had in force."""
+    before = [row for when, row in readings if when <= at]
+    return describe_reading(before[-1]) if before else ""
+
+
+def describe_reading(row: Mapping[str, Any]) -> str:
+    """A decision-log reading row in words: free RAM, CPU average, VRAM per GPU, probe errors."""
+    errors = [str(error) for error in row.get("probe_errors") or ()]
+    if row.get("missing"):
+        return "no reading (" + "; ".join(errors or ["no hardware reading"]) + ")"
+    parts = []
+    if isinstance(row.get("ram_free_mb"), (int, float)):
+        parts.append(f"free RAM {row['ram_free_mb']:.0f} MB")
+    cpu = row.get("cpu_avg_percent", row.get("cpu_percent"))
+    if isinstance(cpu, (int, float)):
+        parts.append(f"CPU avg {cpu:g}%")
+    for gpu in row.get("gpus") or ():
+        if isinstance(gpu, Mapping):
+            parts.append(f"GPU {gpu.get('index')} VRAM {gpu.get('vram_used_mb')}/{gpu.get('vram_total_mb')} MB")
+    parts.extend(f"probe error: {error}" for error in errors)
+    return ", ".join(parts) or "an empty reading"
