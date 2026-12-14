@@ -93,6 +93,7 @@ The project root is the directory given by `--project`, else `TREFOIL_PROJECT`, 
 | `trefoil.skills` | v1.1 | Skill lookup by name or by overlap with a brief; only front matter is read. |
 | `trefoil.quick` | v1.1 | A ready task folder from a short brief and an area template. |
 | `trefoil.cli_gov` | v1.1 | The `gov`, `quick`, `guards`, `lint`, `report`, `power`, `route`, `method` and `skills` commands. |
+| `trefoil.onboarding`, `trefoil.cli_init` | v1.1 | `trefoil init --governor`: a starter `trefoil.toml` from `pueue status --json` groups, one hardware reading and the agent CLIs on PATH. Pure functions plus a thin command; reads the queue only. |
 
 Dependency direction: `cli` -> feature modules -> (`store`, `config`). `scheduler`, `quota`, `gate`, `cards` and the crystallizer's mining code do no I/O against the state database, which keeps them unit-testable with plain values.
 
@@ -333,6 +334,7 @@ Missing evidence is a failed check, never a skipped one. The runner marks a job 
 | `trefoil mcp serve [--domain D]` / `config` | M3 | the shared MCP server (stdio), and the entry to add to a CLI's MCP settings |
 | `trefoil canary list` / `show TASK` / `run --lane L` / `score FILE` / `report` / `history` | M4 | canary analyzer |
 | `trefoil gov shadow` / `run` / `status` / `explain TASK_ID` | v1.1 | govern an external queue (`GOVERNOR.md` section 8) |
+| `trefoil init --governor [--map GROUP=LANE] [--pueue EXE] [--output FILE]` | v1.1 | write a starter governor configuration (`QUICKSTART-governor.md`) |
 | `trefoil quick BRIEF --area A --lane L --dir D` | v1.1 | a task folder from a short brief |
 | `trefoil guards list` / `test` / `proposals` / `accept NAME` | v1.1 | guards and their examples |
 | `trefoil lint BRIEF_FILE` | v1.1 | brief lint |

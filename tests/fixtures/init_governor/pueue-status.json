@@ -1,0 +1,29 @@
+{
+  "tasks": {
+    "0": {"id": 0, "created_at": "2026-01-05T09:00:00+00:00", "original_command": "codex exec --task-dir work/alpha",
+          "command": "codex exec --task-dir work/alpha", "path": "/projects/example", "envs": {}, "group": "codex",
+          "dependencies": [], "priority": 0, "label": null, "status": "Stashed"},
+    "1": {"id": 1, "created_at": "2026-01-05T09:01:00+00:00", "original_command": "codex exec --task-dir work/beta",
+          "command": "codex exec --task-dir work/beta", "path": "/projects/example", "envs": {}, "group": "codex",
+          "dependencies": [], "priority": 0, "label": null,
+          "status": {"Running": {"enqueued_at": "2026-01-05T09:01:01+00:00", "start": "2026-01-05T09:01:02+00:00"}}},
+    "2": {"id": 2, "created_at": "2026-01-05T09:02:00+00:00", "original_command": "claude -p --task-dir \"work/copy one\"",
+          "command": "claude -p --task-dir \"work/copy one\"", "path": "/projects/example", "envs": {}, "group": "writers",
+          "dependencies": [], "priority": 0, "label": null, "status": "Stashed"},
+    "3": {"id": 3, "created_at": "2026-01-05T09:03:00+00:00", "original_command": "C:\\tools\\claude.cmd -p --task-dir work/copy-two",
+          "command": "C:\\tools\\claude.cmd -p --task-dir work/copy-two", "path": "/projects/example", "envs": {}, "group": "writers",
+          "dependencies": [], "priority": 0, "label": null, "status": {"Queued": {"enqueued_at": "2026-01-05T09:03:01+00:00"}}},
+    "4": {"id": 4, "created_at": "2026-01-05T09:04:00+00:00", "original_command": "python tidy.py --task-dir work/notes",
+          "command": "python tidy.py --task-dir work/notes", "path": "/projects/example", "envs": {}, "group": "writers",
+          "dependencies": [], "priority": 0, "label": null, "status": "Stashed"},
+    "5": {"id": 5, "created_at": "2026-01-05T09:05:00+00:00", "original_command": "python render.py --task-dir work/scene",
+          "command": "python render.py --task-dir work/scene", "path": "/projects/example", "envs": {}, "group": "render-farm",
+          "dependencies": [], "priority": 0, "label": null, "status": "Stashed"}
+  },
+  "groups": {
+    "default": {"status": "Running", "parallel_tasks": 1},
+    "codex": {"status": "Running", "parallel_tasks": 2},
+    "writers": {"status": "Paused", "parallel_tasks": 1},
+    "render-farm": {"status": "Running", "parallel_tasks": 0}
+  }
+}
