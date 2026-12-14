@@ -39,6 +39,12 @@ Trefoil stores project state under .trefoil/. Opening the database creates .tref
 | `.trefoil/jobs/<job-id>/` | `prompt.md`, `stdout.txt`, `stderr.txt`, `evidence.json`, `handoff.md` |
 | `.trefoil/tools/` | crystallized tool definitions and replay cases (M3) |
 | `.trefoil/hygiene/` | last hygiene report and proposed diff (M2) |
+| `.trefoil/governor.jsonl` | governor decisions, parallel changes, errors and finished-task outcomes (v1.1) |
+| `.trefoil/governor_seen.json` | finished external tasks whose outcome was already handled |
+| `.trefoil/routing.jsonl` | routing outcomes per lane and category: passed, failed, declined, punted, limit |
+| `.trefoil/proposals/` | draft guards from repeated unknown failures; `accepted/` keeps accepted ones |
+| `.trefoil/power.json`, `power.jsonl` | full power state and its start, stop and end log |
+| `.trefoil/reports/` | owner reports (Markdown and JSON); `report_state.json` holds the last report time |
 
 The project root is the directory given by `--project`, else `TREFOIL_PROJECT`, else the nearest parent of the current directory that holds `trefoil.toml`, else the current directory.
 
@@ -67,6 +73,25 @@ The project root is the directory given by `--project`, else `TREFOIL_PROJECT`, 
 | `trefoil.cli_tools` | M3 | The `crystallize`, `tools` and `mcp` commands, kept out of `cli.py` to keep it readable. |
 | `trefoil.canary` | M4 | Package: `tasks` (three tasks, each a prompt, an answer schema and a seeded simulator), `stats` (bootstrap intervals, the regression rule), `analyzer` (scoring, per-model history, report). |
 | `trefoil.cli_canary` | M4 | The `canary` commands. |
+| `trefoil.executors` | v1.1 | Pueue client: status parsing, a task's log, and release commands only (`enqueue`, `start`, `stash`, `parallel`, `add --stashed`). No pause, kill or remove. |
+| `trefoil.locks` | v1.1 | Reads lock files in three formats (`pid\|owner\|iso`, `owner HH:MM`, a directory with an owner file). Never writes or removes one. |
+| `trefoil.resources` | v1.1 | Declared demands (slots, locks, RAM, VRAM, GPU), capacities and `fits`/`check` against running and warming tasks. |
+| `trefoil.governor` | v1.1 | Task profiles, the decision tick, finished-task outcomes, lane holds and the decision log. |
+| `trefoil.wiring` | v1.1 | Connects guards, effort/planner/power, failures and routing to the governor (`build_governor`), and composes the owner's report. |
+| `trefoil.effort` | v1.1 | Effort tiers with reasons, owner caps (dated or not), streak check, tier-to-model per lane, fallback check. |
+| `trefoil.planner` | v1.1 | Tier and queue order per job from quota left and full power; "use it" suggestions before a reset. |
+| `trefoil.power` | v1.1 | Full power: typed confirmation, logged, ends by itself; never lifts an owner cap. |
+| `trefoil.guards` | v1.1 | Built-in and declarative guards, each with pass and fail examples; proposals and acceptance. |
+| `trefoil.failures` | v1.1 | Failure classes and handling, decline and punt detection, guard proposals from repeated unknown failures. |
+| `trefoil.seats` | v1.1 | Seat-to-lane map, brief templates, `render`, the hard-limits block and the authorization line. |
+| `trefoil.brieflint` | v1.1 | Brief lint (rules in `seats/LINT.md`). |
+| `trefoil.preflight` | v1.1 | The executor's `PREFLIGHT.md` and its gate. |
+| `trefoil.routing` | v1.1 | Outcome log, `next_lane`, `route`; hard limits block a card in every lane. |
+| `trefoil.report` | v1.1 | The owner's report, the idle-lane watchdog and report delivery. |
+| `trefoil.methods` | v1.1 | Production method choice for 3D assets and video from hardware ceilings. |
+| `trefoil.skills` | v1.1 | Skill lookup by name or by overlap with a brief; only front matter is read. |
+| `trefoil.quick` | v1.1 | A ready task folder from a short brief and an area template. |
+| `trefoil.cli_gov` | v1.1 | The `gov`, `quick`, `guards`, `lint`, `report`, `power`, `route`, `method` and `skills` commands. |
 
 Dependency direction: `cli` -> feature modules -> (`store`, `config`). `scheduler`, `quota`, `gate`, `cards` and the crystallizer's mining code do no I/O against the state database, which keeps them unit-testable with plain values.
 
@@ -173,7 +198,7 @@ Built-in lanes `claude`, `codex` and `gemini` exist without configuration (adapt
 
 `[hardware] gpu_probe` picks how GPUs are read: NVML (default), the driver's `nvidia-smi` command, or `none` to skip GPU checks with a note.
 
-Top-level tables owned by other modules are accepted here and read by their module with `load_extension_table(root, name)`: `hygiene`, `map`, `crystallizer`, `canary`, and for governor mode `governor`, `resources`, `effort`, `guards`, `seats`, `policy`, `routing`, `report`, `methods`, `skills`.
+Top-level tables owned by other modules are accepted here and read by their module with `load_extension_table(root, name)`: `hygiene`, `map`, `crystallizer`, `canary`, and for governor mode `governor`, `resources`, `effort`, `guards`, `seats`, `policy`, `routing`, `report`, `methods`, `skills`, `quick`. `docs/examples/governor.toml` shows every governor-mode key with a comment.
 
 ## 5. State and queue (`trefoil.store`, `trefoil.jobqueue`)
 
@@ -306,6 +331,13 @@ Missing evidence is a failed check, never a skipped one. The runner marks a job 
 | `trefoil tools list` / `show` / `approve` / `disable` / `retire` / `review` | M3 | registry and approval flow |
 | `trefoil mcp serve [--domain D]` / `config` | M3 | the shared MCP server (stdio), and the entry to add to a CLI's MCP settings |
 | `trefoil canary list` / `show TASK` / `run --lane L` / `score FILE` / `report` / `history` | M4 | canary analyzer |
+| `trefoil gov shadow` / `run` / `status` / `explain TASK_ID` | v1.1 | govern an external queue (`GOVERNOR.md` section 8) |
+| `trefoil quick BRIEF --area A --lane L --dir D` | v1.1 | a task folder from a short brief |
+| `trefoil guards list` / `test` / `proposals` / `accept NAME` | v1.1 | guards and their examples |
+| `trefoil lint BRIEF_FILE` | v1.1 | brief lint |
+| `trefoil report` | v1.1 | the owner's report |
+| `trefoil power full --until T --confirm PHRASE` / `off` / `status` | v1.1 | full power |
+| `trefoil route explain CATEGORY` / `method suggest KIND` / `skills suggest BRIEF` | v1.1 | routing, method and skill advice |
 
 Exit 0 indicates success. Exit 1 indicates failed work or a finding. Exit 2 indicates invalid input. The worker exits 3 when work remains held and it started no jobs.
 

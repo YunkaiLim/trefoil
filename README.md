@@ -81,6 +81,33 @@ A quota window's `budget_minutes` is your own time throttle. It cannot tell you 
 
 [Design and configuration](docs/DESIGN.md) · [Requirements](docs/REQUIREMENTS.md) · [MIT license](LICENSE)
 
+## Govern an existing pueue queue
+
+Governor mode lets Trefoil decide when the tasks of a running [pueue](https://github.com/Nukesor/pueue) queue may start, without owning their processes. It reads `pueue status --json` and releases a task with `pueue enqueue` or `pueue start`. It never pauses, kills or restarts a task. Map the queue groups you want governed to lanes, then start in shadow mode, which logs every decision and releases nothing:
+
+```toml
+[lanes.codex]
+max_parallel = 2              # the lane cap; run mode sets the group's parallel to it
+
+[governor.groups]
+agents = "codex"              # pueue group -> lane
+
+[hardware.thresholds]
+ram_free_mb_min = 8192        # absolute limits: no new start below 8 GB free RAM
+cpu_percent = 0
+cpu_avg_percent_max = 85      # averaged over several readings
+```
+
+```sh
+uv run trefoil gov shadow --once          # what would be released, held or skipped, and why
+uv run trefoil gov explain 12             # one task: profile, effort, guards, decision
+uv run trefoil gov status                 # the last decision per task
+uv run trefoil gov run --interval 30      # release for real, one tick every 30 s
+uv run trefoil report                     # finished, held, failed, idle lanes and quota left
+```
+
+The task folder comes from the command line (`--task-dir DIR` by default). Its brief (`TASK.md`), `EFFORT.txt` and `RESOURCES.txt` say what the task needs. New work should be added stashed (`pueue add --stashed`), so the queue cannot start more than the governor admitted. A task without `EFFORT.txt` gets a tier from the planner, with its reasons; run mode writes it to `EFFORT.txt` before the release. The built-in guards apply to governed tasks too: a brief without a time box, for example, is skipped until it has one. Read [the governor design](docs/GOVERNOR.md) and the [commented example configuration](docs/examples/governor.toml) before the first `gov run`.
+
 ## Check a rules folder
 
 Use this in trefoil.toml to replace the default file list.

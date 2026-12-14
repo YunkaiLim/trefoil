@@ -98,3 +98,68 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 
 **Proposal.** Confirm or replace the two added tasks, and say whether the model identifier should be read from the CLI's own output where the CLI offers it.
 
+
+## P13. Readings the guards module took (v1.1)
+
+**Observed.** The governor-mode brief left these open.
+
+**What was done meanwhile.**
+1. Approval files are `ROUND_OK.txt`, `RESTART_OK.txt`, `PREMIUM_OK.txt`, `FAILOVER_OK.txt` and `PUBLIC_OK.txt` (`guards.APPROVAL_FILES`). A guard sees only the folder listing, so it cannot tell who wrote the file.
+2. A restart is two `cancel` events of the same goal (or folder family) inside 24 hours. A failed run that is retried is not a restart.
+3. The round number comes from `profile.round`, the folder name (`_r3`, `round-3`) or the brief (`Round: 3`). The card field `rounds` is a limit inside one job, not the package round.
+4. `max`, `ultra` and `persistent` need `PREMIUM_OK.txt` by default; premium models are empty by default.
+5. After a clean exit only the final answer is searched (declines, punts, and a short answer that is itself a quota or filter message).
+6. Pushing a branch is not a public action by default; a project can add a `brief_regex` rule.
+
+**Proposal.** Confirm or replace each reading. For 1, either keep approval file names out of every lane's write list, or require the file to predate the task's release.
+
+## P14. Readings the seats, lint and routing modules took (v1.1)
+
+**What was done meanwhile.**
+1. A lane's own refusal with no class, or with class `fit` or `capacity`, is rerouted. A `hard-limit` decline, or a match on a `[policy]` pattern, blocks the card in every lane, including a hard limit a lane claims that `[policy]` does not list, until the owner revises the card or the limits.
+2. An answer that shows a technical limit with evidence is recorded as `limit`: that lane is not asked again for the card, but it does not count as a decline.
+3. The routing score is `(passed + 1) / (runs + 2)` over the last `recent` outcomes (default 20) per lane and category; an untried lane scores 0.5; ties go to more runs, then the earlier candidate.
+4. The hard-limits block is always appended; with no limits it says so in one line.
+5. Lint rule TF01 skips paths in Done, Report, Time box and Before-you-start sections, write targets, the `seats/` protocol files and known outputs. An absolute path outside the root is a warning.
+6. The blocker file is `NEEDS_LEAD.md`; "lead" means the commander seat.
+7. Rules BL04, BL12, BL16, BL17, BL20, BL30 and BL36 need data outside the brief and are left to review (`seats/LINT.md` says why).
+8. "Standing decision contradicted" is not built: it needs a log of standing decisions (key to value) and card fields to compare, for example a `[seats.decisions]` table checked by a lint rule that cites the decision id.
+
+**Proposal.** Confirm or replace each reading, and decide whether item 8 is wanted.
+
+## P15. Governor-mode readings taken at integration
+
+**What was done meanwhile.**
+1. On the governor's very first run, tasks that have already finished are only marked as seen. Old failures do not hold lanes or write proposals.
+2. A clean exit of an external task counts as `passed` for routing, because governor mode has no gate evidence of its own. Quota, cancellation, lock waits, network errors and content filters are not routing outcomes.
+3. Guards judge an external task at its submission time (history before it, `now` = its creation time), so a verdict does not change from tick to tick.
+4. In run mode the planner's tier is written to `EFFORT.txt` before the release; shadow mode only reports it.
+5. A quota failure holds the lane until its window ends, else its `cooldown_minutes`, else 15 minutes, the same rule as the built-in worker. The reset time a vendor prints is shown, not parsed.
+
+**Proposal.** Confirm these, or say which ones to change. Item 2 in particular could instead require a done marker (`DONE.txt` newer than the start) before a run counts as passed.
+
+## P16. The instant CPU threshold next to the average
+
+**Observed.** `cpu_percent` (default 90) still checks the latest single sample next to `cpu_avg_percent_max`, so one spike can hold a release. D34 says one sample is noise.
+
+**What was done meanwhile.** Nothing changed; the example configuration sets `cpu_percent = 0` and uses the average.
+
+**Proposal.** Make the governor compare the average only when `cpu_avg_percent_max` is set, or change the default of `cpu_percent` to 0.
+
+## P17. Write roots for sandboxed lanes, and empty outputs
+
+**Observed.** Some agent sandboxes can write only inside the job's own folder. A brief that asks such a lane to write elsewhere ends with "done" and a request for a person to copy files. Separately, a job can write its done marker and leave its declared output folder empty.
+
+**Proposal.** A lane option `writable_roots` (default for sandboxed lanes: the job folder), a guard `write-target-outside-sandbox` that refuses a card whose outputs are outside those roots unless it declares an `install` mapping (`[{from, to}]`, applied by Trefoil after the gate, copying with a backup, logged), and a gate check `outputs_non_empty` so that a done marker with an empty output folder is `needs-work`.
+
+## P18. Make quota last until a date, and cap premium work per lane
+
+**Observed.** The owner sometimes needs a lane's balance to last several days, and wants at most a few jobs at a premium tier at once. The planner sees only the current window, and no cap counts premium jobs.
+
+**Proposal.** A lane option `quota_must_last_until` (ISO time) with a longer-term balance per lane (remaining minutes and burn rate), from which the planner lowers non-critical tiers when the burn rate would empty it early; and `[effort.lanes.<lane>] max_parallel_premium`, checked in `scheduler.cap_reasons` with `effort.resolve_model(...).premium` for each running job.
+
+## P19. Use the v1.1 modules in the built-in worker
+
+**Observed.** Governor mode uses effort, guards, failures and routing; `trefoil submit` and `trefoil run` do not yet.
+
+**Proposal.** At submit: choose a missing tier with `effort.tier` and store its reasons, refuse on `effort.effort_problems`, `effort.streak_check` and `effort.fallback_check`, evaluate guards, lint seat briefs, and refuse a card `routing.blocking_limit` blocks. At claim: `effort.resolve_model` (hold without the approval file), and `FullPower.effective_effort`. After a run: `failures.classify` instead of substring matching (the default exhaustion list holds a bare `429`), routing outcomes after the gate, and the executor's preflight check. Optional card fields `allowed_writes`, `same_effort_reason`, `why`, `origin`, `owner_request`, `subject`, `kind` and `siblings` would let cards carry what governor mode reads from front matter.
