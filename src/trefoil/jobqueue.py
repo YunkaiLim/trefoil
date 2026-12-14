@@ -17,14 +17,16 @@ from trefoil.procs import ProcessIdentity
 from trefoil.store import open_db, transaction
 from trefoil.timeutil import Clock, from_iso, to_iso, utcnow
 
+CANCELLED = "cancelled"
+STOPPING = "cancellation requested"
 AWAITING = "awaiting-approval"
 QUEUED = "queued"
 RUNNING = "running"
 DONE = "done"
 NEEDS_WORK = "needs-work"
 FAILED = "failed"
-STATES = (AWAITING, QUEUED, RUNNING, DONE, NEEDS_WORK, FAILED)
-FINAL_STATES = (DONE, NEEDS_WORK, FAILED)
+STATES = (AWAITING, QUEUED, RUNNING, DONE, NEEDS_WORK, FAILED, CANCELLED)
+FINAL_STATES = (DONE, NEEDS_WORK, FAILED, CANCELLED)
 
 
 class InvalidTransition(ValueError):
@@ -121,6 +123,33 @@ class JobQueue:
             )
             return _job(conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
 
+    def cancel(self, prefix: str) -> Job:
+        with open_db(self._db_path) as conn, transaction(conn):
+            job = _job(_require(conn, prefix))
+            if job.state == RUNNING:
+                # Only the worker holding the Popen may signal this process.
+                conn.execute("UPDATE jobs SET hold_reason=? WHERE id=?", (STOPPING, job.id))
+            elif job.state in (QUEUED, AWAITING):
+                conn.execute("UPDATE jobs SET state=?, finished_at=?, hold_reason='' WHERE id=?",
+                             (CANCELLED, to_iso(self._clock()), job.id))
+            else:
+                raise InvalidTransition(f"{job.id} already finished")
+            return _job(_require(conn, job.id))
+
+    def retry(self, prefix: str, requires_approval: bool) -> Job:
+        with open_db(self._db_path) as conn, transaction(conn):
+            job = _job(_require(conn, prefix))
+            if job.state not in (FAILED, NEEDS_WORK, CANCELLED):
+                raise InvalidTransition(f"{job.id} cannot retry from {job.state}")
+            conn.execute("DELETE FROM approvals WHERE job_id=?", (job.id,))
+            conn.execute(
+                "UPDATE jobs SET state=?, started_at=NULL, finished_at=NULL, heartbeat_at=NULL,"
+                " worker_pid=NULL, worker_started=NULL, child_pid=NULL, child_started=NULL,"
+                " result_json=NULL, evidence_json=NULL, start_commit=NULL, hold_reason='' WHERE id=?",
+                (AWAITING if requires_approval else QUEUED, job.id),
+            )
+            return _job(_require(conn, job.id))
+
     def approve(self, prefix: str) -> Job:
         with open_db(self._db_path) as conn, transaction(conn):
             job = _job(_require(conn, prefix))
@@ -132,7 +161,7 @@ class JobQueue:
 
     def claim_next(self, decide: Callable[[Job, QueueFacts], Verdict], worker: ProcessIdentity,
                    approval_lanes: Sequence[str] = ()) -> Job | None:
-        """Start the first queued job the scheduler admits, in submit order.
+        """Start the first queued job the scheduler admits, in descending priority then submit order.
 
         Jobs that are not admitted get their hold reason stored and do not block
         jobs behind them. Limits are judged inside the transaction, against the
@@ -150,7 +179,7 @@ class JobQueue:
                 finished_runs=lambda lane, since: _finished_runs(conn, lane, since),
             )
             holds = _holds(conn, self._clock())
-            for job in facts.queued:
+            for job in sorted(facts.queued, key=lambda j: (-j.card.priority, j.seq)):
                 if job.lane in holds:
                     verdict = Verdict(False, _out_message(job.lane, holds[job.lane]))
                 else:
@@ -217,6 +246,14 @@ class JobQueue:
             )
             return _job(_require(conn, job_id))
 
+    def inspect_usage(self, compute):
+        with open_db(self._db_path) as conn:
+            conn.execute("BEGIN")
+            return compute(QueueFacts(
+                running=_jobs(conn, "SELECT * FROM jobs WHERE state=?", (RUNNING,)), queued=[],
+                finished_runs=lambda lane, since: _finished_runs(conn, lane, since),
+            ))
+
     def holds(self) -> dict[str, datetime]:
         with open_db(self._db_path) as conn:
             return _holds(conn, self._clock())
@@ -260,7 +297,11 @@ class JobQueue:
                         Recovery(job.id, "orphaned", f"its worker is gone but agent process {job.child.pid} is still running")
                     )
                     continue
-                if job.attempts >= max_attempts:
+                if job.hold_reason == STOPPING:
+                    conn.execute("UPDATE jobs SET state=?, finished_at=?, hold_reason='' WHERE id=?",
+                                 (CANCELLED, to_iso(self._clock()), job.id))
+                    notes.append(Recovery(job.id, CANCELLED, STOPPING))
+                elif job.attempts >= max_attempts:
                     detail = f"worker exited during attempt {job.attempts} of {max_attempts}"
                     conn.execute(
                         "UPDATE jobs SET state = ?, finished_at = ?, result_json = ? WHERE id = ?",

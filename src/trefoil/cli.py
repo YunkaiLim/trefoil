@@ -19,7 +19,7 @@ from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.hardware import HardwareBackend, SystemBackend
 from trefoil.jobqueue import AWAITING, InvalidTransition, DONE, FAILED, FINAL_STATES, NEEDS_WORK, QUEUED, RUNNING, Job, JobNotFound, JobQueue
 from trefoil.procs import is_alive
-from trefoil.runner import Worker
+from trefoil.runner import Worker, lane_usage
 from trefoil.timeutil import Clock, describe_age, to_iso, utcnow
 
 
@@ -53,10 +53,10 @@ class _Context:
         self.queue = JobQueue(self.config.db_path, clock=services.clock)
 
     def say(self, text: str = "") -> None:
-        print(text, file=self.out)
+        print(text, file=self.out, flush=True)
 
     def complain(self, text: str) -> None:
-        print(text, file=self.err)
+        print(text, file=self.err, flush=True)
 
     def confirm(self, question: str) -> bool:
         return (self.services.confirm or _ask_on_terminal)(question)
@@ -71,6 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
     submit = commands.add_parser("submit", help="validate task cards and queue them")
     submit.add_argument("cards", nargs="+", metavar="CARD", help="task card file")
     submit.set_defaults(handler=_submit)
+
+    for action in ("cancel", "retry"):
+        control = commands.add_parser(action, help=f"{action} a job by id")
+        control.add_argument("job")
+        control.set_defaults(handler=_control)
 
     approve = commands.add_parser("approve", help="release a job waiting for lane approval")
     approve.add_argument("job")
@@ -151,6 +156,19 @@ def main(argv: Sequence[str] | None = None, services: Services | None = None) ->
 # -- submit ---------------------------------------------------------------
 
 
+def _control(ctx: _Context) -> int:
+    job = ctx.queue.get(ctx.args.job)
+    if ctx.args.command == "cancel":
+        changed = ctx.queue.cancel(job.id)
+    else:
+        lane = ctx.config.lane(job.lane)
+        if lane is None:
+            raise InvalidTransition(f"unknown lane {job.lane}")
+        changed = ctx.queue.retry(job.id, lane.requires_approval)
+    ctx.say(f"{changed.id} {changed.state} {changed.hold_reason}".strip())
+    return EXIT_OK
+
+
 def _approve(ctx: _Context) -> int:
     job = ctx.queue.approve(ctx.args.job)
     ctx.say(f"approved {job.id} for lane {job.lane}")
@@ -228,9 +246,16 @@ def _status(ctx: _Context) -> int:
     jobs = ctx.queue.list() if ctx.config.db_path.exists() else []
     now = ctx.services.clock()
     holds = ctx.queue.holds() if jobs else {}
+    states = ctx.queue.inspect_usage(lambda f: lane_usage(ctx.config, f, now, {})) if any(
+        lane.quota for lane in ctx.config.lanes.values()) else {}
+    quotas = {k: {"remaining_minutes": v.remaining_minutes, "reset": to_iso(v.window_end)}
+              for k, v in states.items()}
     if ctx.args.json:
-        ctx.say(json.dumps({"holds": {k: to_iso(v) for k, v in holds.items()}, "jobs": [_job_dict(job) for job in jobs], "limits": _limit_usage(ctx.config, jobs)}, indent=2))
+        ctx.say(json.dumps({"quotas": quotas, "holds": {k: to_iso(v) for k, v in holds.items()}, "jobs": [_job_dict(job) for job in jobs], "limits": _limit_usage(ctx.config, jobs)}, indent=2))
         return EXIT_OK
+    for name, state in states.items():
+        ctx.say(f"lane {name}: {state.remaining_minutes:g} of {state.budget_minutes:g} min left "
+                f"(resets {state.window_end.isoformat(timespec='minutes')})")
     for lane, until in holds.items():
         ctx.say(f"lane {lane} out until {until:%H:%M} UTC")
     if not jobs:
@@ -268,6 +293,8 @@ def _note(job: Job, now) -> str:
     if job.state == QUEUED:
         return f"held: {job.hold_reason}" if job.hold_reason else "waiting for `trefoil run`"
     if job.state == RUNNING:
+        if job.hold_reason:
+            return job.hold_reason
         age = describe_age((now - job.started_at).total_seconds()) if job.started_at else "?"
         if not is_alive(job.worker):
             if job.child is not None and is_alive(job.child):
@@ -299,6 +326,7 @@ def _job_dict(job: Job) -> dict:
         "id": job.id,
         "state": job.state,
         "goal": job.card.goal,
+        "priority": job.card.priority,
         "lane": job.lane,
         "role": job.role,
         "task_type": job.task_type,
@@ -334,8 +362,13 @@ def make_worker(ctx: _Context) -> Worker:
         backend=ctx.services.backend(ctx.config),
         adapters=ctx.services.adapters(ctx.config),
         clock=ctx.services.clock,
-        log=ctx.say,
+        log=lambda line: _log(ctx, line),
     )
+
+
+def _log(ctx, message):
+    for line in message.splitlines():
+        ctx.say(f"[{to_iso(ctx.services.clock())}] {line}")
 
 
 def _run(ctx: _Context) -> int:
@@ -347,14 +380,14 @@ def _run(ctx: _Context) -> int:
     for state in summary.finished.values():
         counts[state] = counts.get(state, 0) + 1
     if summary.finished:
-        ctx.say("Finished: " + ", ".join(f"{count} {state}" for state, count in sorted(counts.items())))
+        _log(ctx, "Finished: " + ", ".join(f"{count} {state}" for state, count in sorted(counts.items())))
     elif not summary.held:
-        ctx.say("Nothing to run: the queue has no waiting jobs.")
+        _log(ctx, "Nothing to run: the queue has no waiting jobs.")
     for job_id, reason in summary.held:
-        ctx.say(f"still queued {job_id}: {reason or 'not considered yet'}")
+        _log(ctx, f"still queued {job_id}: {reason or 'not considered yet'}")
     if any(state in (NEEDS_WORK, FAILED) for state in summary.finished.values()):
         return EXIT_PROBLEMS
-    return EXIT_OK
+    return 3 if summary.held and not summary.started else EXIT_OK
 
 
 # -- doctor -------------------------------------------------------------------

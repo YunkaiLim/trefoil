@@ -420,3 +420,13 @@ def test_account_parallel_limit_across_lanes(root):
     for name in ("codex", "claude"):
         queue.submit(make_card(lane=name), role="r")
     assert worker.claim() and not worker.claim()
+
+
+def test_running_cancel_is_seen_only_by_the_owning_worker(config):
+    def running(req):
+        queue.cancel(job.id)
+        assert req.cancel.is_set()
+        return RunResult(exit_code=None, cancelled=True)
+    worker, queue, _ = worker_for(config, {"claude": FakeAdapter("claude", running)})
+    job = queue.submit(make_card(), role="r")
+    assert worker.run().finished == {job.id: "cancelled"}

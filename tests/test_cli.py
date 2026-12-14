@@ -165,7 +165,7 @@ def test_run_says_why_a_job_is_still_queued(root):
     cli = Cli(root, reading=hot)
     cli("submit", cli.card(resource_class="gpu-heavy"))
     code, out, _ = cli("run")
-    assert code == EXIT_OK
+    assert code == 3
     assert "still queued" in out and "GPU 0 at 91 C is over the 85 C threshold" in out
     assert "held: GPU 0 at 91 C" in cli("status")[1]
 
@@ -228,3 +228,19 @@ def test_e4_ignore_waits_for_approval_and_disabled_lane_stays_idle(cli, root):
     assert "disabled" in cli("run")[1] and not cli.adapters["claude"].requests
     conf.write_text("[lanes.claude]\nrequires_approval=true\n")
     assert "1 done" in cli("run")[1]
+
+
+def test_cancel_retry_priority_and_quota(cli, root):
+    (root / "trefoil.toml").write_text("[lanes.claude.quota]\nwindow_minutes=300\n"
+        "budget_minutes=60\nanchor=2026-01-01T00:00:00Z\n")
+    cli("submit", cli.card(), cli.card("high.md", extra="priority: 3"))
+    low, high = json.loads(cli("status", "--json")[1])["jobs"]
+    assert cli("cancel", high["id"])[0] == 0
+    assert cli("retry", high["id"])[0] == 0
+    assert cli("retry", high["id"])[0] == 2
+    code, log, _ = cli("run", "--max-jobs", "1")
+    assert code == 0 and high["id"] in log.splitlines()[0]
+    assert all(line.startswith("[") and "+00:00]" in line for line in log.splitlines())
+    assert "min left (resets" in cli("status")[1]
+    assert "claude" in json.loads(cli("status", "--json")[1])["quotas"]
+    assert "one lane" in cli("submit", cli.card(lane="[claude, codex]"))[2]

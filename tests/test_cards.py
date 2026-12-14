@@ -79,7 +79,7 @@ def test_windows_line_endings_and_bom_are_accepted():
         (card_text(goal="''"), "goal is required"),
         (card_text(lane="''"), "lane is required"),
         (card_text(resource_class="huge"), "resource_class is required and must be one of"),
-        (card_text(extra="priority: high"), "unknown key 'priority'"),
+        (card_text(extra="priority: high"), "priority must be an integer"),
         (card_text(extra="quota: {max_minutes: -1}"), "quota.max_minutes must be a positive number"),
         (card_text(extra="quota: {max_turns: 1.5}"), "quota.max_turns must be a positive whole number"),
         (card_text(extra="quota: {window_policy: later}"), "quota.window_policy must be one of"),

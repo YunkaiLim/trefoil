@@ -17,7 +17,7 @@ from trefoil.config import Config, ConfigError, load_extension_table
 from trefoil.gate import GateContext, GateResult, evaluate
 from trefoil.gitutil import head_commit
 from trefoil.hardware.base import HardwareBackend, HardwareReading
-from trefoil.jobqueue import AWAITING, DONE, FAILED, NEEDS_WORK, QUEUED, Job, JobQueue, QueueFacts, Verdict
+from trefoil.jobqueue import AWAITING, CANCELLED, STOPPING, DONE, FAILED, NEEDS_WORK, QUEUED, Job, JobQueue, QueueFacts, Verdict
 from trefoil.procs import ProcessIdentity, is_alive
 from trefoil.prompts import build_prompt
 from trefoil.quota import QuotaState, estimate_minutes, overlap_minutes, window_bounds
@@ -39,6 +39,17 @@ class RunSummary:
     @property
     def all_done(self) -> bool:
         return all(state == DONE for state in self.finished.values())
+
+
+class _Cancellation(threading.Event):
+    """The adapter polls this in its own worker, never from the cancel command."""
+
+    def __init__(self, stop, queue, job_id):
+        super().__init__()
+        self.stop, self.queue, self.job_id = stop, queue, job_id
+
+    def is_set(self):
+        return self.stop.is_set() or self.queue.get(self.job_id).hold_reason == STOPPING
 
 
 class Worker:
@@ -180,39 +191,7 @@ class Worker:
 
     def _snapshot(self, facts: QueueFacts, reading: HardwareReading, usage: Mapping[str, float]) -> Snapshot:
         now = self._clock()
-        states: dict[str, QuotaState] = {}
-        for name, lane in self.config.lanes.items():
-            if lane.quota is None:
-                continue
-            start, end = window_bounds(lane.quota, now)
-            running_left = 0.0
-            running_total = 0.0
-            for job in facts.running:
-                if job.lane != name or job.started_at is None or job.card.quota.window_policy == "ignore":
-                    continue
-                estimate = estimate_minutes(job.card.quota, lane)
-                elapsed = overlap_minutes(job.started_at, now, start, end)
-                running_total += max(elapsed, estimate)
-                running_left += max(0.0, estimate - elapsed)
-            if name in usage:
-                used = usage[name] * lane.quota.budget_minutes + running_left
-                source = "cli"
-            else:
-                finished = sum(
-                    overlap_minutes(begin, finish, start, end) for begin, finish in facts.finished_runs(name, start)
-                )
-                used = finished + running_total
-                source = "trefoil"
-            states[name] = QuotaState(
-                lane=name,
-                window_start=start,
-                window_end=end,
-                budget_minutes=lane.quota.budget_minutes,
-                used_minutes=used,
-                backfill_minutes=lane.quota.backfill_minutes,
-                source=source,
-            )
-
+        states = lane_usage(self.config, facts, now, usage)
         normal_waiting: dict[str, bool] = {}
         for job in facts.queued:
             if job.card.quota.window_policy != "normal":
@@ -268,9 +247,12 @@ class Worker:
             timeout_s=job.card.quota.max_minutes * 60.0 if job.card.quota.max_minutes is not None else None,
             max_turns=job.card.quota.max_turns,
             model=lane.model,
-            cancel=cancel,
+            cancel=_Cancellation(cancel, self.queue, job.id),
         )
         result = adapter.run(request, on_spawn=lambda pid: self._note_child(job.id, pid))
+        if self.queue.get(job.id).hold_reason == STOPPING:
+            self._finish(job, CANCELLED, {"error": "cancelled by user"}, None)
+            return CANCELLED
         if result.cancelled:
             self.queue.release(job.id, "interrupted: the worker was stopped; it will run again")
             return RELEASED
@@ -407,3 +389,40 @@ class Worker:
         following = self.queue.submit(card, role=card.role or lane.role, card_path=shown, handoff_from=job.id,
                                       requires_approval=lane.requires_approval)
         self._log(f"{job.id} handed off to {following.id}: {card.goal}")
+
+
+def lane_usage(config, facts, now, usage):
+    states: dict[str, QuotaState] = {}
+    for name, lane in config.lanes.items():
+        if lane.quota is None:
+            continue
+        start, end = window_bounds(lane.quota, now)
+        running_left = 0.0
+        running_total = 0.0
+        for job in facts.running:
+            if job.lane != name or job.started_at is None or job.card.quota.window_policy == "ignore":
+                continue
+            estimate = estimate_minutes(job.card.quota, lane)
+            elapsed = overlap_minutes(job.started_at, now, start, end)
+            running_total += max(elapsed, estimate)
+            running_left += max(0.0, estimate - elapsed)
+        if name in usage:
+            used = usage[name] * lane.quota.budget_minutes + running_left
+            source = "cli"
+        else:
+            finished = sum(
+                overlap_minutes(begin, finish, start, end) for begin, finish in facts.finished_runs(name, start)
+            )
+            used = finished + running_total
+            source = "trefoil"
+        states[name] = QuotaState(
+            lane=name,
+            window_start=start,
+            window_end=end,
+            budget_minutes=lane.quota.budget_minutes,
+            used_minutes=used,
+            backfill_minutes=lane.quota.backfill_minutes,
+            source=source,
+        )
+
+    return states

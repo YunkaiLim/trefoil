@@ -19,6 +19,7 @@ DEFAULT_COMMAND_TIMEOUT_S = 600.0
 
 _CARD_KEYS = {
     "goal",
+    "priority",
     "lane",
     "role",
     "task_type",
@@ -88,10 +89,12 @@ class TaskCard:
     handoff_to: str | None = None
     body: str = ""
     source: str = ""
+    priority: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "goal": self.goal,
+            "priority": self.priority,
             "lane": self.lane,
             "role": self.role,
             "task_type": self.task_type,
@@ -113,6 +116,7 @@ class TaskCard:
         quota = data.get("quota") or {}
         return cls(
             goal=data["goal"],
+            priority=data.get("priority", 0),
             lane=data["lane"],
             role=data.get("role"),
             task_type=data.get("task_type", DEFAULT_TASK_TYPE),
@@ -165,6 +169,9 @@ def parse_card(text: str, source: str = "<card>") -> TaskCard:
         if key not in _CARD_KEYS:
             problems.append(f"unknown key {key!r}")
 
+    priority = meta.get("priority", 0)
+    if type(priority) is not int:
+        problems.append("priority must be an integer")
     goal = meta.get("goal")
     if not isinstance(goal, str) or not goal.strip():
         problems.append("goal is required and must be text")
@@ -197,7 +204,7 @@ def parse_card(text: str, source: str = "<card>") -> TaskCard:
     if problems:
         raise CardError(source, problems)
     return TaskCard(
-        goal=goal.strip(),
+        goal=goal.strip(), priority=priority,
         lane=lane,
         role=role,
         task_type=task_type.strip(),
@@ -212,6 +219,9 @@ def parse_card(text: str, source: str = "<card>") -> TaskCard:
 
 
 def _parse_lane(lane: Any, role: Any, problems: list[str]) -> tuple[str, str | None]:
+    if isinstance(lane, list):
+        problems.append("lane must name one lane, not a list")
+        return "", None
     if isinstance(lane, dict):
         extra = set(lane) - {"name", "role"}
         if extra:
