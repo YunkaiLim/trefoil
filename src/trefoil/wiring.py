@@ -40,6 +40,9 @@ from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, ExternalTask
 from trefoil.governor import (
     FAILED,
     FINISHED,
+    LOG_FILE,
+    RELEASE,
+    RUN,
     SHADOW,
     GovernorSettings,
     GovernorSnapshot,
@@ -53,18 +56,21 @@ from trefoil.governor import (
 from trefoil.governor import profile as profile_task
 from trefoil.seats import AUTHORIZATION_LABEL
 from trefoil.guards import GuardSet, HistoryEvent, load_guards
+from trefoil.guards import evaluate as evaluate_guards
 from trefoil.hardware.base import HardwareBackend
 from trefoil.jobqueue import JobQueue
 from trefoil.power import FullPower
 from trefoil.quota import QuotaState, window_bounds
 from trefoil.report import Report, ReportSettings, TaskSummary, build_report
-from trefoil.timeutil import Clock, to_iso, utcnow
+from trefoil.timeutil import Clock, from_iso, to_iso, utcnow
 
 LISTING_LIMIT = 2000  # entries of a task folder listing handed to the guards
 LISTING_DEPTH = 4
 RECORD_FILES = MappingProxyType({"review": "REVIEW.json", "manifest": "MANIFEST.json"})  # guard records in a task folder
 ALLOWED_WRITES_FILE = "ALLOWED_WRITES.txt"
 LOG_READ_LIMIT = 8 * 1024 * 1024  # bytes of the decision log a report reads (the newest part)
+STREAK_READ_LIMIT = 2 * 1024 * 1024  # bytes of the decision log read for the release-time effort streak
+STREAK_GUARD = "effort-streak"
 _READ_LIMIT = 256 * 1024
 _SKIP_DIRS = {".git", ".trefoil", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"}
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
@@ -98,6 +104,7 @@ def guard_evaluator(
     rules: EffortRules | None = None,
     settings: GovernorSettings | None = None,
     policy: routing.RoutingPolicy | None = None,
+    log_path: Path | None = None,
 ) -> Callable[[ExternalTask, TaskProfile, GovernorSnapshot], list[Any]]:
     """A ``guard_eval`` for the governor: ``guards.evaluate`` over a ``GuardContext`` built
     from the task, plus
@@ -110,17 +117,24 @@ def guard_evaluator(
       stated tier, so it is never clamped behind its back (``effort.effort_problems``);
     - the lane's model check (``effort.resolve_model``).
 
-    The context's ``now`` is the task's submission time, so a guard that counts recent
-    submissions (``effort-streak``) or cancellations (``restart-same-goal``) judges the
-    task as it was submitted, and its verdict does not change from tick to tick, nor when
-    the governor restarts: a finished task's effort and goal are read back from its folder.
-    History holds one ``submit`` per earlier task of a governed group and one ``cancel``
-    per killed one."""
+    The context's ``now`` is the task's submission time, so a guard that counts
+    cancellations (``restart-same-goal``) judges the task as it was submitted, and its
+    verdict does not change from tick to tick, nor when the governor restarts: a finished
+    task's effort and goal are read back from its folder. History holds one ``submit`` per
+    earlier task of a governed group and one ``cancel`` per killed one.
+
+    ``effort-streak`` follows ``[guards] effort_streak_at``: ``release`` (the default) judges
+    the task now, against the governor's own releases in this mode (from its decision log at
+    ``log_path``, plus the releases earlier in this pass), never the history of task folders;
+    ``submit`` and ``off`` leave it out (the owner's submit tool enforces it, or nothing does)."""
     settings = settings or load_governor_settings(config)
     policy = policy if policy is not None else routing.load_policy(config)
+    log_path = Path(log_path) if log_path is not None else config.state_dir / LOG_FILE
+    streak_at = guard_set.settings.effort_streak_at
     known: dict[tuple[int, str], _Known] = {}
     seen_tasks: list[Any] = [None]  # the task list of the tick last remembered (one per tick)
     outcomes: list[tuple[routing.RouteOutcome, ...]] = [()]
+    released: list[dict[str, HistoryEvent]] = [{}]  # task id -> its first release in this mode, for the streak
 
     def remember(snapshot: GovernorSnapshot) -> None:
         """Keep what each governed task looked like, so its submission still counts after it finished."""
@@ -136,6 +150,7 @@ def guard_evaluator(
                 known[(item.id, _stamp(item.created_at))] = _Known(
                     other.lane, other.effort or "", task_goal(item, other), _shown(config, other.folder))
         outcomes[0] = routing.load_history(config.state_dir).outcomes if policy.hard_limits else ()
+        released[0] = _logged_releases(log_path, snapshot.mode) if streak_at == "release" else {}
 
     def info(other: ExternalTask) -> _Known:
         """What an earlier task looked like; a task finished before this governor started is
@@ -169,7 +184,13 @@ def guard_evaluator(
         if blocked is not None:
             name, reason = blocked
             hits.append(("refuse", f"hard-limit [{name or 'owner limit'}]: {reason}; it is not released in any lane (D39)"))
-        hits.extend(guard_set.evaluate(ctx))
+        for guard in guard_set.guards:
+            if guard.name != STREAK_GUARD:
+                hits.extend(evaluate_guards(ctx, [guard]))
+            elif streak_at == "release":
+                events = {**released[0], **_pass_releases(snapshot, released[0])}
+                events.pop(str(task.id), None)  # its own earlier release, if it is a candidate again
+                hits.extend(evaluate_guards(replace(ctx, now=snapshot.now, history=tuple(events.values())), [guard]))
         hits.extend(effort_checks(profile, rules, snapshot.now))
         hits.extend(model_checks(profile, rules, files))
         return hits
@@ -347,6 +368,38 @@ def _history(
         if other.status == DONE and other.result == "Killed" and other.end is not None:
             events.append(HistoryEvent("cancel", other.end, goal=info.goal, folder=info.folder, lane=info.lane))
     return tuple(events)
+
+
+def _logged_releases(log_path: Path, mode: str) -> dict[str, HistoryEvent]:
+    """The governor's own releases in ``mode`` from the newest part of its decision log: one
+    ``release`` event per task (its first), with its lane and effort. Run mode counts only the
+    releases the queue took; a resume is not a new choice of effort and is left out."""
+    found: dict[str, HistoryEvent] = {}
+    for row in read_decision_log(log_path, STREAK_READ_LIMIT):
+        if row.get("decision") != RELEASE or row.get("mode") != mode or row.get("status") == PAUSED:
+            continue
+        if mode == RUN and not row.get("taken"):
+            continue
+        key = str(row.get("task"))
+        try:
+            at = from_iso(str(row.get("at")))
+        except ValueError:
+            continue
+        if key not in found:
+            found[key] = HistoryEvent("release", at, lane=str(row.get("lane") or ""), effort=str(row.get("effort") or ""))
+    return found
+
+
+def _pass_releases(snapshot: GovernorSnapshot, logged: Mapping[str, HistoryEvent]) -> dict[str, HistoryEvent]:
+    """Releases this pass made that the decision log does not hold yet (it is written after the tick)."""
+    by_id = {task.id: task for task in snapshot.tasks}
+    found: dict[str, HistoryEvent] = {}
+    for task_id in snapshot.starting:
+        task, profile = by_id.get(task_id), snapshot.profiles.get(task_id)
+        if str(task_id) in logged or task is None or profile is None or task.status == PAUSED:
+            continue
+        found[str(task_id)] = HistoryEvent("release", snapshot.now, lane=profile.lane or "", effort=profile.effort or "")
+    return found
 
 
 def _records(folder: Path | None) -> dict[str, Any]:

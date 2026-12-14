@@ -20,7 +20,7 @@ Every built-in guard ships with pass and fail examples; `test_examples(BUILTIN_G
 | Guard | Incident (generic) | Detects | Action | Test (examples) |
 | --- | --- | --- | --- | --- |
 | `effort-missing` | A batch ran at whatever tier a template defaulted to, because no card stated its effort. | `profile.effort` is missing or not a known tier, or `effort_source = "planner"` with no `effort_reason`. | refuse | fail: no effort; planner choice without a reason; unknown tier. pass: `medium`; planner choice with a reason. |
-| `effort-streak` | Many submissions in a row used one effort tier copied from a template, whatever the task. | Submissions in `history` inside `effort_streak_minutes` (30) ending in a run of the same effort, this one included, of `effort_streak` (5) or more, and no `same_effort_reason`. | refuse | fail: four earlier `high` submits in 20 min plus this one. pass: a different tier breaks the run; a stated reason; older submits outside the window. |
+| `effort-streak` | Many submissions in a row used one effort tier copied from a template, whatever the task. | `history` events of the `effort_streak_at` kind inside `effort_streak_minutes` (30) ending in a run of the same effort, this one included, of `effort_streak` (5) or more, with no `same_effort_reason` and no `SAME_EFFORT_OK.txt`. `release` (default): the governor's own releases on this lane; `submit`: submissions; `off`: the guard does not apply. | refuse | fail: four earlier `high` releases on the lane in 20 min plus this one; the same with submits at `submit`. pass: a different tier breaks the run; a stated reason or `SAME_EFFORT_OK.txt`; older releases outside the window; releases on another lane; submits at `release`; `off`. |
 | `time-box-missing` | A long job ran for many hours because its brief had no stop point. | No "time box" in the brief (also 时间盒, 时限) and no positive `profile.time_box_minutes` or `profile.max_minutes`. | refuse | fail: "keep going until every test passes". pass: `TIME BOX: 45 minutes`; `time_box_minutes = 45`. |
 | `time-box-absolute-clock` | A queued job's time box was a clock time that had passed before the job even started. | The time-box line, or the line after a time-box heading, holds a clock time, a date, am/pm, "from now", tonight/tomorrow or a Chinese clock time (今晚, 3点前). | refuse | fail: "stop by 03:15", "two hours from now", "before 11pm", "今晚 23:00 前". pass: "90 minutes from the run's own start". |
 | `rework-round-budget` | A work package went through round after round of rework without anyone deciding it should. | The round number from `profile.round`, the folder name (`_r3`, `round-3`) or the brief (`Round: 3`, 第3轮) is above `round_budget` (2). | `require:ROUND_OK.txt` | fail: folder `fix_door_r3`; brief `Round: 4`; `round = 3`. pass: `_r2`; `_r3` with `ROUND_OK.txt`; `r2d2_model` (not a round). |
@@ -50,7 +50,7 @@ Approval files are plain files the owner puts in the task folder. A guard only s
 | `files` | the task folder listing (relative paths, `/`) | approval files, `files_missing`, `files_present` |
 | `profile` | `lane`, `effort`, `effort_source`, `effort_reason`, `same_effort_reason`, `goal`, `id`, `task_type`, `category`, `round`, `time_box_minutes`, `max_minutes`, `model`, `fallback_models`, `failover_from`, `allowed_writes`, `project_root` (absolute; the governor sets it with `allowed_writes`), `output_mb`, `resources` | most guards |
 | `snapshot` | `running` (list of `{id, goal, folder, lane, script_hash}`), `script_hashes` (`{lane: hash}`), `disk_free_mb` | duplicates, disk floor, lane scripts |
-| `history` | recent events: `{kind, at or minutes_ago or hours_ago, goal, folder, lane, effort, task_type, state}`; kinds used here are `submit` and `cancel` | effort streak, restarts, `history_count` |
+| `history` | recent events: `{kind, at or minutes_ago or hours_ago, goal, folder, lane, effort, task_type, state}`; kinds used here are `submit`, `release` and `cancel` | effort streak, restarts, `history_count` |
 | `records` | structured files from the task folder: `review` (`items`, `evidence`, `score`, `self_score`, `reviewer_score`, `verifier_score`), `manifest` | review guards, deny list |
 | `settings` | guard settings (below); examples start from the defaults | built-in guards |
 | `now` | an aware date-time; examples default to a fixed moment | time windows |
@@ -59,8 +59,9 @@ Approval files are plain files the owner puts in the task folder. A guard only s
 
 ```toml
 [guards]
-effort_streak = 5            # submissions in a row at one effort that need same_effort_reason
+effort_streak = 5            # releases (or submissions) in a row at one effort that need same_effort_reason
 effort_streak_minutes = 30
+effort_streak_at = "release" # release: the governor's own releases per lane | submit: the owner's submit tool | off
 round_budget = 2             # rounds above this need ROUND_OK.txt
 restart_limit = 2            # cancelled runs of one goal inside the window that need RESTART_OK.txt
 restart_window_hours = 24

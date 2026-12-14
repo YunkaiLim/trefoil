@@ -72,7 +72,7 @@ Absolute limits are first class (D34). Percent thresholds stay for compatibility
 1. **Hard caps** (lane `max_parallel`, account caps): never raised by a card or by the planner.
 2. **Quota**: remaining minutes and time to reset per lane. Low remaining quota lowers non-critical jobs by one tier; a window that resets soon with a large unused balance produces a "use it" suggestion in the report (never an automatic upgrade).
 3. **Worst fallback**: the effort must be valid on every engine in the job's fallback chain. A tier that maps to the most expensive model on a fallback engine needs that engine's approval file.
-4. **Streak guard**: five submissions in a row with one effort inside 30 minutes are refused unless a reason is given.
+4. **Streak guard**: the fifth release in a row on one lane at one effort inside 30 minutes is refused unless a reason is given (`same_effort_reason` or `SAME_EFFORT_OK.txt`; section 8.3).
 
 **Full power** (`trefoil power full --until 2h`): every lane at its top allowed effort. Owner caps, parallel limits and account caps stay as they are. The owner confirms it at an interactive terminal by typing the phrase shown with a one-time code; without a terminal (a script, an agent's shell, redirected input) it is refused. The end may lie at most `[power] max_hours` ahead (default 24); start, refusals and end are logged with the time, and it ends by itself.
 
@@ -122,7 +122,7 @@ The modules above are wired together in `trefoil.wiring` (`build_governor`) and 
 
 A task that wants a GPU is held when there is no GPU reading (the probe failed or timed out) while a VRAM limit applies to it; only `[hardware] gpu_probe = "none"` turns that into a note. Each decision notes the model its tier becomes on the lane (`model: ...`); `gov explain` shows it too.
 
-Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, plus `event: parallel | error | outcome` lines). A decision that has not changed since the last tick is not written again.
+Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome` lines). A decision that has not changed since the last tick is not written again.
 
 ### 8.2 Effort in governor mode
 
@@ -130,7 +130,7 @@ A task of a governed group without `EFFORT.txt` or an `effort` in its card gets 
 
 ### 8.3 Guards in governor mode
 
-`guard_eval` builds a `guards.GuardContext` per candidate: the brief file, the task folder listing (bounded), a profile from the card front matter (goal, task type, category, time box, model, fallbacks, `allowed_writes` or `ALLOWED_WRITES.txt` with the project root, `same_effort_reason`, round ...), the running tasks and free disk, and `REVIEW.json` / `MANIFEST.json` from the folder as records. History holds one `submit` per earlier task of a governed group and one `cancel` per task that ended `Killed`. The context's time is the task's submission time, so `effort-streak` and `restart-same-goal` judge it as submitted and do not flip from tick to tick.
+`guard_eval` builds a `guards.GuardContext` per candidate: the brief file, the task folder listing (bounded), a profile from the card front matter (goal, task type, category, time box, model, fallbacks, `allowed_writes` or `ALLOWED_WRITES.txt` with the project root, `same_effort_reason`, round ...), the running tasks and free disk, and `REVIEW.json` / `MANIFEST.json` from the folder as records. History holds one `submit` per earlier task of a governed group and one `cancel` per task that ended `Killed`. The context's time is the task's submission time, so `restart-same-goal` judges it as submitted and does not flip from tick to tick. `effort-streak` follows `[guards] effort_streak_at`: `release` (the default) counts the governor's own consecutive releases on the task's lane at the same effort inside `effort_streak_minutes`, read from the decision log of the same mode (run mode counts releases the queue took; resumes are not counted) plus the releases earlier in the same pass, and judges the task at the tick; `submit` leaves the rule to the owner's submit tool, so the governor skips it; `off` turns it off. A card's `same_effort_reason` or a `SAME_EFFORT_OK.txt` in the task folder passes. Finished tasks' folders and old submission times are never counted.
 
 `refuse` becomes **skip** (the task stays stashed, and a queued one is stashed in run mode; the owner changes the brief or disables the guard), `hold` and an unmet `require:<file>` become **hold**, `warn` is a note, and a guard that raises holds the task. The built-in guards apply to external tasks too, so a brief without a time box is skipped until it has one; list the guards a queue cannot meet in `[guards] disabled`. `brief-scope-vs-allowed-writes` reads only path-shaped targets in write contexts and resolves a relative path under the task folder, the project root and each absolute write-list entry (GUARDS.md), so locale lists, extension lists, words with slashes, paths under the task folder and folders named only as context no longer refuse a task. Besides the guards:
 
@@ -138,7 +138,7 @@ A task of a governed group without `EFFORT.txt` or an `effort` in its card gets 
 - a stated effort (`EFFORT.txt` or the card's `effort`) above the owner's lane cap or the task type's ceiling, or one the lane does not accept, is refused (`effort-cap: ...`); it is not clamped, because the task's launcher reads the stated tier;
 - a tier that becomes a premium model on the lane (`[effort.lanes.<lane>] premium_from`, `premium_models`) holds the task until the lane's approval file is in its folder.
 
-The goal used by `duplicate-goal-running` and `restart-same-goal` is the card's `goal`, else the first line under `## Goal`, else the `# ` title, else the front matter's `subject` or `brief`, else the first line that is not the owner's authorization or the verbatim request. The effort of a task that finished before the governor started is read back from its folder, so the `effort-streak` verdict survives a restart. `[effort] streak_limit` and `streak_window_minutes` set the `effort-streak` guard when `[guards] effort_streak` and `effort_streak_minutes` are not set; setting both tables differently is a configuration error.
+The goal used by `duplicate-goal-running` and `restart-same-goal` is the card's `goal`, else the first line under `## Goal`, else the `# ` title, else the front matter's `subject` or `brief`, else the first line that is not the owner's authorization or the verbatim request. The release streak survives a restart because it is read from the decision log. `[effort] streak_limit` and `streak_window_minutes` set the `effort-streak` guard when `[guards] effort_streak` and `effort_streak_minutes` are not set; setting both tables differently is a configuration error.
 
 ### 8.4 Finished tasks
 

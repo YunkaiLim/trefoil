@@ -139,13 +139,28 @@ def test_hits_carry_their_incident_and_serialise():
 # -- specific built-in behaviour -------------------------------------------------------
 
 
-def test_effort_streak_counts_only_submissions_inside_the_window_and_the_same_tier():
+def test_effort_streak_at_submit_counts_only_submissions_inside_the_window_and_the_same_tier():
+    at_submit = {"effort_streak_at": "submit"}
     history = [{"effort": "high", "minutes_ago": m} for m in (29, 20, 10)] + [{"kind": "cancel", "effort": "high", "minutes_ago": 1}]
-    assert hit_names(ctx(profile={"effort": "high"}, history=history), "effort-streak") == []
+    assert hit_names(ctx(profile={"effort": "high"}, history=history, settings=at_submit), "effort-streak") == []
     history.append({"effort": "high", "minutes_ago": 5})
-    assert hit_names(ctx(profile={"effort": "high"}, history=history), "effort-streak") == ["effort-streak"]
-    settings = {"effort_streak": 6}
+    assert hit_names(ctx(profile={"effort": "high"}, history=history, settings=at_submit), "effort-streak") == ["effort-streak"]
+    settings = {"effort_streak": 6, **at_submit}
     assert hit_names(ctx(profile={"effort": "high"}, history=history, settings=settings), "effort-streak") == []
+    assert hit_names(ctx(profile={"effort": "high"}, history=history), "effort-streak") == []  # default: releases only
+
+
+def test_effort_streak_at_release_counts_the_lanes_own_releases():
+    releases = [{"kind": "release", "lane": "a", "effort": "high", "minutes_ago": m} for m in (20, 15, 10, 5)]
+    (hit,) = evaluate(ctx(profile={"effort": "high", "lane": "a"}, history=releases),
+                      [g for g in BUILTIN_GUARDS if g.name == "effort-streak"])
+    assert hit.evidence == ("5 releases on lane a in a row at effort high within 30 min, this one included, and no "
+                            "same_effort_reason or SAME_EFFORT_OK.txt")
+    assert hit_names(ctx(profile={"effort": "high", "lane": "b"}, history=releases), "effort-streak") == []
+    assert hit_names(ctx(profile={"effort": "high", "lane": "a"}, history=releases, files=["SAME_EFFORT_OK.txt"]),
+                     "effort-streak") == []
+    with pytest.raises(GuardError, match="effort_streak_at must be one of: 'release', 'submit', 'off'"):
+        GuardSettings.from_table({"effort_streak_at": "sometimes"})
 
 
 def test_time_box_clock_detection_ignores_durations_and_other_lines():

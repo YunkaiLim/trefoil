@@ -10,7 +10,7 @@ Example ``[effort]`` table::
     [effort]
     default = "medium"                # tier when no task type or keyword says otherwise
     premium_models = ["top-model"]    # models that need a lane's approval file on every lane
-    streak_limit = 5                  # the 5th submission in a row at one tier is refused...
+    streak_limit = 5                  # the 5th release in a row on a lane at one tier is refused...
     streak_window_minutes = 30        # ...inside this many minutes, unless a reason is given
                                       # (both feed the effort-streak guard; [guards] effort_streak and
                                       #  effort_streak_minutes are the same rule, so set one table only)

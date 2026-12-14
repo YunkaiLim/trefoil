@@ -118,18 +118,50 @@ def test_guards_refuse_hold_and_pass_through_the_governor(root, clock, pueue):
     released_and_written_only(pueue)
 
 
-def test_the_same_effort_five_times_in_a_row_needs_a_reason(root, clock, pueue):
-    write_config(root, lanes='[lanes.codex]\nmax_parallel = 9\n')
-    for task_id in range(1, 6):
-        pueue.add(task_id, folder=task_folder(root, f"t{task_id}", f"Task {task_id}.\n{TIME_BOX}\n", "high"), root=root)
-    result = wired(root, clock, pueue).tick("shadow")
-    assert result.decision(4).action != SKIP
-    assert result.decision(5).action == SKIP
-    assert "effort-streak" in result.decision(5).reasons[0]
+def release_one_per_tick(gov, pueue, clock, ticks):
+    released = []
+    for _ in range(ticks):
+        released += gov.tick("run").released
+        pueue.schedule()
+        clock.advance(seconds=30)
+    return released
 
-    (root / "work" / "t5" / "TASK.md").write_text(
-        f"---\nsame_effort_reason: one batch of identical fixes\n---\nTask 5.\n{TIME_BOX}\n", encoding="utf-8")
-    assert wired(root, clock, pueue).tick("shadow").decision(5).action != SKIP
+
+def test_the_fifth_release_in_a_row_at_one_effort_on_a_lane_needs_a_reason(root, clock):
+    pueue = LoggingPueue(clock, groups={"agents": 9})
+    write_config(root, lanes='[lanes.codex]\nmax_parallel = 9\n')
+    for task_id in range(1, 8):
+        pueue.add(task_id, folder=task_folder(root, f"t{task_id}", f"Task {task_id}.\n{TIME_BOX}\n", "high"), root=root)
+    gov = wired(root, clock, pueue)
+    assert release_one_per_tick(gov, pueue, clock, 4) == [1, 2, 3, 4]
+    rows = [row for row in read_decision_log(root / ".trefoil" / "governor.jsonl") if row.get("decision") == RELEASE]
+    assert [(row["task"], row["effort"]) for row in rows] == [(1, "high"), (2, "high"), (3, "high"), (4, "high")]
+    fifth = gov.tick("run").decision(5)
+    assert fifth.action == SKIP and fifth.reasons[0].startswith("refused by a guard: effort-streak [refuse]")
+    assert "5 releases on lane codex in a row at effort high within 30 min, this one included" in fifth.reasons[0]
+    assert wired(root, clock, pueue).tick("run").decision(5).action == SKIP  # the log survives a restart
+
+    (root / "work" / "t5" / "SAME_EFFORT_OK.txt").write_text("one batch of identical fixes\n", encoding="utf-8")
+    (root / "work" / "t6" / "TASK.md").write_text(
+        f"---\nsame_effort_reason: one batch of identical fixes\n---\nTask 6.\n{TIME_BOX}\n", encoding="utf-8")
+    assert release_one_per_tick(gov, pueue, clock, 3) == [5, 6]
+    assert gov.tick("run").decision(7).action == SKIP  # no reason of its own
+    clock.advance(minutes=31)
+    assert gov.tick("run").released == (7,)  # the run fell out of the window
+
+
+def test_tasks_queued_long_ago_and_finished_folders_do_not_make_a_streak(root, clock, pueue):
+    """The first shadow run refused every task with "7 submissions in a row at effort high":
+    the streak was counted from finished tasks' folders at the tasks' old submission times."""
+    write_config(root, lanes='[lanes.codex]\nmax_parallel = 9\n')
+    for task_id in range(1, 8):
+        pueue.add(task_id, "Done", folder=task_folder(root, f"old{task_id}", f"Old {task_id}.\n{TIME_BOX}\n", "high"),
+                  root=root)
+    pueue.add(8, folder=task_folder(root, "new", f"New.\n{TIME_BOX}\n", "high"), root=root)
+    assert wired(root, clock, pueue).tick("shadow").decision(8).action == RELEASE
+    for setting in ("submit", "off"):  # the owner's submit tool enforces it, or nothing does
+        write_config(root, lanes='[lanes.codex]\nmax_parallel = 9\n', extra=f'[guards]\neffort_streak_at = "{setting}"\n')
+        assert wired(root, clock, pueue).tick("shadow").decision(8).action == RELEASE
 
 
 def test_a_tier_that_becomes_a_premium_model_needs_the_lane_approval(root, clock, pueue):
@@ -476,27 +508,29 @@ def test_critical_priority_keeps_a_tasks_tier_when_quota_is_low(root, clock, pue
     assert notes[4].startswith("effort medium chosen") and "lowered from high to medium" in notes[4]
 
 
-def test_the_effort_streak_verdict_survives_a_restart_after_the_earlier_tasks_finished(root, clock, pueue):
+def test_the_release_streak_survives_a_restart_after_the_earlier_tasks_finished(root, clock):
+    pueue = LoggingPueue(clock, groups={"agents": 9})
     write_config(root, lanes='[lanes.codex]\nmax_parallel = 9\n')
     for task_id in range(1, 6):
         pueue.add(task_id, folder=task_folder(root, f"t{task_id}", f"Task {task_id}.\n{TIME_BOX}\n", "high"), root=root)
-    assert wired(root, clock, pueue).tick("shadow").decision(5).action == SKIP
+    assert release_one_per_tick(wired(root, clock, pueue), pueue, clock, 4) == [1, 2, 3, 4]
     for task_id in range(1, 5):
-        pueue.set(task_id, status="Running", started=clock())
         pueue.finish(task_id)
-    clock.advance(minutes=2)
-    restarted = wired(root, clock, pueue).tick("shadow").decision(5)
+    restarted = wired(root, clock, pueue).tick("run").decision(5)
     assert restarted.action == SKIP and "effort-streak" in restarted.reasons[0]
 
 
-def test_the_effort_tables_streak_keys_set_the_streak_guard(root, clock, pueue):
+def test_the_effort_tables_streak_keys_set_the_streak_guard(root, clock):
     from trefoil.guards import GuardError, load_guards
 
-    write_config(root, lanes='[lanes.codex]\nmax_parallel = 9\n', extra='[effort]\nstreak_limit = 9\n')
-    for task_id in range(1, 6):
+    pueue = LoggingPueue(clock, groups={"agents": 9})
+    write_config(root, lanes='[lanes.codex]\nmax_parallel = 9\n', extra='[effort]\nstreak_limit = 2\n')
+    for task_id in range(1, 4):
         pueue.add(task_id, folder=task_folder(root, f"t{task_id}", f"Task {task_id}.\n{TIME_BOX}\n", "high"), root=root)
-    assert wired(root, clock, pueue).tick("shadow").decision(5).action != SKIP
-    assert load_guards(root).settings.effort_streak == 9
+    gov = wired(root, clock, pueue)
+    assert release_one_per_tick(gov, pueue, clock, 1) == [1]
+    assert gov.tick("run").decision(2).action == SKIP  # the second release in a row at high
+    assert load_guards(root).settings.effort_streak == 2
     write_config(root, extra='[effort]\nstreak_limit = 9\n\n[guards]\neffort_streak = 4\n')
     with pytest.raises(GuardError, match="set the same effort-streak rule differently"):
         load_guards(root)

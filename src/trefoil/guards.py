@@ -85,8 +85,9 @@ class GuardSettings:
     They travel inside the ``GuardContext`` so a guard reads only its context, and so
     examples can state the settings they need."""
 
-    effort_streak: int = 5  # this many submissions in a row at one effort ...
+    effort_streak: int = 5  # this many releases (or submissions) in a row at one effort ...
     effort_streak_minutes: float = 30.0  # ... inside this many minutes need a stated reason
+    effort_streak_at: str = "release"  # release: the governor's own releases | submit: submissions | off
     round_budget: int = 2  # rework rounds above this need ROUND_OK.txt
     restart_limit: int = 2  # this many cancelled runs of one goal ...
     restart_window_hours: float = 24.0  # ... inside this window need RESTART_OK.txt
@@ -114,6 +115,10 @@ _TABLE_KEYS = {"rules", "disabled"}
 _INT_SETTINGS = {"effort_streak": 2, "round_budget": 1, "restart_limit": 1, "min_evidence_px": 1}
 _POSITIVE_SETTINGS = {"effort_streak_minutes", "restart_window_hours", "leniency_threshold"}
 _LIST_SETTINGS = {"premium_efforts", "premium_models", "deny_assets", "public_task_types"}
+# where the effort streak is counted: the governor's own releases in a lane, submissions (the
+# owner's submit tool enforces it, so the governor skips it), or nowhere
+STREAK_AT = ("release", "submit", "off")
+SAME_EFFORT_FILE = "SAME_EFFORT_OK.txt"  # in a task folder: the same effort again is intended
 
 
 def _settings_from(raw: Any, where: str, problems: list[str], base: GuardSettings | None = None) -> GuardSettings:
@@ -156,6 +161,11 @@ def _settings_from(raw: Any, where: str, problems: list[str], base: GuardSetting
                 problems.append(f"{where} lane_costs must map lane names to positive numbers")
             else:
                 values[key] = MappingProxyType({str(lane): float(cost) for lane, cost in value.items()})
+        elif key == "effort_streak_at":
+            if value not in STREAK_AT:
+                problems.append(f"{where} {key} must be one of: {', '.join(repr(item) for item in STREAK_AT)}")
+            else:
+                values[key] = value
         elif key == "citation_pattern":
             if not isinstance(value, str) or not value.strip():
                 problems.append(f"{where} {key} must be a regular expression")
@@ -972,18 +982,23 @@ def _effort_missing(ctx: GuardContext) -> str | None:
 
 
 def _effort_streak(ctx: GuardContext) -> str | None:
-    if _text(ctx.profile.get("same_effort_reason")):
+    if _text(ctx.profile.get("same_effort_reason")) or ctx.has_file(SAME_EFFORT_FILE):
         return None
+    at_release = ctx.settings.effort_streak_at == "release"
+    kind = "release" if at_release else "submit"
     window = timedelta(minutes=ctx.settings.effort_streak_minutes)
-    submits = sorted((e for e in ctx.history if e.kind == "submit" and ctx.now - window <= e.at <= ctx.now), key=lambda e: e.at)
+    events = sorted((e for e in ctx.history if e.kind == kind and ctx.now - window <= e.at <= ctx.now
+                     and not (at_release and ctx.lane and e.lane and e.lane != ctx.lane)), key=lambda e: e.at)
     run = 1
-    for event in reversed(submits):
+    for event in reversed(events):
         if event.effort != ctx.effort:
             break
         run += 1
     if run < ctx.settings.effort_streak:
         return None
-    return f"{run} submissions in a row at effort {ctx.effort} within {ctx.settings.effort_streak_minutes:g} min and no same_effort_reason"
+    what = f"releases on lane {ctx.lane}" if at_release and ctx.lane else "releases" if at_release else "submissions"
+    return (f"{run} {what} in a row at effort {ctx.effort} within {ctx.settings.effort_streak_minutes:g} min, this one "
+            f"included, and no same_effort_reason or {SAME_EFFORT_FILE}")
 
 
 def _time_box_missing(ctx: GuardContext) -> str | None:
@@ -1230,22 +1245,35 @@ BUILTIN_GUARDS: tuple[Guard, ...] = (
     Guard(
         name="effort-streak",
         incident="many submissions in a row used one effort tier copied from a template, whatever the task",
-        applies=lambda ctx: bool(ctx.effort),
+        applies=lambda ctx: bool(ctx.effort) and ctx.settings.effort_streak_at != "off",
         detect=_effort_streak,
         action="refuse",
-        reason="the same effort many times in a row needs a stated reason (same_effort_reason)",
-        checks="history submits inside effort_streak_minutes ending in a run of the same effort, this one included, of effort_streak or more",
+        reason=f"the same effort many times in a row needs a stated reason (same_effort_reason or {SAME_EFFORT_FILE})",
+        checks="history events of the effort_streak_at kind ('release': the governor's own releases on this lane; "
+               "'submit': submissions; 'off': none) inside effort_streak_minutes ending in a run of the same effort, this one "
+               f"included, of effort_streak or more; same_effort_reason or {SAME_EFFORT_FILE} passes",
         examples=Examples(
             passing=(
-                {"profile": {"effort": "high"},
-                 "history": [{"effort": e, "minutes_ago": m} for e, m in (("high", 4), ("low", 3), ("high", 2), ("high", 1))]},
+                {"profile": {"effort": "high", "lane": "a"},
+                 "history": [{"kind": "release", "lane": "a", "effort": e, "minutes_ago": m}
+                             for e, m in (("high", 4), ("low", 3), ("high", 2), ("high", 1))]},
                 {"profile": {"effort": "high", "same_effort_reason": "one batch of identical fixes"},
-                 "history": [{"effort": "high", "minutes_ago": m} for m in (4, 3, 2, 1)]},
+                 "history": [{"kind": "release", "effort": "high", "minutes_ago": m} for m in (4, 3, 2, 1)]},
+                {"profile": {"effort": "high"}, "files": [SAME_EFFORT_FILE],
+                 "history": [{"kind": "release", "effort": "high", "minutes_ago": m} for m in (4, 3, 2, 1)]},
                 {"profile": {"effort": "high"},
-                 "history": [{"effort": "high", "minutes_ago": m} for m in (50, 45, 2, 1)]},
+                 "history": [{"kind": "release", "effort": "high", "minutes_ago": m} for m in (50, 45, 2, 1)]},
+                {"profile": {"effort": "high", "lane": "a"},
+                 "history": [{"kind": "release", "lane": "b", "effort": "high", "minutes_ago": m} for m in (4, 3, 2, 1)]},
+                {"profile": {"effort": "high"},
+                 "history": [{"kind": "submit", "effort": "high", "minutes_ago": m} for m in (4, 3, 2, 1)]},
+                {"profile": {"effort": "high"}, "settings": {"effort_streak_at": "off"},
+                 "history": [{"kind": "release", "effort": "high", "minutes_ago": m} for m in (4, 3, 2, 1)]},
             ),
-            failing=({"profile": {"effort": "high"},
-                      "history": [{"effort": "high", "minutes_ago": m} for m in (20, 15, 10, 5)]},),
+            failing=({"profile": {"effort": "high", "lane": "a"},
+                      "history": [{"kind": "release", "lane": "a", "effort": "high", "minutes_ago": m} for m in (20, 15, 10, 5)]},
+                     {"profile": {"effort": "high"}, "settings": {"effort_streak_at": "submit"},
+                      "history": [{"kind": "submit", "effort": "high", "minutes_ago": m} for m in (20, 15, 10, 5)]}),
         ),
     ),
     Guard(
@@ -1817,7 +1845,8 @@ def _is_number(value: Any) -> bool:
 
 
 __all__ = [
-    "ACTIONS", "APPROVAL_FILES", "BUILTIN_GUARDS", "EXAMPLE_NOW", "MATCHERS", "REQUIRE", "VERDICTS",
+    "ACTIONS", "APPROVAL_FILES", "BUILTIN_GUARDS", "EXAMPLE_NOW", "MATCHERS", "REQUIRE", "SAME_EFFORT_FILE", "STREAK_AT",
+    "VERDICTS",
     "ExampleResult", "Examples", "Guard", "GuardContext", "GuardError", "GuardHit", "GuardSet", "GuardSettings",
     "HistoryEvent", "accept_proposal", "builtin_guards", "context_from_dict", "evaluate", "goal_key",
     "guard_set_from_table", "list_proposals", "load_guards", "load_rules_file", "looks_like_path", "parse_rules",

@@ -577,6 +577,7 @@ class Decision:
     status: str = ""  # the task's status in the external queue
     via: str = ""  # the queue command used or planned: enqueue | start (release), stash (hold)
     notes: tuple[str, ...] = ()  # checks that could not be made, guard warnings, profile notes
+    effort: str = ""  # the task's tier, when known; the release-time effort streak reads it from the log
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -587,6 +588,7 @@ class Decision:
             "via": self.via,
             "reasons": list(self.reasons),
             "notes": list(self.notes),
+            **({"effort": self.effort} if self.effort else {}),
         }
 
 
@@ -925,7 +927,7 @@ class Governor:
                 notes.append(f"model: {self.model_for(lane, task_profile.effort)}")
             except Exception as exc:  # noqa: BLE001 - a description, never a reason to stop
                 notes.append(f"model could not be resolved: {exc}")
-        base = Decision(task.id, SKIP, lane=lane, status=task.status)
+        base = Decision(task.id, SKIP, lane=lane, status=task.status, effort=task_profile.effort or "")
         if task.status == STASHED and task.enqueue_at is not None and task.enqueue_at > tick.now:
             return replace(base, reasons=(
                 f"the queue enqueues it by itself at {task.enqueue_at:%Y-%m-%d %H:%M} UTC (delayed when submitted)",

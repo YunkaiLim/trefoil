@@ -151,6 +151,8 @@ max_hours = 24                      # `trefoil power full --until` may lie at mo
 # -- guards (GUARDS.md) -----------------------------------------------------------------------
 
 [guards]
+effort_streak_at = "release"          # count the governor's own releases per lane; "submit" = the owner's submit
+                                      # tool enforces it (the governor skips it); "off"
 round_budget = 2
 premium_efforts = ["max", "ultra", "persistent"]
 disk_free_mb_min = 20000
