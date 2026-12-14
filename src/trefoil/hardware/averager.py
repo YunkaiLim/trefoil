@@ -7,8 +7,6 @@ import time
 from collections import deque
 from collections.abc import Callable
 
-import psutil
-
 
 class CpuAverager:
     """Keeps the last ``window`` CPU samples and averages them.
@@ -38,7 +36,7 @@ class CpuAverager:
         self.window = window
         self.interval = float(interval)
         self._samples: deque[float] = deque(maxlen=window)
-        self._sample_cpu = sample_cpu or psutil.cpu_percent
+        self._sample_cpu = sample_cpu or _psutil_cpu_percent
         self._clock = clock
         self._warm_threads: set[int] = set()
         self._last_at: float | None = None
@@ -82,3 +80,10 @@ class CpuAverager:
     def _latest_or_zero(self) -> float:
         latest = self.latest
         return 0.0 if latest is None else latest
+
+
+def _psutil_cpu_percent(interval: float | None) -> float:
+    """``psutil.cpu_percent``, imported on first use so this module loads without psutil."""
+    import psutil
+
+    return psutil.cpu_percent(interval)
