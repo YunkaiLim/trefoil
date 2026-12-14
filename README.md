@@ -80,3 +80,15 @@ Use `approve ID` to release an approval hold, `cancel ID` to cancel work and `re
 A quota window's `budget_minutes` is your own time throttle. It cannot tell you your remaining subscription balance. Exhaustion messages can hold a lane until reset or cooldown. CPU and RAM thresholds cover all jobs. GPU checks cover gpu-heavy jobs and classes with a positive VRAM estimate. The default gpu-heavy reservation is 1024 MiB. Tune it for your workload.
 
 [Design and configuration](docs/DESIGN.md) · [Requirements](docs/REQUIREMENTS.md) · [MIT license](LICENSE)
+
+## Check a rules folder
+
+Use this in trefoil.toml to replace the default file list.
+
+```toml
+[hygiene]
+files = ["AGENTS.md", "rules/**/*.md"]
+check_guards = true
+```
+
+Run `uv run trefoil --project first-project hygiene check` for a report and proposed diff. With check_guards enabled, missing local references in guard or hook instructions receive an unenforced-rule warning. This checks existence only. It cannot establish whether an installed hook actually runs.

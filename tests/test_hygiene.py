@@ -232,3 +232,38 @@ def test_report_as_json(root):
 
 def test_no_instruction_files(root):
     assert hygiene.render(hygiene.check(root)) == "No instruction files were found to check."
+
+
+def test_section_reasons_bare_labels_and_runtime_paths(root):
+    write(root, "rules/a.md", """# Backups
+**Rules from now on:**
+
+- Never delete those backups.
+
+**Why:** recovering them takes a week.
+
+# Another section
+- Always reply in Chinese.
+- See `wip/orig` and `ArtSource/other.py` in the other repo.
+- Logs go to `GOAL_STATUS.txt` at run time.
+- See `unrelated/docs/x.md` or `../other/guide.md`.
+# Another explanation
+- Never run concurrent builds.
+
+Because the output is shared.
+""")
+    write(root, "rules/b.md", "**Rules from now on:**")
+    report = hygiene.check(root, HygieneSettings(files=("rules/*.md",)))
+    assert [(f.kind, f.line) for f in report.findings] == [("no-reason", 9)]
+
+
+def test_negation_chinese_and_missing_guard(root):
+    write(root, "AGENTS.md", """- 永远保留备份。
+- 永远不要保留备份。
+- Always deploy the preview.
+- Will not deploy the preview.
+- Guard `./scripts/missing.py` keeps a copy.
+""")
+    report = hygiene.check(root, HygieneSettings.from_table({"check_guards": True}))
+    assert len(findings(report, "contradiction")) == 2
+    assert len(findings(report, "unenforced-rule")) == 1

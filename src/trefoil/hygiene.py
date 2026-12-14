@@ -34,7 +34,7 @@ DEFAULT_FILES = (
 )
 DEFAULT_MAX_LINES = 200
 DEFAULT_MAX_BYTES = 16000
-KINDS = ("duplicate", "contradiction", "dead-reference", "oversized", "no-reason")
+KINDS = ("unenforced-rule", "duplicate", "contradiction", "dead-reference", "oversized", "no-reason")
 _IGNORE = (".git", ".trefoil", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache")
 _MIN_DUPLICATE_WORDS = 4
 _MIN_SUBJECT_WORDS = 2
@@ -75,13 +75,17 @@ class HygieneSettings:
     files: tuple[str, ...] = DEFAULT_FILES
     max_lines: int = DEFAULT_MAX_LINES
     max_bytes: int = DEFAULT_MAX_BYTES
+    check_guards: bool = False
 
     @classmethod
     def from_table(cls, table: Mapping[str, Any]) -> "HygieneSettings":
-        problems = [f"[hygiene] unknown key {key!r}" for key in table if key not in {"files", "max_lines", "max_bytes"}]
+        problems = [f"[hygiene] unknown key {key!r}" for key in table if key not in {"files", "max_lines", "max_bytes", "check_guards"}]
         files = table.get("files", list(DEFAULT_FILES))
         if not isinstance(files, list) or not all(isinstance(item, str) and item for item in files):
             problems.append("[hygiene] files must be a list of paths or globs")
+        guards = table.get("check_guards", False)
+        if not isinstance(guards, bool):
+            problems.append("[hygiene] check_guards must be true or false")
         numbers = {}
         for key, default in (("max_lines", DEFAULT_MAX_LINES), ("max_bytes", DEFAULT_MAX_BYTES)):
             value = table.get(key, default)
@@ -90,7 +94,7 @@ class HygieneSettings:
             numbers[key] = value
         if problems:
             raise HygieneError("; ".join(problems))
-        return cls(files=tuple(files), **numbers)
+        return cls(files=tuple(files), check_guards=guards, **numbers)
 
 
 @dataclass(frozen=True)
@@ -103,6 +107,7 @@ class Rule:
     text: str
     ordered: bool = False
     has_children: bool = False
+    section_reason: bool = False
 
     @property
     def where(self) -> str:
@@ -160,7 +165,7 @@ def check(root: Path, settings: HygieneSettings | None = None) -> Report:
     for name in files:
         text = texts[name]
         findings.extend(_oversized(name, text, settings))
-        findings.extend(_dead_references(name, text, project))
+        findings.extend(_dead_references(name, text, project, settings.check_guards))
         rules.extend(extract_rules(name, text))
     duplicates = _duplicates(rules)
     findings.extend(duplicates)
@@ -221,6 +226,23 @@ def extract_rules(file: str, text: str) -> list[Rule]:
     lines = text.splitlines()
     rules: list[Rule] = []
     index = _front_matter_end(lines)
+    section = index
+    reason_sections = set()
+    sections = {}
+    fenced = False
+    for i, line in enumerate(lines[index:], index):
+        if _FENCE.match(line):
+            fenced = not fenced
+        if fenced:
+            continue
+        if line.lstrip().startswith("#"):
+            section = i
+        sections[i] = section
+        if re.search(r"\bwhy\b\s*[:*]|原因[：:]|因为", line, re.I) or (
+            (not _LIST_ITEM.match(line) or lines[section].lstrip().startswith("#"))
+            and re.search(r"\bbecause\b", line, re.I)
+        ):
+            reason_sections.add(section)
     fenced = False
     while index < len(lines):
         line = lines[index]
@@ -263,6 +285,7 @@ def extract_rules(file: str, text: str) -> list[Rule]:
                 text=" ".join(parts),
                 ordered=bool(item and item.group(3)),
                 has_children=children,
+                section_reason=sections.get(index) in reason_sections,
             )
         )
         index = cursor
@@ -309,6 +332,8 @@ def _duplicates(rules: Sequence[Rule]) -> list[Finding]:
     first: dict[str, Rule] = {}
     findings = []
     for rule in rules:
+        if re.fullmatch(r"(?:\*\*.+\*\*|__.+__|[^.?!]+[:：])", rule.text.strip()):
+            continue
         key = normalize(rule.text)
         if len(key.split()) < _MIN_DUPLICATE_WORDS:
             continue
@@ -333,7 +358,12 @@ def _duplicates(rules: Sequence[Rule]) -> list[Finding]:
 
 def _polarity_and_subject(rule: Rule) -> tuple[str, str]:
     sentence = normalize(_first_sentence(rule.text))
-    polarity = "-" if _NEGATIVE.search(sentence) else "+"
+    chinese = re.match(r"^(永远不要|永远不|不要|禁止|不得|永远|必须|始终)\s*(.+)", sentence)
+    if chinese:
+        negative = chinese[1] in {"永远不要", "永远不", "不要", "禁止", "不得"}
+        return "-" if negative else "+", chinese[2].split("因为")[0].strip()
+    polarity = "-" if _NEGATIVE.search(sentence) or re.search(r"\b(?:not|won't|won’t|no longer)\b", sentence) else "+"
+    sentence = re.sub(r"\b(?:no longer|won't|will)\b", "", sentence)
     words = [word for word in sentence.split() if word not in _POLARITY_WORDS]
     return polarity, " ".join(words)
 
@@ -343,7 +373,7 @@ def _contradictions(rules: Sequence[Rule]) -> list[Finding]:
     findings = []
     for rule in rules:
         polarity, subject = _polarity_and_subject(rule)
-        if len(subject.split()) < _MIN_SUBJECT_WORDS:
+        if len(subject.split()) < _MIN_SUBJECT_WORDS and not re.search(r"[\u3400-\u9fff]{2}", subject):
             continue
         if subject not in seen:
             seen[subject] = (polarity, rule)
@@ -366,7 +396,8 @@ def _no_reason(rules: Sequence[Rule]) -> list[Finding]:
     findings = []
     for rule in rules:
         lowered = rule.text.lower().replace("’", "'")
-        if _STRONG.search(_first_sentence(lowered)) and not _REASON.search(lowered):
+        strong = _STRONG.search(_first_sentence(lowered)) or re.match("永远|不要|必须|禁止|不得", lowered)
+        if strong and not rule.section_reason and not _REASON.search(lowered):
             findings.append(Finding("no-reason", rule.file, rule.line, "rule gives no reason: " + _clip(rule.text, 70)))
     return findings
 
@@ -381,7 +412,18 @@ class _ProjectFacts:
         self._scripts: set[str] | None = None
         self._targets: set[str] | None = None
 
+    def local_reference(self, reference: str, file: str) -> bool:
+        path = reference.replace("\\", "/")
+        if path.startswith(("/", "~", "$")) or ":" in path or ".." in path.split("/"):
+            return False
+        if path.startswith("./") or "/" not in path:
+            return True
+        parent = path.split("/", 1)[0]
+        return (self.root / parent).is_dir() or (self.root / file).parent.joinpath(parent).is_dir()
+
     def path_exists(self, reference: str, from_file: str) -> bool:
+        if not self.local_reference(reference, from_file):
+            return True  # not enough evidence that this path belongs to the project
         reference = reference.replace("\\", "/")
         while reference.startswith("./"):
             reference = reference[2:]
@@ -416,7 +458,7 @@ class _ProjectFacts:
         return self._targets
 
 
-def _dead_references(file: str, text: str, project: _ProjectFacts) -> list[Finding]:
+def _dead_references(file: str, text: str, project: _ProjectFacts, guards: bool = False) -> list[Finding]:
     findings = []
     fenced = False
     lines = text.splitlines()
@@ -426,13 +468,16 @@ def _dead_references(file: str, text: str, project: _ProjectFacts) -> list[Findi
             continue
         if fenced:
             continue
+        if re.search(r"\b(?:runtime|run time|other repo|another repo|generated at)\b|运行时|其他仓库", line, re.I):
+            continue
         imported = _IMPORT.match(line.strip())
         if imported and not project.path_exists(imported.group(1), file):
             findings.append(Finding("dead-reference", file, number, f"imports `{imported.group(1)}`, which does not exist"))
         for span in _CODE_SPAN.findall(line):
             problem = _reference_problem(span.strip(), file, project)
             if problem:
-                findings.append(Finding("dead-reference", file, number, problem))
+                guard = guards and re.search(r"\b(?:guard|hook)\b|守卫|钩子", line, re.I)
+                findings.append(Finding("unenforced-rule" if guard else "dead-reference", file, number, problem))
     return findings
 
 
