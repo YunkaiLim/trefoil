@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from trefoil import ordering, routing, seats
+from trefoil import danger, ordering, routing, seats
 from trefoil.executors import PueueClient
 from trefoil.governor import RELEASE, SKIP, Governor, governor_settings_from_table
 from trefoil.hardware import HardwareReading
@@ -179,3 +179,15 @@ def test_gov_status_reads_a_row_whose_reasons_are_not_text(root):
     code, out, err = cli("gov", "status")
     assert code == 0, err
     assert "lane codex max_parallel 2 reached" in out and " 3" in out
+
+
+# C9: a last alert in the future (the clock stepped back, or the state file came from a clock
+# that was ahead) silenced memory alerts until the clock passed it plus the cool-down.
+def test_a_last_alert_in_the_future_does_not_silence_alerts(tmp_path):
+    state = tmp_path / danger.STATE_FILE
+    now = datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc)
+    state.write_text(json.dumps({"last_alert": (now + timedelta(days=3)).isoformat()}), encoding="utf-8")
+    watch = danger.DangerWatch(danger.DangerSettings(ram_free_mb=6000, cooldown_minutes=30), state)
+    assert watch.check(danger.Memory(ram_free_mb=1500), now, lambda: [], [], []) is not None
+    # the alert it just sent starts a normal cool-down again
+    assert watch.check(danger.Memory(ram_free_mb=1500), now + timedelta(minutes=5), lambda: [], [], []) is None

@@ -297,7 +297,9 @@ class DangerWatch:
         if not lines or not self.settings.enabled:
             return False
         last = self._load()
-        return last is None or now - last >= timedelta(minutes=self.settings.cooldown_minutes)
+        # A last alert in the future (a clock that stepped back, or a state file written by a
+        # clock that was ahead) is stale: it must not silence alerts until the clock catches up.
+        return last is None or last > now or now - last >= timedelta(minutes=self.settings.cooldown_minutes)
 
     def check(self, memory: Memory, now: datetime, processes: Callable[[], Sequence[ProcessInfo]],
               tasks: Sequence[TaskRef], locks: Sequence[LockRef], held_for_hardware: int = 0) -> Alert | None:
