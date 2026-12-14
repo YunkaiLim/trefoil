@@ -60,7 +60,7 @@ The project root is the directory given by `--project`, else `TREFOIL_PROJECT`, 
 | `trefoil.jobqueue` | M1 | Durable queue operations: submit, claim, heartbeat, finish, recover, list. |
 | `trefoil.scheduler` | M1 | Admission control. A pure function from (job, snapshot) to (admit?, reasons). |
 | `trefoil.quota` | M1 | Quota-window arithmetic and usage accounting per lane. |
-| `trefoil.hardware` | M1 | `HardwareBackend` interface; `system` (psutil), `nvml` (nvidia-ml-py), `fake`. |
+| `trefoil.hardware` | M1 | `HardwareBackend` interface; `system` (psutil, `/proc` fallback on Linux), `nvml` (nvidia-ml-py), `nvsmi`, `rocmsmi`, `select` (probe choice), `fake`. See [HARDWARE.md](HARDWARE.md). |
 | `trefoil.adapters` | M1 | `AgentAdapter` interface; CLI adapters for Claude Code, Codex CLI, Gemini CLI; `fake`. |
 | `trefoil.gate` | M1 | Acceptance gate: runs `done_when` checks and returns evidence. |
 | `trefoil.runner` | M1 | Worker loop: claim, build prompt, run adapter, run gate, record outcome. |
@@ -153,7 +153,7 @@ cpu-heavy = 1
 light = 4
 
 [hardware]
-gpu_probe = "nvml"            # nvml | nvidia-smi | none
+gpu_probe = "nvml"            # nvml | nvidia-smi | rocm-smi | none | auto
 cpu_samples = 3               # readings averaged for cpu_avg_percent_max
 disk_path = ""                # where free disk space is read; empty = the project root
 
@@ -197,7 +197,7 @@ Built-in lanes `claude`, `codex` and `gemini` exist without configuration (adapt
 | `cpu_avg_percent_max` | every job | CPU averaged over the last `cpu_samples` readings |
 | `disk_free_mb_min` | every job | free space at `disk_path` |
 
-`[hardware] gpu_probe` picks how GPUs are read: NVML (default), the driver's `nvidia-smi` command, or `none` to skip GPU checks with a note.
+`[hardware] gpu_probe` picks how GPUs are read: NVML (default), the driver's `nvidia-smi` command, AMD's `rocm-smi`, `none` to skip GPU checks with a note, or `auto` to choose one when the configuration loads ([HARDWARE.md](HARDWARE.md)).
 
 Top-level tables owned by other modules are accepted here and read by their module with `load_extension_table(root, name)`: `hygiene`, `map`, `crystallizer`, `canary`, and for governor mode `governor`, `resources`, `effort`, `guards`, `seats`, `policy`, `routing`, `report`, `methods`, `skills`, `quick`. `docs/examples/governor.toml` shows every governor-mode key with a comment.
 
@@ -278,7 +278,7 @@ class HardwareBackend(Protocol):
     def read(self) -> HardwareReading: ...
 ```
 
-`SystemBackend` composes psutil (CPU, RAM, free disk at `disk_path`) with a GPU probe; `SystemBackend.from_config(config)` follows `[hardware]`. Probes: `NvmlProbe` (nvidia-ml-py; imported lazily), `NvidiaSmiProbe(run=subprocess.run, exe="nvidia-smi")` (one `--query-gpu=index,name,memory.used,memory.total,temperature.gpu,power.draw,utilization.gpu --format=csv,noheader,nounits` call with a timeout and no console window; `[N/A]` readings become `None`) and `NoGpuProbe`. For every probe a failure becomes an empty GPU list plus a note. `CpuAverager(window)` keeps the last `window` CPU samples: each read takes one non-blocking psutil sample, which covers the time since the previous one; the first sample in a thread blocks briefly because psutil's first non-blocking value means nothing. `FakeBackend` returns scripted readings for tests. A new OS or GPU vendor is a new class implementing `read()`.
+`SystemBackend` composes psutil (CPU, RAM, free disk at `disk_path`) with a GPU probe; `SystemBackend.from_config(config)` follows `[hardware]`. Probes: `NvmlProbe` (nvidia-ml-py; imported lazily), `NvidiaSmiProbe(run=subprocess.run, exe="nvidia-smi")` (one `--query-gpu=index,name,memory.used,memory.total,temperature.gpu,power.draw,utilization.gpu --format=csv,noheader,nounits` call with a timeout and no console window; `[N/A]` readings become `None`) `RocmSmiProbe` (one `rocm-smi ... --json` call, parsed by meaning because field names differ between ROCm releases) and `NoGpuProbe`. For every probe a failure becomes an empty GPU list plus a note. `CpuAverager(window)` keeps the last `window` CPU samples: each read takes one non-blocking psutil sample, which covers the time since the previous one; the first sample in a thread blocks briefly because psutil's first non-blocking value means nothing. `FakeBackend` returns scripted readings for tests. A new OS or GPU vendor is a new class implementing `read()`. psutil is imported on first use; on Linux, RAM and CPU fall back to `/proc/meminfo` and `/proc/stat` when it cannot be imported or read.
 
 ## 7. Adapters (`trefoil.adapters`)
 

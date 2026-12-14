@@ -33,7 +33,7 @@ max_parallel = 1
 # -- hardware: absolute limits next to percentages (D34); 0 = not checked ------------------
 
 [hardware]
-gpu_probe = "nvidia-smi"    # nvml | nvidia-smi | none
+gpu_probe = "nvidia-smi"    # nvml | nvidia-smi | rocm-smi | none | auto (docs/HARDWARE.md)
 cpu_samples = 5             # readings averaged for cpu_avg_percent_max
 
 [hardware.thresholds]

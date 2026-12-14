@@ -1,0 +1,44 @@
+{
+  "system": {"Driver version": "6.0.0"},
+  "card0": {
+    "Temperature (Sensor edge) (C)": "N/A",
+    "Temperature (Sensor junction) (C)": "58.0",
+    "Temperature (Sensor memory) (C)": "49.0",
+    "Current Socket Graphics Package Power (W)": "210.0",
+    "Max Graphics Package Power (W)": "750.0",
+    "GPU use (%)": "87",
+    "VRAM Total Memory (B)": "206141652992",
+    "VRAM Total Used Memory (B)": "103070826496",
+    "Card Series": "Instinct Test Accelerator",
+    "Card Model": "0x74a1",
+    "Card Vendor": "Advanced Micro Devices, Inc. [AMD/ATI]",
+    "Card SKU": "N/A"
+  },
+  "card10": {
+    "Temperature (Sensor edge) (C)": "N/A",
+    "Temperature (Sensor junction) (C)": "N/A",
+    "Average Graphics Package Power (W)": "N/A",
+    "GPU use (%)": "N/A",
+    "VRAM Total Memory (B)": "8573157376",
+    "VRAM Total Used Memory (B)": "0",
+    "Card Series": "N/A",
+    "Card Model": "0x73ff",
+    "Card SKU": "N/A"
+  },
+  "card2": {
+    "Temperature (Sensor edge) (C)": "38.0",
+    "Average Graphics Package Power (W)": "9.0",
+    "GPU use (%)": "0",
+    "VRAM Total Memory (B)": "17163091968",
+    "VRAM Total Used Memory (B)": "536870912",
+    "Card Series": "Radeon Test Card 16GB",
+    "Card Model": "0x73bf"
+  },
+  "card3": {
+    "Temperature (Sensor edge) (C)": "40.0",
+    "GPU use (%)": "1",
+    "VRAM Total Memory (B)": "N/A",
+    "VRAM Total Used Memory (B)": "N/A",
+    "Card Series": "Radeon Test Card Without VRAM Readings"
+  }
+}

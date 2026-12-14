@@ -39,6 +39,10 @@ class DoctorReport:
     clis: tuple[CliStatus, ...]
     queue_counts: Mapping[str, int] = field(default_factory=dict)
     state_error: str = ""
+    gpu_probe: str = ""  # the probe [hardware] gpu_probe resolved to
+    gpu_probe_reason: str = ""  # why that probe was chosen
+    memory_source: str = ""  # where RAM was read, when the backend says (psutil or /proc/meminfo)
+    cpu_source: str = ""  # where CPU was read, when the backend says
 
     def to_dict(self) -> dict[str, Any]:
         reading = self.hardware
@@ -50,6 +54,10 @@ class DoctorReport:
             "config_file": self.config_file,
             "hardware": {
                 "backend": self.backend,
+                "gpu_probe": self.gpu_probe,
+                "gpu_probe_reason": self.gpu_probe_reason,
+                "memory_source": self.memory_source,
+                "cpu_source": self.cpu_source,
                 "error": self.hardware_error,
                 "cpu_percent": reading.cpu_percent if reading else None,
                 "cpu_avg_percent": reading.cpu_avg_percent if reading else None,
@@ -120,6 +128,10 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
         clis=tuple(clis),
         queue_counts=counts,
         state_error=state_error,
+        gpu_probe=config.hardware.gpu_probe,
+        gpu_probe_reason=config.hardware.gpu_probe_reason,
+        memory_source=str(getattr(backend, "memory_source", "") or ""),
+        cpu_source=str(getattr(backend, "cpu_source", "") or ""),
     )
 
 
@@ -132,6 +144,11 @@ def render(report: DoctorReport) -> str:
         "",
         f"Hardware (backend: {report.backend})",
     ]
+    if report.gpu_probe:
+        lines.append(f"  GPU probe: {report.gpu_probe} ({report.gpu_probe_reason or 'no reason recorded'})")
+    for what, source in (("RAM", report.memory_source), ("CPU", report.cpu_source)):
+        if source and source != "psutil":
+            lines.append(f"  {what} read from {source}")
     reading = report.hardware
     if reading is None:
         lines.append(f"  could not read hardware: {report.hardware_error}")

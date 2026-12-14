@@ -163,3 +163,11 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **Observed.** Governor mode uses effort, guards, failures and routing; `trefoil submit` and `trefoil run` do not yet.
 
 **Proposal.** At submit: choose a missing tier with `effort.tier` and store its reasons, refuse on `effort.effort_problems`, `effort.streak_check` and `effort.fallback_check`, evaluate guards, lint seat briefs, and refuse a card `routing.blocking_limit` blocks. At claim: `effort.resolve_model` (hold without the approval file), and `FullPower.effective_effort`. After a run: `failures.classify` instead of substring matching (the default exhaustion list holds a bare `429`), routing outcomes after the gate, and the executor's preflight check. Optional card fields `allowed_writes`, `same_effort_reason`, `why`, `origin`, `owner_request`, `subject`, `kind` and `siblings` would let cards carry what governor mode reads from front matter.
+
+## P20. Make `gpu_probe = "auto"` the default
+
+**Observed.** The default probe is `nvml`. On a Linux machine with an AMD card, or on macOS, the default reads no GPU, so GPU work with a VRAM limit waits until the owner finds `gpu_probe` in [HARDWARE.md](HARDWARE.md).
+
+**What was done meanwhile.** `auto` exists and is opt-in; the default stays `nvml`, so nothing changes for a configuration that does not set it. `trefoil doctor` names the probe and why, and on macOS suggests `none` or `auto`.
+
+**Proposal.** Make `auto` the default. On Windows with NVIDIA it picks `nvidia-smi` instead of `nvml` (both read the same card); everywhere else it reads what is there or, on macOS, turns GPU checks into a note.

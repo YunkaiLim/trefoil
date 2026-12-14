@@ -77,7 +77,7 @@ cooldown_minutes = 15
 
 Use `approve ID` to release an approval hold, `cancel ID` to cancel work and `retry ID` to requeue a failed, cancelled or needs-work job. Higher integer `priority` runs first within eligible work. Lane `enabled = false` disables dispatch. A command override supplies the executable and base arguments. Set model, sandbox and permission mode on the lane, max_turns on the card and other arguments in the lane's extra_args array.
 
-A quota window's `budget_minutes` is your own time throttle. It cannot tell you your remaining subscription balance. Exhaustion messages can hold a lane until reset or cooldown. CPU and RAM thresholds cover all jobs. GPU checks cover gpu-heavy jobs and classes with a positive VRAM estimate. The default gpu-heavy reservation is 1024 MiB. Tune it for your workload.
+A quota window's `budget_minutes` is your own time throttle. It cannot tell you your remaining subscription balance. Exhaustion messages can hold a lane until reset or cooldown. CPU and RAM thresholds cover all jobs. GPU checks cover gpu-heavy jobs and classes with a positive VRAM estimate. The default gpu-heavy reservation is 1024 MiB. Tune it for your workload. For Linux, AMD GPUs and macOS, see [hardware backends](docs/HARDWARE.md).
 
 [Design and configuration](docs/DESIGN.md) · [Requirements](docs/REQUIREMENTS.md) · [MIT license](LICENSE)
 
