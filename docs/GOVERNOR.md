@@ -222,7 +222,34 @@ verdict: not ready to take over: reality broke a hard cap, a hardware limit or a
 
 Two owner tools, both read again on every tick, so an edit takes effect at the next tick. Code: `trefoil.ordering`.
 
-**Order file.** `[governor] order_file = "release-order.toml"` (relative to the project root) names a TOML file with `order = [...]`, or a JSON file holding a list or `{"order": [...]}` (example: `docs/examples/release-order.toml`). Entries are queue task ids (`12`, `"12"`, `"#12"`) or names. Listed candidates are considered first, in the file's order; every other candidate keeps its usual place (priority, quota pressure, id) after them. The order only decides who goes first: a listed task held for a cap, a lock or the hardware does not stop the next one. Entries for tasks that are not in the queue (done and cleaned, or not submitted yet) are passed over. A file that cannot be read or parsed is a tick note and the usual order is used; nothing is held for it. `gov explain` shows `order position k of n (file)`.
+**Order file.** `[governor] order_file = "release-order.toml"` (relative to the project root) names a TOML file with `order = [...]`, or a JSON file holding a list or `{"order": [...]}` (example: `docs/examples/release-order.toml`). Entries are queue task ids (`12`, `"12"`, `"#12"`) or names. Listed candidates are considered first, in the file's order. The order only decides who goes first among them: a listed task held for a cap, a lock or the hardware does not stop the next one. Entries for tasks that are not in the queue (done and cleaned, or not submitted yet) are passed over.
+
+The file's `unlisted` key says what happens to a candidate it does not list:
+
+```toml
+order = [12, "level-07"]
+unlisted = "hold"    # the default: an unlisted task is never released while the file is in use
+# unlisted = "after" # released only once no listed task is still stashed or queued, then in its usual order
+```
+
+- `"hold"` (the default, also for a bare JSON list): the task is held with `not in the order file (FILE); unlisted tasks are held (unlisted = "hold")`. It never takes a free slot, or a lane's one release of the pass, from a listed task. In run mode a held queued task is stashed again, as for any hold (`stash_held_queued`). With the file removed, the usual order applies again.
+- `"after"`: the task is held while any listed task is still stashed or queued and was not released earlier in the same pass (`... released after every listed task, and #N has not started yet`). A listed task that is running, paused or done no longer counts. A listed task that stays held (a lock, a slot) keeps every unlisted task waiting. Once none is waiting, unlisted tasks keep their usual place (priority, quota pressure, id).
+
+A file that cannot be read or parsed, or that has an unknown key or an `unlisted` other than `"hold"` or `"after"`, is a tick note and the usual order is used; nothing is held for it.
+
+**Parking one task.** To keep a single task back without listing everything else, a lead drops a file in its task folder and gives the project a guard rule that holds on it (GUARDS.md, `[[guards.rules]]`):
+
+```toml
+[[guards.rules]]
+name = "parked-by-lead"
+incident = "a task the lead parked for another worker was picked by the scheduler"
+action = "hold"
+when.files_present = ["HELD_*.txt"]
+examples.pass = [{ files = ["TASK.md"] }]
+examples.fail = [{ files = ["TASK.md", "HELD_other-worker.txt"] }]
+```
+
+The task is held with the rule's name while any `HELD_*.txt` is in its folder, and released at the next tick after the file is removed. A held task takes no slot, so the next candidate goes in its place. `gov explain` shows `order position k of n (file)`.
 
 **`after`.** A task waits for other tasks with an `AFTER.txt` in its task folder (one entry per line; blank lines and `#` comments are ignored, but a line starting `#12` names task 12) or with an `after: [12, "schema-migration"]` field in its card's front matter. `AFTER.txt` wins when both are there. The task is not released until every task it names finished with success:
 
