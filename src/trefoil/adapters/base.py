@@ -17,6 +17,7 @@ class RunRequest:
     timeout_s: float | None = None
     max_turns: int | None = None
     model: str = ""
+    canary: bool = False
     cancel: threading.Event | None = None  # set by the worker when it is asked to stop
 
 
@@ -28,6 +29,8 @@ class RunResult:
     timed_out: bool = False
     cancelled: bool = False
     error: str = ""
+    model: str = ""
+    tokens_used: int | None = None
 
     @property
     def ok(self) -> bool:

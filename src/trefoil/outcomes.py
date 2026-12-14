@@ -23,6 +23,7 @@ class Outcome:
     passed: bool  # every evidence check passed
     started_at: datetime
     finished_at: datetime
+    tokens_used: int | None = None
 
     @property
     def duration_s(self) -> float:
@@ -53,7 +54,7 @@ def insert(conn: sqlite3.Connection, outcome: Outcome) -> None:
     """Record an attempt inside the caller's transaction."""
     conn.execute(
         "INSERT INTO outcomes (job_id, attempt, lane, role, task_type, model, state, passed,"
-        " started_at, finished_at, duration_s, quota_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " started_at, finished_at, duration_s, quota_minutes, tokens_used) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             outcome.job_id,
             outcome.attempt,
@@ -67,6 +68,7 @@ def insert(conn: sqlite3.Connection, outcome: Outcome) -> None:
             to_iso(outcome.finished_at),
             outcome.duration_s,
             outcome.quota_minutes,
+            outcome.tokens_used,
         ),
     )
 
@@ -85,6 +87,7 @@ def list_outcomes(db_path: Path) -> list[Outcome]:
             state=row["state"],
             passed=bool(row["passed"]),
             started_at=from_iso(row["started_at"]),
+            tokens_used=row["tokens_used"],
             finished_at=from_iso(row["finished_at"]),
         )
         for row in rows

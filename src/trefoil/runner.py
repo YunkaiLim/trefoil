@@ -245,6 +245,8 @@ class Worker:
 
         result_doc = {
             "exit_code": result.exit_code,
+            "model": result.model or lane.model,
+            "tokens_used": result.tokens_used,
             "timed_out": result.timed_out,
             "duration_s": round(result.duration_s, 3),
             "error": result.error,
@@ -272,7 +274,8 @@ class Worker:
         now = self._clock()
         outcome = outcomes.Outcome(
             job_id=job.id, attempt=job.attempts, lane=job.lane, role=job.role,
-            task_type=job.task_type, model=lane.model if lane else "",
+            task_type=job.task_type, model=result.get("model") or (lane.model if lane else ""),
+            tokens_used=result.get("tokens_used"),
             state=state, passed=state == DONE,
             started_at=job.started_at or now, finished_at=now,
         )

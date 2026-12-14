@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -15,6 +16,7 @@ import time
 from collections.abc import Callable, Sequence
 
 from trefoil.adapters.base import RunRequest, RunResult, SpawnCallback
+from trefoil.gitutil import git
 from trefoil.procs import terminate_own_child
 
 Which = Callable[[str], str | None]
@@ -68,6 +70,9 @@ class CliAdapter:
 
     def build_argv(self, request: RunRequest) -> list[str]:
         return [*self.command, *self._args, *self.extra_args(request)]
+
+    def usage_metadata(self, stdout: str, stderr: str) -> tuple[str, int | None]:
+        return "", None
 
     def read_usage(self) -> float | None:
         return None
@@ -124,16 +129,18 @@ class CliAdapter:
                 feeder.join(timeout=5.0)
         duration = time.monotonic() - started
         stdout = stdout_path.read_text(encoding="utf-8", errors="replace")
+        stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
+        model, tokens = self.usage_metadata(stdout, stderr)
         error = ""
         if cancelled:
             error = "cancelled: the worker was asked to stop"
         elif timed_out:
             error = f"timed out after {request.timeout_s:.0f}s; Trefoil stopped the process it started"
         elif child.returncode != 0:
-            tail = stderr_path.read_text(encoding="utf-8", errors="replace").strip()[-500:]
+            tail = stderr.strip()[-500:]
             error = f"{self.name} CLI exited with code {child.returncode}" + (f": {tail}" if tail else "")
         return RunResult(
-            exit_code=child.returncode,
+            exit_code=child.returncode, model=model or request.model, tokens_used=tokens,
             final_text=self.extract_final_text(stdout),
             duration_s=duration,
             timed_out=timed_out,
@@ -188,10 +195,40 @@ class CodexAdapter(CliAdapter):
         return [*argv, *self._args, *self.extra_args(request), "-"]
 
     def extra_args(self, request: RunRequest) -> list[str]:
-        args = ["--sandbox", self.sandbox] if self.sandbox else []
+        args = ["--sandbox", self.sandbox or "workspace-write"]
+        if request.canary or git(request.cwd, "rev-parse", "--is-inside-work-tree")[1].strip() != "true":
+            if "--skip-git-repo-check" not in (*self.command, *self._args):
+                args.append("--skip-git-repo-check")
         if request.model:
             args += ["--model", request.model]
         return args
+
+    def usage_metadata(self, stdout: str, stderr: str) -> tuple[str, int | None]:
+        # Prefer the CLI's diagnostic header and trailer to agent prose.
+        text = re.sub(r"\x1b\[[0-9;]*m", "", stderr or stdout)
+        header = re.search(r"(?im)^model:\s*(\S+)", text)
+        counts = re.findall(r"(?im)^tokens used:?\s*([\d,]+)", text)
+        model = header[1] if header else ""
+        total = int(counts[-1].replace(",", "")) if counts and counts[-1].replace(",", "").isdigit() else None
+        for line in stdout.splitlines():
+            if not line.startswith("{"):
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if isinstance(event.get("model"), str):
+                model = event["model"]
+            usage = event.get("usage")
+            if isinstance(usage, dict):
+                n = usage.get("total_tokens")
+                if n is None and all(isinstance(usage.get(k), int) for k in ("input_tokens", "output_tokens")):
+                    n = usage["input_tokens"] + usage["output_tokens"]
+                if isinstance(n, int) and 0 <= n < 2**63:
+                    total = n
+        return model, total
 
 
 class GeminiAdapter(CliAdapter):

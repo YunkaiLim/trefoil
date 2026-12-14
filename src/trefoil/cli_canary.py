@@ -100,7 +100,7 @@ def _run(ctx: Any) -> int:
         for index in range(count):
             scratch = ctx.config.state_dir / "canary" / stamp / f"{task.id}-{index + 1}"
             scratch.mkdir(parents=True, exist_ok=True)  # an empty folder: the agent has nothing of the project to change
-            result = adapter.run(RunRequest(prompt=task.prompt, cwd=scratch, job_dir=scratch, timeout_s=settings.timeout_seconds, model=ctx.args.model or lane.model))
+            result = adapter.run(RunRequest(canary=True, prompt=task.prompt, cwd=scratch, job_dir=scratch, timeout_s=settings.timeout_seconds, model=ctx.args.model or lane.model))
             if not result.ok:
                 problem = result.error or ("timed out" if result.timed_out else f"exit code {result.exit_code}")
                 break

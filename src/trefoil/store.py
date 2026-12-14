@@ -9,7 +9,7 @@ from pathlib import Path
 
 from trefoil.config import STATE_DIR
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -140,7 +140,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
         )
     if version == SCHEMA_VERSION:
         return
-    conn.executescript("BEGIN IMMEDIATE;" + _SCHEMA + f"PRAGMA user_version={SCHEMA_VERSION}; COMMIT;")
+    # Recheck under the writer lock in case another worker migrated first.
+    conn.executescript("BEGIN IMMEDIATE;" + _SCHEMA)
+    try:
+        if "tokens_used" not in {row[1] for row in conn.execute("PRAGMA table_info(outcomes)")}:
+            conn.execute("ALTER TABLE outcomes ADD COLUMN tokens_used INTEGER")
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 @contextmanager
