@@ -52,8 +52,11 @@ class DoctorReport:
                 "backend": self.backend,
                 "error": self.hardware_error,
                 "cpu_percent": reading.cpu_percent if reading else None,
+                "cpu_avg_percent": reading.cpu_avg_percent if reading else None,
                 "ram_used_mb": reading.ram_used_mb if reading else None,
                 "ram_total_mb": reading.ram_total_mb if reading else None,
+                "ram_free_mb": reading.ram_free_mb if reading else None,
+                "disk_free_mb": reading.disk_free_mb if reading else None,
                 "gpu_note": reading.gpu_note if reading else "",
                 "gpus": [
                     {
@@ -61,8 +64,10 @@ class DoctorReport:
                         "name": gpu.name,
                         "vram_used_mb": gpu.vram_used_mb,
                         "vram_total_mb": gpu.vram_total_mb,
+                        "vram_free_mb": gpu.vram_free_mb,
                         "temperature_c": gpu.temperature_c,
                         "power_w": gpu.power_w,
+                        "utilization_percent": gpu.utilization_percent,
                     }
                     for gpu in (reading.gpus if reading else ())
                 ],
@@ -131,18 +136,23 @@ def render(report: DoctorReport) -> str:
     if reading is None:
         lines.append(f"  could not read hardware: {report.hardware_error}")
     else:
-        lines.append(f"  CPU: {reading.cpu_percent:.0f}%")
+        average = f" (average {reading.cpu_avg_percent:.0f}%)" if reading.cpu_avg_percent is not None else ""
+        lines.append(f"  CPU: {reading.cpu_percent:.0f}%{average}")
         lines.append(
-            f"  RAM: {reading.ram_used_mb / 1024:.1f} / {reading.ram_total_mb / 1024:.1f} GB ({reading.ram_percent:.0f}%)"
+            f"  RAM: {reading.ram_used_mb / 1024:.1f} / {reading.ram_total_mb / 1024:.1f} GB ({reading.ram_percent:.0f}%), "
+            f"{reading.ram_free_mb / 1024:.1f} GB free"
         )
+        if reading.disk_free_mb is not None:
+            lines.append(f"  Disk: {reading.disk_free_mb / 1024:.1f} GB free")
         if not reading.gpus:
             lines.append(f"  GPU: none detected ({reading.gpu_note or 'no details'})")
         for gpu in reading.gpus:
             temperature = f"{gpu.temperature_c:.0f} C" if gpu.temperature_c is not None else "temperature n/a"
             power = f"{gpu.power_w:.0f} W" if gpu.power_w is not None else "power n/a"
+            busy = f"  {gpu.utilization_percent:.0f}% busy" if gpu.utilization_percent is not None else ""
             lines.append(
                 f"  GPU {gpu.index}: {gpu.name}  VRAM {gpu.vram_used_mb / 1024:.1f} / "
-                f"{gpu.vram_total_mb / 1024:.1f} GB ({gpu.vram_percent:.0f}%)  {temperature}  {power}"
+                f"{gpu.vram_total_mb / 1024:.1f} GB ({gpu.vram_percent:.0f}%)  {temperature}  {power}{busy}"
             )
         for item in report.over_threshold:
             lines.append(f"  WARNING: {item}")

@@ -28,7 +28,7 @@ from trefoil.timeutil import Clock, describe_age, to_iso, utcnow
 class Services:
     """Everything the CLI reaches outside the process. Tests swap these for fakes."""
 
-    backend: Callable[[Config], HardwareBackend] = lambda config: SystemBackend()
+    backend: Callable[[Config], HardwareBackend] = SystemBackend.from_config
     adapters: Callable[[Config], Mapping[str, AgentAdapter]] = build_adapters
     clock: Clock = utcnow
     out: TextIO | None = None

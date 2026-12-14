@@ -45,6 +45,9 @@ class NvmlProbe:
                             _optional(lambda: nvml.nvmlDeviceGetTemperature(handle, nvml.NVML_TEMPERATURE_GPU))
                         ),
                         power_w=_number(_optional(lambda: nvml.nvmlDeviceGetPowerUsage(handle)), scale=0.001),
+                        utilization_percent=_number(
+                            _optional(lambda: nvml.nvmlDeviceGetUtilizationRates(handle).gpu)
+                        ),
                     )
                 )
         except Exception as exc:
