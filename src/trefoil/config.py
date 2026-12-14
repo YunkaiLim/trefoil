@@ -21,6 +21,7 @@ ADAPTER_KINDS = ("claude", "codex", "gemini", "fake")
 BUILTIN_LANES = ("claude", "codex", "gemini")
 EXHAUSTION = ("RESOURCE_EXHAUSTED", "429", "rate limit", "usage limit")
 DEFAULT_ROLE = "unassigned"
+GPU_PROBES = ("nvml", "nvidia-smi", "none")
 
 
 class ConfigError(ValueError):
@@ -33,13 +34,30 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class Thresholds:
-    """Admission stops above these. A value of 0 switches that check off."""
+    """Admission stops past these. A value of 0 switches that check off.
+
+    The percent thresholds compare shares of the total. The absolute ones (D34)
+    compare megabytes and an averaged CPU reading, for machines where a share says
+    little, such as a graphics card that idles at 90 % VRAM."""
 
     gpu_vram_percent: float = 90.0
     gpu_temperature_c: float = 85.0
     gpu_power_w: float = 0.0
     cpu_percent: float = 90.0
     ram_percent: float = 90.0
+    ram_free_mb_min: float = 0.0  # hold every job while free RAM is below this
+    gpu_vram_used_mb_max: float = 0.0  # hold GPU-wanting jobs while used VRAM is above this
+    cpu_avg_percent_max: float = 0.0  # hold every job while the averaged CPU is above this
+    disk_free_mb_min: float = 0.0  # hold every job while free disk space is below this
+
+
+@dataclass(frozen=True)
+class HardwareSettings:
+    """How the system backend reads the machine: the plain keys of ``[hardware]``."""
+
+    gpu_probe: str = "nvml"  # nvml | nvidia-smi | none
+    cpu_samples: int = 3  # CPU readings averaged for cpu_avg_percent_max
+    disk_path: str = ""  # where free disk space is read; empty means the project root
 
 
 @dataclass(frozen=True)
@@ -90,6 +108,7 @@ class Config:
     root: Path
     limits: Mapping[str, int] = field(default_factory=lambda: MappingProxyType(dict(DEFAULT_LIMITS)))
     thresholds: Thresholds = Thresholds()
+    hardware: HardwareSettings = HardwareSettings()
     estimates: Mapping[str, Estimate] = field(default_factory=lambda: MappingProxyType({}))
     accounts: Mapping[str, Account] = field(default_factory=lambda: MappingProxyType({}))
     lanes: Mapping[str, Lane] = field(default_factory=lambda: MappingProxyType({}))
@@ -104,6 +123,11 @@ class Config:
     @property
     def db_path(self) -> Path:
         return self.state_dir / "state.sqlite"
+
+    @property
+    def disk_path(self) -> Path:
+        """Where free disk space is read: ``[hardware] disk_path`` (relative to the root), else the root."""
+        return self.root / self.hardware.disk_path if self.hardware.disk_path else self.root
 
     def job_dir(self, job_id: str) -> Path:
         return self.state_dir / "jobs" / job_id
@@ -162,11 +186,13 @@ def config_from_dict(data: Mapping[str, Any], root: Path, source: Path | None = 
 
     hardware = _table(data, "hardware", problems)
     for key in hardware:
-        if key not in {"thresholds", "estimates"}:
+        if key not in {"thresholds", "estimates", "gpu_probe", "cpu_samples", "disk_path"}:
             problems.append(f"[hardware] unknown key {key!r}")
     thresholds = _dataclass_from(Thresholds, _table(hardware, "thresholds", problems), "[hardware.thresholds]", problems)
-    if thresholds.cpu_percent > 100:
-        problems.append("[hardware.thresholds] cpu_percent must be between 0 and 100")
+    for key in ("cpu_percent", "cpu_avg_percent_max"):
+        if getattr(thresholds, key) > 100:
+            problems.append(f"[hardware.thresholds] {key} must be between 0 and 100")
+    settings = _hardware_settings(hardware, problems)
     estimates: dict[str, Estimate] = {}
     for name, raw in _table(hardware, "estimates", problems).items():
         if name not in RESOURCE_CLASSES:
@@ -232,6 +258,7 @@ def config_from_dict(data: Mapping[str, Any], root: Path, source: Path | None = 
         root=Path(root).resolve(),
         limits=MappingProxyType(limits),
         thresholds=thresholds,
+        hardware=settings,
         estimates=MappingProxyType(estimates),
         lanes=MappingProxyType(lanes),
         accounts=MappingProxyType(accounts),
@@ -241,8 +268,12 @@ def config_from_dict(data: Mapping[str, Any], root: Path, source: Path | None = 
     )
 
 
-# Sections owned by later milestones are validated by their own modules.
-_EXTENSION_TABLES = {"hygiene", "map", "crystallizer", "canary"}
+# Sections owned by later milestones are validated by their own modules, which
+# read them with ``load_extension_table``.
+_EXTENSION_TABLES = {
+    "hygiene", "map", "crystallizer", "canary",
+    "governor", "resources", "effort", "guards", "seats", "policy", "routing", "report", "methods", "skills",
+}
 
 
 def _is_extension_table(key: str) -> bool:
@@ -263,6 +294,22 @@ def load_extension_table(root: Path, name: str) -> Mapping[str, Any]:
     if not isinstance(table, Mapping):
         raise ConfigError([f"[{name}] must be a table"])
     return table
+
+
+def _hardware_settings(hardware: Mapping[str, Any], problems: list[str]) -> HardwareSettings:
+    probe = hardware.get("gpu_probe", "nvml")
+    samples = hardware.get("cpu_samples", 3)
+    disk_path = hardware.get("disk_path", "")
+    if probe not in GPU_PROBES:
+        problems.append(f"[hardware] gpu_probe must be one of {', '.join(GPU_PROBES)} (got {probe!r})")
+        probe = "nvml"
+    if not _is_int(samples) or samples < 1:
+        problems.append("[hardware] cpu_samples must be a whole number of 1 or more")
+        samples = 3
+    if not isinstance(disk_path, str):
+        problems.append("[hardware] disk_path must be a path")
+        disk_path = ""
+    return HardwareSettings(gpu_probe=probe, cpu_samples=samples, disk_path=disk_path.strip())
 
 
 def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane | None:

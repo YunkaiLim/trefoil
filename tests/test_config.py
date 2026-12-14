@@ -106,3 +106,65 @@ def test_root_discovery(root, monkeypatch):
     assert find_root(start=nested, explicit=nested) == nested.resolve()
     monkeypatch.setenv("TREFOIL_PROJECT", str(nested))
     assert find_root(start=root) == nested.resolve()
+
+
+# -- v1.1: absolute limits, hardware settings, extension tables -------------
+
+
+def test_absolute_limits_default_off_and_are_read(root):
+    defaults = load_config(root)
+    thresholds = defaults.thresholds
+    assert (thresholds.ram_free_mb_min, thresholds.gpu_vram_used_mb_max) == (0.0, 0.0)
+    assert (thresholds.cpu_avg_percent_max, thresholds.disk_free_mb_min) == (0.0, 0.0)
+    assert (defaults.hardware.gpu_probe, defaults.hardware.cpu_samples, defaults.hardware.disk_path) == ("nvml", 3, "")
+    assert defaults.disk_path == root.resolve()
+
+    (root / "trefoil.toml").write_text(
+        """
+[hardware]
+gpu_probe = "nvidia-smi"
+cpu_samples = 5
+disk_path = "data"
+
+[hardware.thresholds]
+ram_free_mb_min = 8192
+gpu_vram_used_mb_max = 6000
+cpu_avg_percent_max = 85
+disk_free_mb_min = 2048
+gpu_vram_percent = 0
+""",
+        encoding="utf-8",
+    )
+    config = load_config(root)
+    thresholds = config.thresholds
+    assert (thresholds.ram_free_mb_min, thresholds.gpu_vram_used_mb_max) == (8192.0, 6000.0)
+    assert (thresholds.cpu_avg_percent_max, thresholds.disk_free_mb_min) == (85.0, 2048.0)
+    assert thresholds.gpu_vram_percent == 0.0 and thresholds.ram_percent == 90.0
+    assert (config.hardware.gpu_probe, config.hardware.cpu_samples) == ("nvidia-smi", 5)
+    assert config.disk_path == root.resolve() / "data"
+
+
+def test_every_bad_hardware_setting_is_reported_at_once(root):
+    data = {"hardware": {"gpu_probe": "amd", "cpu_samples": 0, "disk_path": 5, "fans": 2,
+                         "thresholds": {"cpu_avg_percent_max": 150, "ram_free_mb_min": -1}}}
+    with pytest.raises(ConfigError) as caught:
+        config_from_dict(data, root)
+    assert sorted(caught.value.problems) == sorted([
+        "[hardware] unknown key 'fans'",
+        "[hardware.thresholds] ram_free_mb_min must be a number of 0 or more",
+        "[hardware.thresholds] cpu_avg_percent_max must be between 0 and 100",
+        "[hardware] gpu_probe must be one of nvml, nvidia-smi, none (got 'amd')",
+        "[hardware] cpu_samples must be a whole number of 1 or more",
+        "[hardware] disk_path must be a path",
+    ])
+
+
+def test_v11_extension_tables_are_left_to_their_modules(root):
+    from trefoil.config import load_extension_table
+
+    names = ("governor", "resources", "effort", "guards", "seats", "policy", "routing", "report", "methods", "skills")
+    config_from_dict({name: {"anything": 1} for name in names}, root)
+    (root / "trefoil.toml").write_text('[governor]\nmode = "shadow"\n\n[policy]\nhard_limits = ["x"]\n', encoding="utf-8")
+    assert load_extension_table(root, "governor") == {"mode": "shadow"}
+    assert load_extension_table(root, "policy") == {"hard_limits": ["x"]}
+    assert load_extension_table(root, "routing") == {}
