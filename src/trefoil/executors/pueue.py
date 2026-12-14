@@ -2,7 +2,7 @@
 
 It reads ``pueue status --json`` and a task's ``pueue log``, and sends release
 commands only: ``enqueue``, ``start`` (resume or start by id), ``stash``, ``parallel``
-and ``add --stashed``.
+and ``add --stashed`` or ``add --delay`` (D41).
 There is deliberately no method that pauses, kills, removes, resets or signals a
 task (D35): the governor only decides when work may start, never stops it.
 
@@ -207,13 +207,18 @@ class PueueClient:
         label: str,
         after: Sequence[int] = (),
         working_directory: str | os.PathLike[str] | None = None,
+        *,
+        delay_seconds: int | None = None,
     ) -> int:
-        """Submit a task that waits, stashed, until the governor releases it. Returns its id."""
+        """Submit stashed work. With a delay, pueue enqueues it at expiry. Returns its id."""
         if not isinstance(command, str) or not command.strip():
             raise ValueError("command must be a non-empty string")
         if not isinstance(label, str) or not label.strip():
             raise ValueError("label must be a non-empty string")
-        args = ["add", "--stashed", "--print-task-id", "--group", _group_name(group), "--label", label.strip()]
+        if delay_seconds is not None and (not _is_int(delay_seconds) or delay_seconds < 1):
+            raise ValueError("delay_seconds must be a positive integer")
+        wait = ["--stashed"] if delay_seconds is None else ["--delay", str(delay_seconds)]
+        args = ["add", *wait, "--print-task-id", "--group", _group_name(group), "--label", label.strip()]
         if working_directory is not None:
             args += ["--working-directory", os.fspath(working_directory)]
         if after:

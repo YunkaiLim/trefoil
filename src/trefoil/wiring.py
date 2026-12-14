@@ -724,6 +724,7 @@ def build_governor(
         holds=holds,
         outcome_hook=FinishedTasks(config, client, settings, policy=policy, rules=rules),
         hold_lane=queue.hold_lane,
+        hold_deadlines=lambda: queue.holds() if config.db_path.exists() else {},
         record=record,
         model_for=model_describer(config, rules),
     )

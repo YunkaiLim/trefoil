@@ -3,7 +3,8 @@
 The external queue (pueue) owns task state and processes. Trefoil owns admission
 decisions and their reasons (D33). The governor only ever releases work: it enqueues
 a stashed task, starts or resumes one by id, stashes a queued task it holds, and sets
-a governed group's parallel limit. It never pauses, kills or signals a task (D35).
+a governed group's parallel limit. Opted-in lanes can submit a new copy after a
+quota stop (D41). It never pauses, kills or signals a task (D35).
 
 One ``Governor.tick`` reads the queue, the hardware (with an averaged CPU), the lock
 files and the quota holds, then walks the candidates (stashed, queued, or paused on
@@ -29,7 +30,7 @@ from typing import Any, Protocol
 import yaml
 
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
-from trefoil.config import STATE_DIR, Config, ConfigError, load_extension_table
+from trefoil.config import STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
 from trefoil.hardware.averager import CpuAverager
 from trefoil.hardware.base import HardwareBackend, HardwareReading
@@ -558,6 +559,8 @@ class QueueClient(Protocol):
     def start(self, task_id: int) -> None: ...
     def stash(self, task_id: int) -> None: ...
     def set_parallel(self, group: str, n: int) -> None: ...
+    def add_stashed(self, command: str, group: str, label: str, *, working_directory: str,
+                    delay_seconds: int | None = None) -> int: ...
 
 
 @dataclass(frozen=True)
@@ -727,6 +730,7 @@ class Governor:
         log_path: Path | None = None,
         outcome_hook: OutcomeHook | None = None,
         hold_lane: LaneHoldSink | None = None,
+        hold_deadlines: Callable[[], Mapping[str, datetime]] | None = None,
         record: bool = True,
         order: CandidateOrder | None = None,
         model_for: ModelFor | None = None,
@@ -754,6 +758,7 @@ class Governor:
         self._running_profiles: dict[tuple[int, Any], TaskProfile] = {}
         self.outcome_hook = outcome_hook
         self.hold_lane = hold_lane
+        self.hold_deadlines = hold_deadlines
         self.record = record  # False: nothing is written (decision log, seen list, holds); for `gov explain`
         self.order = order
         self.model_for = model_for
@@ -834,7 +839,7 @@ class Governor:
         by_id = {task.id: task for task in tasks}
         profiles = {task.id: self._safe_profile(task) for task in tasks if task.status not in (DONE,)}
         self._forget_started(by_id, now)
-        outcomes = self._finished(tasks, mode, now, errors)
+        outcomes = self._finished(tasks, mode, now, errors, actions, groups)
         tick = _TickState(self, now, by_id, profiles, groups)
         shared = (tuple(tasks), MappingProxyType(dict(locks)), MappingProxyType(dict(groups)), MappingProxyType(profiles),
                   tuple(task.id for task in tasks if task.status == RUNNING))
@@ -996,17 +1001,8 @@ class Governor:
         if not paused and waiting:
             reasons.append(f"lane {lane} resumes paused task{'s' if len(waiting) > 1 else ''} {', '.join(waiting)} "
                            f"before it releases new work")
-        held = None
-        if self.holds is not None:
-            try:
-                held = self.holds(lane, tick.now)
-            except Exception as exc:
-                held = f"quota holds could not be read: {exc}"
-            if held:
-                reasons.append(held)
-        own_hold = self._lane_holds.get(lane)
-        if not held and own_hold is not None and own_hold[0] > tick.now:
-            reasons.append(own_hold[1])
+        if held := self._hold_reason(lane, tick.now):
+            reasons.append(held)
 
         demands = tick.demands(task)
         if paused:
@@ -1068,7 +1064,18 @@ class Governor:
 
     # -- finished tasks --------------------------------------------------------------
 
-    def _finished(self, tasks: Sequence[ExternalTask], mode: str, now: datetime, errors: list[str]) -> list[Outcome]:
+    def _hold_reason(self, lane: str, now: datetime) -> str | None:
+        if self.holds is not None:
+            try:
+                if reason := self.holds(lane, now):
+                    return reason
+            except Exception as exc:
+                return f"quota holds could not be read: {exc}"
+        own = self._lane_holds.get(lane)
+        return own[1] if own and own[0] > now else None
+
+    def _finished(self, tasks: Sequence[ExternalTask], mode: str, now: datetime, errors: list[str],
+                  actions: list[str], groups: Mapping[str, GroupState]) -> list[Outcome]:
         """Hand each finished task of a governed group to ``outcome_hook`` once per mode. On
         the very first run of a mode (no seen list yet) the tasks that are already finished
         are only recorded as seen: old failures must not hold lanes or write proposals now.
@@ -1083,6 +1090,7 @@ class Governor:
         done = {str(task.id): to_iso(task.end) if task.end else "" for task in tasks
                 if task.status == DONE and self.settings.groups.get(task.group)}
         outcomes: list[Outcome] = []
+        copies: list[tuple[int, ExternalTask, Lane]] = []
         changed = first_run
         for task in tasks:
             key = str(task.id)
@@ -1100,6 +1108,10 @@ class Governor:
             if outcome is None:
                 continue
             outcomes.append(outcome)
+            lane = self.config.lane(outcome.lane) if outcome.lane else None
+            if (outcome.failure_class == "quota" and lane and lane.requeue_on_quota
+                    and not (task.label or "").endswith("-rq")):
+                copies.append((len(outcomes) - 1, task, lane))
             if outcome.hold_lane_until is not None and outcome.lane and outcome.hold_lane_until > now:
                 until = outcome.hold_lane_until
                 why = (f"lane {outcome.lane} is held until {until:%Y-%m-%d %H:%M} UTC: task {task.id} "
@@ -1115,9 +1127,52 @@ class Governor:
         for key in [key for key in seen if key not in done]:
             del seen[key]  # gone from the queue (cleaned); a reused id is new work
             changed = True
-        if changed:
-            self._save_json(path, {"seen": dict(seen)})
+        # Commit the id + finish time before any non-idempotent add. Resolve fallbacks
+        # only after ALL holds from this snapshot are known, regardless of task order.
+        if changed and not self._save_json(path, {"seen": dict(seen)}) and copies:
+            errors.append("cannot save finished task state; no quota copies submitted")
+            self._seen.pop(mode, None)
+            return outcomes
+        for index, task, lane in copies:
+            outcome = outcomes[index]
+            try:
+                note = self._quota_copy(task, lane, mode, groups, actions)
+            except Exception as exc:
+                note = f"cannot re-queue task {task.id}: {exc}; check the queue before retrying"
+                errors.append(note)
+            outcomes[index] = replace(outcome, notes=outcome.notes + (note,))
         return outcomes
+
+    def _quota_copy(self, task: ExternalTask, lane: Lane, mode: str,
+                    groups: Mapping[str, GroupState], actions: list[str]) -> str:
+        group = task.group
+        now = self._clock()
+        until = self._lane_holds.get(lane.name, (now, ""))[0]
+        if self.hold_deadlines:
+            until = max(until, self.hold_deadlines().get(lane.name, now))
+        for name in lane.fallback_lanes:
+            target = self.config.lane(name)
+            if not target or not target.enabled or self._hold_reason(name, now):
+                continue
+            match = next((g for g, mapped in self.settings.groups.items()
+                          if mapped == name and g in groups and groups[g].status == RUNNING), None)
+            if match:
+                group, until = match, now
+                break
+        label = f"{task.label or task.id}-rq"
+        when = f"after {to_iso(until)}" if until > now else "without delay"
+        plan = f"task {task.id} as {label} in group {group} {when}"
+        if mode == SHADOW:
+            return f"would re-queue {plan}"
+        if not task.path:
+            raise ValueError("missing working directory")
+        # pueue accepts integer seconds. Round up so a fractional second cannot
+        # release early. An immediate copy enters the usual stashed admission path.
+        delay = max(0, math.ceil((until - self._clock()).total_seconds()))
+        new_id = self.client.add_stashed(task.command or task.original_command, group, label,
+                                         working_directory=task.path, delay_seconds=delay or None)
+        actions.append(f"add {new_id} in {group} for task {task.id}")
+        return f"re-queued {plan} (new task {new_id})"
 
     def _seen_path(self, mode: str) -> Path:
         return self.seen_path if mode == RUN else self.shadow_seen_path
@@ -1129,14 +1184,15 @@ class Governor:
             self._seen[mode] = {str(key): str(value) for key, value in seen.items()} if isinstance(seen, Mapping) else {}
         return self._seen[mode]
 
-    def _save_json(self, path: Path, data: Mapping[str, Any]) -> None:
+    def _save_json(self, path: Path, data: Mapping[str, Any]) -> bool:
         try:
             _ensure_state_dir(path.parent)
             temp = path.with_suffix(".tmp")
             temp.write_text(json.dumps(dict(data), indent=1, sort_keys=True) + "\n", encoding="utf-8")
             temp.replace(path)
+            return True
         except OSError:
-            pass  # handled again next time; outcomes are idempotent records
+            return False
 
     def _restore_holds(self, mode: str, now: datetime, errors: list[str]) -> None:
         """Once per governor: lane holds that finished tasks set and that still run, read from

@@ -182,3 +182,7 @@ Content limits the owner sets are attached to every brief in every lane and bloc
 ## D40. Full power needs a typed confirmation
 
 Running every lane at its top tier is allowed only after the owner confirms it on the command line; the confirmation and its end time are logged, and the mode ends on its own.
+
+## D41. One opt-in copy after quota exhaustion
+
+On 2026-12-15 the owner requested automatic continuation after a vendor reset. Each lane defaults to `requeue_on_quota = false`. With opt-in, run mode records the finished task before adding one new `-rq` copy. It waits for the hold to expire unless a configured fallback is available. Copies cannot create another copy. Shadow only records the plan. D35 still holds because the governor adds a new queue entry without modifying the finished original or any running task. If an add times out, inspect the queue before retrying manually to avoid duplicate work.

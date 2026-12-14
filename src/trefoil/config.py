@@ -101,6 +101,8 @@ class Lane:
     requires_approval: bool = False
     account: str = ""
     cost_weight: float = 1.0
+    requeue_on_quota: bool = False
+    fallback_lanes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -213,6 +215,11 @@ def config_from_dict(data: Mapping[str, Any], root: Path, source: Path | None = 
         if lane is not None:
             lanes[name] = lane
 
+    for lane in lanes.values():
+        for fallback in lane.fallback_lanes:
+            if fallback not in lanes or fallback == lane.name:
+                problems.append(f"[lanes.{lane.name}] fallback_lanes must name other known lanes, got {fallback!r}")
+
     accounts = {}
     for name, raw in _table(data, "accounts", problems).items():
         where = f"[accounts.{name}]"
@@ -318,7 +325,8 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     before = len(problems)
     for key in raw:
         if key not in {"adapter", "role", "model", "command", "quota", "permission_mode", "sandbox", "extra_args", "exhaustion_patterns", "cooldown_minutes",
-                        "max_parallel", "enabled", "requires_approval", "account", "cost_weight"}:
+                        "max_parallel", "enabled", "requires_approval", "account", "cost_weight",
+                        "requeue_on_quota", "fallback_lanes"}:
             problems.append(f"{where} unknown key {key!r}")
     adapter = raw.get("adapter", name if name in BUILTIN_LANES else None)
     if adapter not in ADAPTER_KINDS:
@@ -335,9 +343,12 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     cap = raw.get("max_parallel")
     if cap is not None and (not _is_int(cap) or cap < 1):
         problems.append(f"{where} max_parallel must be a positive integer")
-    for key in ("enabled", "requires_approval"):
+    for key in ("enabled", "requires_approval", "requeue_on_quota"):
         if key in raw and not isinstance(raw[key], bool):
             problems.append(f"{where} {key} must be true or false")
+    fallbacks = raw.get("fallback_lanes", [])
+    if not isinstance(fallbacks, list) or not all(isinstance(x, str) and x.strip() for x in fallbacks):
+        problems.append(f"{where} fallback_lanes must be a list of lane names")
     account, weight = raw.get("account", ""), raw.get("cost_weight", 1.0)
     if not isinstance(account, str):
         problems.append(f"{where} account must be a string")
@@ -367,6 +378,7 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     return Lane(name=name, adapter=adapter, role=role.strip(), model=model, command=tuple(command), quota=quota,
                 permission_mode=raw.get("permission_mode", ""), sandbox=raw.get("sandbox", ""),
                 extra_args=tuple(extra), exhaustion_patterns=tuple(patterns), cooldown_minutes=cooldown,
+                requeue_on_quota=raw.get("requeue_on_quota", False), fallback_lanes=tuple(fallbacks),
                 account=account, cost_weight=weight, max_parallel=cap, enabled=raw.get("enabled", True), requires_approval=raw.get("requires_approval", False))
 
 
