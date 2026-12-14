@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from trefoil import brieflint, guards, methods, planner, quick, report, routing, skills
+from trefoil import agreement, brieflint, guards, methods, planner, quick, report, routing, skills
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
@@ -66,6 +66,16 @@ def register(commands: Any) -> None:
     explain = actions.add_parser("explain", help="why a task is released, held or skipped right now; writes nothing")
     explain.add_argument("task", type=int, metavar="TASK_ID")
     explain.set_defaults(handler=_gov_explain)
+    agree = actions.add_parser(
+        "agreement", help="compare shadow decisions with what the queue really started (the takeover gate); "
+                          "exit 0 only when ready")
+    agree.add_argument("--since", metavar="T", help="an ISO time with an offset, or a span back such as 24h or 90m "
+                                                    "(default: the whole decision log)")
+    agree.add_argument("--window-min", type=float, default=agreement.DEFAULT_WINDOW_MINUTES, metavar="N",
+                       help="minutes a shadow release may wait for the real start (default 10)")
+    agree.add_argument("--tick-s", type=float, metavar="S", help="shadow's tick interval (default: measured from the log)")
+    agree.add_argument("--json", action="store_true", help="machine-readable output")
+    agree.set_defaults(handler=_gov_agreement)
 
     quick_cmd = commands.add_parser("quick", help="turn a short brief into a ready task folder")
     quick_cmd.add_argument("brief", metavar="BRIEF", help="the brief, or a file that holds it")
@@ -288,6 +298,42 @@ def _gov_status(ctx: Any) -> int:
     for item in table:
         ctx.say("  ".join(cell.ljust(width) for cell, width in zip(item[:5], widths, strict=True)) + "  " + item[5])
     return EXIT_OK
+
+
+@_problems
+def _gov_agreement(ctx: Any) -> int:
+    args = ctx.args
+    now = ctx.services.clock()
+    since = None
+    if args.since:
+        try:
+            since = _since(args.since, now)
+        except ValueError as exc:
+            ctx.complain(f"trefoil: --since: {exc}")
+            return EXIT_USAGE
+    if args.window_min is None or args.window_min <= 0 or (args.tick_s is not None and args.tick_s <= 0):
+        ctx.complain("trefoil: --window-min and --tick-s must be more than 0")
+        return EXIT_USAGE
+    settings = load_governor_settings(ctx.config)
+    client = make_client(ctx.config, settings, run=ctx.services.pueue_run or subprocess.run)
+    tasks = client.status()  # a PueueError is printed by @_problems
+    rows = read_decision_log(ctx.config.state_dir / LOG_FILE)
+    result = agreement.compare(rows, tasks, settings.groups, now, since=since, window_minutes=args.window_min,
+                               tick_seconds=args.tick_s, threshold=settings.takeover_agreement_min)
+    if args.json:
+        ctx.say(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        ctx.say(agreement.render(result))
+    return EXIT_OK if result.ready else EXIT_PROBLEMS
+
+
+def _since(text: str, now: datetime) -> datetime:
+    """An ISO time with an offset, or a span back from now: 90m, 24h, 7d."""
+    value = text.strip().lower()
+    units = {"m": 1, "h": 60, "d": 1440}
+    if value[-1:] in units and value[:-1].replace(".", "", 1).isdigit():
+        return now - timedelta(minutes=float(value[:-1]) * units[value[-1]])
+    return from_iso(text)
 
 
 @_problems
