@@ -520,7 +520,7 @@ def _map_verify(ctx: _Context) -> int:
     names = [section.id for section in project_map.sections] if ctx.args.all else ctx.args.names
     updated, ids = projectmap.verify(ctx.config.root, project_map, names, ctx.services.clock().date())
     projectmap.save_map(ctx.config.root, settings, updated)
-    ctx.say(f"marked as verified today: " + ", ".join(ids))
+    ctx.say("marked as verified today: " + ", ".join(ids) if ids else "empty placeholder, left unverified")
     return EXIT_OK
 
 

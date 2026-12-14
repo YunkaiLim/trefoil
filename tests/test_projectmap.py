@@ -205,3 +205,14 @@ def test_slice_text_carries_the_last_verified_line(root):
     text = projectmap.slice_text(project_map.select(["decisions"])[0])
     assert text.startswith("## Key decisions")
     assert text.endswith("_(decisions: last verified 2026-01-05 at commit unknown)_")
+
+
+def test_design_localized_checklists_and_placeholders(root):
+    empty, _ = build_and_save(root)
+    assert not empty.get("decisions").verified and not empty.get("state").verified
+    (root / SETTINGS.path).unlink()
+    for name in ("DESIGN01.md", "intro_zh.md", "CHECKLIST.txt"):
+        (root / name).write_text("# Context\n## Evidence")
+    current, _ = build_and_save(root)
+    assert set(current.get("decisions").paths) == {"DESIGN01.md", "intro_zh.md"}
+    assert set(current.get("state").paths) == {"CHECKLIST.txt", "intro_zh.md"}

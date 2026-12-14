@@ -170,6 +170,7 @@ def build_packet(
     final_text: str,
     evidence: Sequence[Mapping[str, Any]] | None,
     error: str = "",
+    changes: str = "",
 ) -> Packet:
     report = parse_report(final_text)
     return Packet(
@@ -182,7 +183,7 @@ def build_packet(
         created=created,
         commit=commit,
         done=report.done,
-        evidence=evidence_text(evidence, error),
+        evidence=evidence_text(evidence, error) + (f"\n- Changed files: {changes}" if changes else ""),
         not_done=report.not_done,
         pitfalls=report.pitfalls,
     )

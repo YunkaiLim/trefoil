@@ -15,7 +15,7 @@ from trefoil.adapters.base import AgentAdapter, RunRequest, RunResult
 from trefoil.cards import CardError, load_card
 from trefoil.config import Config, ConfigError, load_extension_table
 from trefoil.gate import GateContext, GateResult, evaluate
-from trefoil.gitutil import head_commit
+from trefoil.gitutil import changed_paths, head_commit
 from trefoil.hardware.base import HardwareBackend, HardwareReading
 from trefoil.jobqueue import AWAITING, CANCELLED, STOPPING, DONE, FAILED, NEEDS_WORK, QUEUED, Job, JobQueue, QueueFacts, Verdict
 from trefoil.procs import ProcessIdentity, is_alive
@@ -345,7 +345,12 @@ class Worker:
     def _write_handoff(self, job: Job, final_text: str) -> None:
         """Every finished job leaves a packet, whatever its state."""
         try:
+            changes = ""
+            if job.start_commit:
+                paths, error = changed_paths(self.config.root, job.start_commit, self.config.state_dir)
+                changes = "unavailable" if error else json.dumps(paths, ensure_ascii=False)
             packet = handoff.build_packet(
+                changes=changes,
                 job=job.id,
                 goal=job.card.goal,
                 card=job.card_path,
@@ -390,7 +395,16 @@ class Worker:
         if project_map is None:
             return "No readable project map was found (create one with `trefoil map build`). Requested: " + ", ".join(names)
         chosen, missing = project_map.select(names)
-        text = projectmap.slice_text(chosen)
+        selected = projectmap.ProjectMap("", tuple(chosen))
+        parts = []
+        for item in projectmap.status(self.config.root, selected, settings.path):
+            prefix = ""
+            if item.state == "stale":
+                prefix = "STALE: changed since verification: " + ", ".join(item.changed) + "\n"
+            elif item.state == "unknown":
+                prefix = f"Unverified: {item.detail}\n"
+            parts.append(prefix + projectmap.slice_text([item.section]))
+        text = "\n\n".join(parts)
         if missing:
             self._log(f"{job.id} project map has no section or layer named: {', '.join(missing)}")
             text += ("\n\n" if text else "") + "Not in the project map: " + ", ".join(missing)

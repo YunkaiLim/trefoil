@@ -132,8 +132,8 @@ def test_map_build_slice_verify_and_status(cli, root):
 
     assert cli("map", "verify")[0] == EXIT_USAGE
     code, out, _ = cli("map", "verify", "--all")
-    assert code == EXIT_OK and out.strip() == "marked as verified today: architecture, module-src-demo, decisions, state"
-    assert cli("map", "verify", "state")[1].strip() == "marked as verified today: state"
+    assert code == EXIT_OK and out.strip() == "marked as verified today: architecture, module-src-demo"
+    assert cli("map", "verify", "state")[1].strip() == "empty placeholder, left unverified"
 
 
 def test_map_commands_need_a_map(cli):

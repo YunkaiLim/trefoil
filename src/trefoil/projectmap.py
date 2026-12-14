@@ -171,6 +171,17 @@ def save_map(root: Path, settings: MapSettings, project_map: ProjectMap) -> Path
 # -- build --------------------------------------------------------------------------
 
 
+def _placeholder(section: Section) -> bool:
+    if not section.body.strip():
+        return True
+    if _GENERATED not in section.body:
+        return False
+    if section.layer == "architecture":
+        return "Describe here how" in section.body and "\n- " not in section.body
+    return not section.paths and ("No decision record was found." in section.body
+                                  or "No status file was found." in section.body)
+
+
 def build(root: Path, settings: MapSettings, today: date) -> tuple[ProjectMap, list[str]]:
     """Add the sections a repository scan suggests and that the map lacks.
 
@@ -189,7 +200,7 @@ def build(root: Path, settings: MapSettings, today: date) -> tuple[ProjectMap, l
     for section in suggested:
         if section.id in known:
             continue
-        sections.append(replace(section, verified=stamp, commit=commit))
+        sections.append(section if _placeholder(section) else replace(section, verified=stamp, commit=commit))
         added.append(section.id)
     sections.sort(key=lambda section: LAYERS.index(section.layer))  # stable: keeps order inside a layer
     preamble = existing.preamble if existing and existing.preamble.strip() else _default_preamble(root, settings)
@@ -281,7 +292,7 @@ def _headings(path: Path) -> list[str]:
 
 
 def _decisions(root: Path, files: Sequence[str]) -> Section:
-    records = [name for name in files if re.search(r"(^|/)(DECISIONS|decisions)\.md$", name) or re.match(r"docs/adr/.+\.md$", name)]
+    records = [name for name in files if re.search(r"(^|/)(DECISIONS|DESIGN[^/]*|[^/]*_zh)\.md$", name, re.I) or re.match(r"docs/adr/.+\.md$", name)]
     lines = ["## Key decisions", "", _GENERATED, ""]
     if not records:
         lines.append("No decision record was found. List the key decisions here, each with its reason.")
@@ -294,7 +305,7 @@ def _decisions(root: Path, files: Sequence[str]) -> Section:
 
 
 def _state(root: Path, files: Sequence[str]) -> Section:
-    records = [name for name in files if re.search(r"(^|/)STATUS\.md$", name)]
+    records = [name for name in files if re.search(r"(^|/)(STATUS\.md|CHECKLIST[^/]*|[^/]*_zh\.md)$", name, re.I)]
     lines = ["## Current state", "", _GENERATED, ""]
     if not records:
         lines.append("No status file was found. Say here what works today and what is in progress.")
@@ -318,7 +329,7 @@ def status(root: Path, project_map: ProjectMap, map_path: str = DEFAULT_MAP_PATH
     results = []
     cache: dict[str, tuple[list[str] | None, str]] = {}
     for section in project_map.sections:
-        if not section.commit:
+        if _placeholder(section) or not section.commit:
             results.append(Staleness(section, "unknown", "never verified at a commit"))
             continue
         if not section.paths:
@@ -348,12 +359,12 @@ def verify(root: Path, project_map: ProjectMap, names: Sequence[str], today: dat
     if missing:
         raise MapError("no such section or layer: " + ", ".join(missing))
     commit = (head_commit(Path(root)) or "")[:12]
-    ids = {section.id for section in chosen}
+    ids = {section.id for section in chosen if not _placeholder(section)}
     sections = tuple(
         replace(section, verified=today.isoformat(), commit=commit) if section.id in ids else section
         for section in project_map.sections
     )
-    return ProjectMap(project_map.preamble, sections), [section.id for section in chosen]
+    return ProjectMap(project_map.preamble, sections), [section.id for section in chosen if section.id in ids]
 
 
 def slice_text(sections: Sequence[Section]) -> str:

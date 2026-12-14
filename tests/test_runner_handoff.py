@@ -182,3 +182,22 @@ def test_reencoded_followup_preserves_one_passed_outcome(root, config):
     assert queue.get(first.id).state == DONE
     assert [o.passed for o in list_outcomes(config.db_path)] == [True]
     assert any("card must be UTF-8" in line for line in lines)
+
+
+def test_stale_prompt_and_packet_changes(config, root):
+    from conftest import init_git
+    (root / "src").mkdir()
+    (root / "src/old.py").write_text("old")
+    init_git(root)
+    settings = projectmap.MapSettings()
+    projectmap.save_map(root, settings, projectmap.build(root, settings, date.today())[0])
+    (root / "src/new.py").write_text("new")
+    (root / "src/old.py").write_text("modified")
+    fake = FakeAdapter("claude", reporting_agent)
+    worker, queue, _ = worker_for(config, {"claude": fake})
+    job = queue.submit(make_card(extra="context: [modules]"), role="r")
+    worker.run()
+    assert "STALE: changed since verification: src/new.py, src/old.py" in fake.requests[0].prompt
+    packet = handoff.read_packet(handoff.packet_path(config.job_dir(job.id)))
+    assert "Changed files:" in packet.evidence and ".trefoil" not in packet.evidence
+    assert all(p in packet.evidence for p in ("src/new.py", "src/old.py", "out.txt"))
