@@ -35,6 +35,9 @@ def test_the_governor_example_config_is_valid_everywhere(root):
     assert seats.load_seats(config).lane_for("executor") == "codex"
     assert routing.load_policy(config).categories["tooling"] == ("codex", "claude")
     assert report.load_settings(root).every_minutes == 60
+    assert report.load_settings(root).idle_minutes == 10
+    assert config.lane("codex").requeue_on_quota is False
+    assert config.lane("codex").fallback_lanes == ()
     assert "docs" in quick.load_settings(load_extension_table(root, "quick")).areas
     assert len(skills.roots_from_config(root)) == 2
     assert methods.load_methods(root).credit_budget == 200

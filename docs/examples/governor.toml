@@ -13,6 +13,8 @@
 
 [lanes.codex]
 adapter = "codex"
+requeue_on_quota = false   # opt in only for a command safe to repeat in its original folder
+fallback_lanes = []        # e.g. ["gemini", "claude"] if both can run that same command
 max_parallel = 2            # governor mode lowers the mapped queue group's parallel to this (never raises it)
 cost_weight = 1
 
@@ -199,14 +201,14 @@ writing = ["gemini", "claude"]
 # -- reports, quick cards, skills and methods ---------------------------------------------------
 
 [report]
-every_minutes = 60                  # gov shadow/run writes a report this often (0 = only `trefoil report`)
-idle_minutes = 10
+every_minutes = 60                  # 0 disables periodic reports, idle alerts still work
+idle_minutes = 10                   # one event after this many minutes of spare capacity and no backlog
 suggest_reset_minutes = 60
 suggest_unused_percent = 50
 dir = ".trefoil/reports"
 first_window_hours = 24             # the first report covers this much; later ones start at the previous report
 list_limit = 30                     # lines per list in the Markdown report, then "and N more" (0 = no limit)
-# hook = ["notify-tool", "--file", "{path}"]   # run with the report path; no shell
+# hook = ["notify-tool", "--file", "{path}"]   # full and idle reports, never called by shadow
 
 [quick]
 time_box_minutes = 120

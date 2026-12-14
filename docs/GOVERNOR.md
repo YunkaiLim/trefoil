@@ -1,6 +1,6 @@
 # Trefoil v1.1: governor mode, seats, guards
 
-This document adds to `DESIGN.md`. Requirements are in `REQUIREMENTS.md` ("v1.1 owner requirements"), decisions D33-D40 are in `DECISIONS.md`. Section 8 records where the built code differs from the first design, and `docs/examples/governor.toml` is a complete, commented configuration. It was written after the first weeks of running many AI coding and writing jobs on one Windows workstation. Every rule here comes from a failure that happened there.
+This document adds to `DESIGN.md`. Requirements are in `REQUIREMENTS.md` ("v1.1 owner requirements"), decisions D33-D41 are in `DECISIONS.md`. Section 8 records where the built code differs from the first design, and `docs/examples/governor.toml` is a complete, commented configuration. It was written after the first weeks of running many AI coding and writing jobs on one Windows workstation. Every rule here comes from a failure that happened there.
 
 ## 1. Goals
 
@@ -35,8 +35,8 @@ Many people already run a job queue (pueue here). Replacing it is risky while jo
 Rules:
 
 1. **Only release, never stop.** The governor acts on tasks that are Stashed, Queued or Paused-by-the-governor. It never pauses, kills or signals a Running task (REQUIREMENTS 1, "hands off").
-2. **Held means stashed.** A governed group keeps its parallel setting at the lane cap. New work is submitted stashed. The governor enqueues one task per release, so the external queue can never start more than the governor admitted.
-3. **One source of truth per fact.** Task state comes from the external queue. Admission reasons and history come from Trefoil's decision log. Trefoil writes nothing into the external queue except release commands and parallel settings for governed groups.
+2. **Held means stashed.** A governed group keeps its parallel setting at the lane cap. New work is submitted stashed. The governor enqueues one task per release. Opt-in delayed quota copies are the exception. At expiry the external scheduler can start a copy between governor checks (section 8.4).
+3. **One source of truth per fact.** Task state comes from the external queue. Admission reasons and history come from Trefoil's decision log. Queue writes consist of release commands, parallel settings for governed groups and the opt-in quota copy in D41.
 4. **Shadow first.** `trefoil gov shadow` computes and logs every decision without acting. `trefoil gov run` acts. Switching needs no restart of the external queue. Both take `--once`, `--interval S` (default 30) and `--ticks N`; `trefoil gov status` shows the last decision per task and `trefoil gov explain TASK_ID` shows why a task is released, held or skipped right now, without writing anything.
 5. **Warm-up.** A task the external queue started less than `warmup_seconds` ago counts as "warming": its expected RAM/VRAM is added to the reading (the load is not visible yet).
 
@@ -108,7 +108,7 @@ Three seats, each mapped to a lane in config, because the model in each seat cha
 
 ## 7. Reports and methods (G4, G5)
 
-`trefoil report` (and a `report_every_minutes` timer in `gov run`) writes a short report: finished, held with reasons, failed with classes, quota left and reset times, suggestions. A configurable hook command can deliver it.
+`trefoil report` and the `[report] every_minutes` timer cover completions, holds, failures, quota and suggestions. A separate idle notification uses the same hook even when the timer is off.
 
 `methods.suggest(kind, need)` probes hardware ceilings (VRAM, RAM, disk, CPU cores) and reads the owner's method table from config to recommend, with reasons, how to make a 3D asset (AI 3D service, manual or pro modeling, local kitbash from existing parts) or a video (code/engine capture, online diffusion, local model).
 
@@ -122,7 +122,7 @@ The modules above are wired together in `trefoil.wiring` (`build_governor`) and 
 
 A task that wants a GPU is held when there is no GPU reading (the probe failed or timed out) while a VRAM limit applies to it; only `[hardware] gpu_probe = "none"` turns that into a note. Each decision notes the model its tier becomes on the lane (`model: ...`); `gov explain` shows it too.
 
-Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome` lines). A decision that has not changed since the last tick is not written again.
+Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome | idle` lines). A decision that has not changed since the last tick is not written again.
 
 ### 8.2 Effort in governor mode
 
@@ -146,14 +146,48 @@ Each finished task of a governed group is handled once per mode; `.trefoil/gover
 
 | Class | What the governor does |
 | --- | --- |
-| `quota` | no new starts on the lane until the window it ran out in ends (else its `cooldown_minutes`, else 15 min), counted from when the task ended; no hold when that is already past; run mode also records the hold in Trefoil's lane holds |
+| `quota` | hold new releases until the vendor reset or local deadline. Run mode persists the hold and can submit one opt-in copy (D41) |
 | `declined`, `punted` | the outcome is recorded for routing and a reroute suggestion (`routing.next_lane`, among lanes a governed group runs) is logged; a hard limit blocks the card in every lane |
 | `limit` | recorded for routing as `limit` (the lane is not asked again for the card) and a note to check the evidence |
 | `blocked` | a note for the commander; not recorded for routing (the brief lacked something, not the lane) |
 | `unknown` | counted; the second sighting writes a guard proposal (`trefoil guards proposals`, `trefoil guards accept NAME`) |
 | `lock-timeout`, `transient`, `build-broken`, `time-box`, `content-filter`, `cancelled` | a note saying what to do; dependents of a broken build stay held by their dependency |
 
-A finished task is never restarted or resubmitted by the governor. Outcomes `ok`, `declined`, `punted`, `limit`, `build-broken`, `time-box` and `unknown` go to `.trefoil/routing.jsonl` in run mode (a clean run counts as `passed`); quota, cancellation, lock waits, network errors, content filters and stated blockers say nothing about a lane's work and are not recorded there. Outcome lines in the decision log carry `decision: finished | failed` and `class`, which the report reads.
+The governor leaves the finished record intact. Outcomes `ok`, `declined`, `punted`, `limit`, `build-broken`, `time-box` and `unknown` go to `.trefoil/routing.jsonl` in run mode (a clean run counts as `passed`); quota, cancellation, lock waits, network errors, content filters and stated blockers say nothing about a lane's work and are not recorded there. Outcome lines in the decision log carry `decision: finished | failed` and `class`, which the report reads.
+
+#### Quota reset time
+
+The clock starts at the queue's task end, or at observation if the queue omitted the end. Both the governor and the built-in worker use a usable vendor hint ahead of local policy. For example, a task ending at 00:00 UTC with `Resets in 4h2m47s` can resume at 04:02:47 UTC even if the governor discovers it later. The vendor hold is capped at eight days from the end.
+
+- Durations include `Resets in 139h10m18s` and `resets in 37 minutes`.
+- A clock such as `resets 12:20pm (Asia/Singapore)` means the next occurrence in that IANA zone. The packaged `tzdata` supplies zones on Windows.
+- `try again at 2026-12-20T14:42:00+08:00` respects the offset. A time without an offset, such as `until 2026-12-20 14:42`, means UTC.
+
+Missing, malformed or already stale hints use the existing policy. An explicit `cooldown_minutes` overrides the configured window. Otherwise use that window's end, or 15 minutes without a window. A valid deadline that passed between completion and observation leaves no new hold. An existing longer hold still applies.
+
+#### Re-queue after quota (D41)
+
+Set these keys in the existing lane table to opt in. Defaults are `false` and `[]`.
+
+```toml
+[lanes.codex]
+requeue_on_quota = true
+fallback_lanes = ["gemini", "claude"]
+```
+
+Only a newly observed `quota` outcome in a governed group qualifies. The governor leaves the failed task and all running processes alone. It copies the command and working directory into a new task and appends `-rq` to the label (or task ID for an unlabeled original). Reserve that suffix for copies. A copy can hold its lane but cannot generate another copy. The command must be safe to repeat from the same folder. Any continuation from a checkpoint is the command's responsibility.
+
+1. The governor applies all holds in the snapshot first. It tries fallback lanes in order, skipping held or disabled lanes and those without a running governed group. The first match gets a stashed copy with no delay for the next admission check. Changing groups does not rewrite a vendor-specific launcher. Configure fallbacks only when the same command and paths work there.
+2. Otherwise it keeps the original group. For a future hold end it requests `pueue add --delay <seconds>` using the remaining time rounded up at submission. The outcome note records the UTC deadline. For an elapsed hold it adds a stashed copy without a delay. A delayed copy is scheduled by pueue itself. New holds or resource limits imposed after submission may take effect too late if pueue starts it before the next governor tick.
+3. Run mode saves the original ID and completion time in `governor_seen.json` before adding. A state write failure prevents submission. If the process stops between saving and adding, or the add result is uncertain, check the queue manually. The governor avoids a duplicate by making at most one attempt. Use a single run-mode governor per queue. Shadow logs `would re-queue` in its outcome notes and submits nothing.
+
+#### Idle events and refill reports
+
+Both loops watch governed lanes at each successful poll. A lane qualifies with a free group and lane slot, available shared-account capacity, no active hold, no known exhausted window and no pending work. Queued, stashed and paused work count as waiting. A partially occupied lane can qualify. A lane without a quota window shows `quota unknown`.
+
+The first qualifying poll starts the timer. After **more than** `[report] idle_minutes` (default 10), the loop writes one `event = "idle"` row per lane to `.trefoil/governor.jsonl`. Losing any condition ends the episode. Each loop keeps its own in-memory timer, so restarting starts observation afresh. Use a continuous loop to monitor idle time.
+
+In run mode a configured `[report] hook` receives one short Markdown report for all newly idle lanes in the tick. The adjacent JSON contains the same events. The path uses `idle-report-*.md` under `[report] dir`. The idle report leaves the periodic cursor alone. Hook and file errors are reported and the loop continues. Shadow logs events without calling hooks. These alerts let the operator refill the queue and never manufacture jobs.
 
 ### 8.5 Differences from sections 5-7
 
@@ -161,7 +195,7 @@ A finished task is never restarted or resubmitted by the governor. Outcomes `ok`
 - `GuardContext` also carries `records` (review record, manifest) and `settings` (the `[guards]` keys), so examples state the settings they need.
 - Routing is `routing.next_lane(category, history, candidates, policy, *, card, text)` and returns `RouteDecision(lane, reason, refused, limit, scores)`. Results are `passed`, `failed`, `declined`, `punted` and `limit`; a decline can carry a class (`hard-limit`, `fit`, `capacity`, `rule-conflict`).
 - The preflight verdict is `go` or `blocked: <why>`; `GO-WITH-NOTES` and `HOLD` are also read.
-- `trefoil report` builds the report from the decision log, the external queue and the quota left, adds a "Modes" section (full power, dated effort caps and their end, lane holds) and delivers it to `[report] dir` plus the optional hook. `gov shadow` and `gov run` do the same every `[report] every_minutes`, and call `FullPower.sweep()` on every loop so the end of full power is logged. A report covers the time since the previous report; with none on record, and for the first report a `gov` loop writes, it covers the last `[report] first_window_hours` (24; never back past the previous report; 0 = everything on record). A "Now" table counts each lane's tasks as running, paused, held (waiting with a reason on record, guard refusals included), stashed (no hold on record) and queued; the Markdown lists are capped at `[report] list_limit` lines (30) plus "and N more", while the JSON keeps every entry.
+- `trefoil report` builds the report from the decision log, the external queue and the quota left, adds a "Modes" section (full power, dated effort caps and their end, lane holds) and delivers it to `[report] dir` plus the optional hook. Both governor modes write periodic reports every `[report] every_minutes` and call `FullPower.sweep()` on every loop. Shadow suppresses every delivery hook. A report covers the time since the previous report; with none on record, and for the first report a `gov` loop writes, it covers the last `[report] first_window_hours` (24; never back past the previous report; 0 = everything on record). A "Now" table counts each lane's tasks as running, paused, held (waiting with a reason on record, guard refusals included), stashed (no hold on record) and queued; the Markdown lists are capped at `[report] list_limit` lines (30) plus "and N more", while the JSON keeps every entry.
 - The pueue client gained one read-only call, `log` (`pueue log ID --json --lines N`), for classifying finished tasks.
 
 ### 8.6 Commands
@@ -183,8 +217,8 @@ A finished task is never restarted or resubmitted by the governor. Outcomes `ok`
 
 ### 8.7 Not built yet
 
-- The built-in worker (`trefoil submit` / `trefoil run`) does not call the effort, guard, lint, routing or failure modules yet; only governor mode does. It does honour a card's declared slots and locks (`resources`; declared RAM and VRAM amounts are left to the resource-class estimates), puts `owner_authorization` on the first line of the prompt and attaches the `[policy] hard_limits` block.
+- The built-in worker (`trefoil submit` / `trefoil run`) shares reset arithmetic with the governor. Its exhaustion detection still uses lane patterns. Effort, guards, lint, routing and general outcome classification remain outside the worker. It does honour a card's declared slots and locks (`resources`; declared RAM and VRAM amounts are left to the resource-class estimates), puts `owner_authorization` on the first line of the prompt and attaches the `[policy] hard_limits` block.
 - `trefoil gov submit` (adding governed work stashed through `PueueClient.add_stashed`) has no command yet.
 - Rerouting is a suggestion in the log and the report; nothing resubmits a declined task automatically.
 - The governor does not check quota windows at admission; quota comes in through lane holds after an exhausted run, through the planner's tier and through the candidate order (lanes under less quota pressure first).
-- The governor does not lint briefs at admission; `trefoil quick` lints what it writes and `trefoil lint` checks any brief. The fallback-lane effort check (`effort.fallback_check`) is not wired: cards name fallback models, not fallback lanes.
+- The governor does not lint briefs at admission; `trefoil quick` lints what it writes and `trefoil lint` checks any brief. The card-level effort check (`effort.fallback_check`) is separate from D41's lane-level quota settings and remains unwired.
