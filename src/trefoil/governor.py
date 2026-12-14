@@ -1577,10 +1577,10 @@ class Governor:
                 self._scale_owner[group] = parallel
                 set_before = None
             target = None
-            if parallel == 0 or parallel > cap:
+            if not parallel or parallel > cap:  # 0 = unlimited; None = the queue did not say
                 target = cap
                 if set_before is None and group not in self._scale_owner:
-                    self._scale_owner[group] = parallel
+                    self._scale_owner[group] = parallel or 0
             elif parallel < cap:
                 owner = self._scale_owner.get(group, parallel)
                 ceiling = cap if owner == 0 or self.settings.raise_parallel else min(cap, owner)

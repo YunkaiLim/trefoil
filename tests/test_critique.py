@@ -4,13 +4,21 @@ The findings table is in the pull request and in docs/STATUS.md."""
 
 from __future__ import annotations
 
+import json
 import sys
+from types import SimpleNamespace
 
 from trefoil import ordering, routing, seats
-from trefoil.governor import RELEASE, SKIP
+from trefoil.executors import PueueClient
+from trefoil.governor import RELEASE, SKIP, Governor, governor_settings_from_table
+from trefoil.hardware import HardwareReading
+from trefoil.hardware.fake import FakeBackend
+
+from conftest import make_config
 
 from test_governor import FakePueue, governor
 from test_ordering import card
+from test_scale import LANES, Machine, scaled
 from test_wiring import LIMITS, TIME_BOX, LoggingPueue, task_folder, wired, write_config
 
 
@@ -83,3 +91,26 @@ def test_a_hard_limit_in_the_command_line_is_refused(root, clock):
     decision = wired(root, clock, pueue).tick("run").decision(1)
     assert decision.action == SKIP and "hard-limit [no-credentials]" in decision.reasons[0]
     assert [call for call in pueue.calls if call[0] == "enqueue"] == []
+
+
+# -- C4, C5: scaled lane caps ---------------------------------------------------------------------
+
+
+def test_a_scaled_lane_whose_group_reports_no_parallel_gets_its_cap(root, clock):
+    status = {"tasks": {}, "groups": {"agents": "Running"}}  # parse_status: GroupState("Running", None)
+    calls = []
+
+    def fake_pueue(argv, **kwargs):
+        calls.append(list(argv[1:]))
+        return SimpleNamespace(returncode=0, stdout=json.dumps(status), stderr="")
+
+    lanes = {"codex": {"max_parallel": 2, "scale": [{"ram_free_mb_below": 12288, "cap": 1},
+                                                     {"ram_free_mb_at_least": 16384, "cap": 2}]}}
+    config = make_config(root, lanes=lanes)
+    settings = governor_settings_from_table({"groups": {"agents": "codex"}}, config)
+    gov = Governor(config, PueueClient(run=fake_pueue), FakeBackend(HardwareReading(5.0, 4000.0, 32000.0)), clock,
+                   settings=settings)
+    result = gov.tick("run")
+    assert result.errors == ()
+    assert ["parallel", "--group", "agents", "2"] in calls
+
