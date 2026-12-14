@@ -32,6 +32,9 @@ packages = ["src/trefoil"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "integration: drives a real pueue daemon; skipped unless TREFOIL_PUEUE_DIR is set (docs/STATUS.md)",
+]
 
 [tool.ruff]
 target-version = "py311"
