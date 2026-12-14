@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import platform
+import shutil
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -90,6 +91,8 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
         command = getattr(adapter, "command", ()) or (lane.adapter,)
         clis.append(CliStatus(lane=name, adapter=lane.adapter, command=command[0], path=adapter.find() if adapter else None))
 
+    if not any(cli.command == "agy" for cli in clis):
+        clis.append(CliStatus("agy", "gemini", "agy", shutil.which("agy")))
     counts: dict[str, int] = {}
     state_error = ""
     if queue is not None and config.db_path.exists():
@@ -150,7 +153,8 @@ def render(report: DoctorReport) -> str:
             lines.append(f"  {cli.lane:<{width}}  found      {cli.path}")
         else:
             lines.append(f"  {cli.lane:<{width}}  not found  (looked for {cli.command!r} on PATH)")
-    lines.append("")
+    lines.extend(["", "Optional Antigravity lane (unverified flags, check your installed CLI)",
+                  "[lanes.agy]", 'adapter = "gemini"', 'command = ["agy"]', ""])
     if report.state_error:
         lines.append(f"State:    could not read the queue: {report.state_error}")
     elif report.queue_counts:

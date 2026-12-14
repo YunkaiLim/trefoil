@@ -1,17 +1,82 @@
 # Trefoil
 
-**Three AIs, one calm crew.** Trefoil is a local-first toolkit for people who run several AI coding agents on one machine: Claude Code, Codex CLI and Gemini/Antigravity CLI.
+Trefoil queues Markdown tasks for several AI coding CLIs on one computer. A local worker checks resource limits, runs one lane per task and records the results of independent evidence checks in SQLite. The project also includes handoff packets, a project map, a rule-file linter, transcript mining, MCP tools and a simulation-based canary.
 
-- **Squeeze tokens without cutting corners.** Actions your agents repeat every day become lean, tested MCP tools, shared by all three agents.
-- **Keep every agent in its lane.** Task cards give each vendor a clear role, and evidence decides "done", not the agent's own word.
-- **Never fry your machine.** A scheduler watches GPU, CPU and RAM, runs heavy jobs one at a time, and plans work around each vendor's quota windows.
-- **Keep context clean.** Handoff packets, a compact project map, and a hygiene check for instruction files, skills and workflows.
-- **Catch a model having a bad day.** Hard canary tasks scored by local simulation, so checking costs almost no tokens.
+**Current status** — The queue and CLI work with local test adapters on Windows. Real vendor flags, permission settings and usage reporting still need checks against your installed CLI versions. See [the handoff](docs/STATUS.md) for tested paths and remaining gaps.
 
-> **Status: early design.** Nothing is usable yet. What we are building is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md), and progress is in [docs/STATUS.md](docs/STATUS.md).
+## Try a first card
 
-Trefoil grows out of a real three-vendor workflow, including the weekly AI build-off in [Bug Night](https://github.com/YunkaiLim/bug-night), where Claude, GPT and Gemini build the same feature and players vote.
+Start in a source checkout with [uv](https://docs.astral.sh/uv/) on PATH. Trefoil needs Python 3.11 or later. Run `uv sync --locked` to install the project and its locked dependencies in a local environment. Git enables diff gates and map history. A GPU and vendor accounts are optional for this example.
 
-Windows 11 + NVIDIA comes first. Other platforms are welcome contributions.
+Use a new folder named `first-project`. The example uses the built-in fake adapter. It starts no vendor process. The gate checks the card itself, so this exercises the queue and evidence path without spending quota.
 
-MIT licensed.
+### Windows PowerShell
+
+```powershell
+uv sync --locked
+New-Item -ItemType Directory first-project
+@'
+[lanes.demo]
+adapter = "fake"
+'@ | Set-Content -Encoding ascii first-project/trefoil.toml
+@'
+---
+goal: Verify the first card exists
+lane: demo
+resource_class: light
+done_when:
+  - file_exists: first.md
+---
+'@ | Set-Content -Encoding ascii first-project/first.md
+uv run trefoil --project first-project doctor
+uv run trefoil --project first-project submit first-project/first.md
+uv run trefoil --project first-project run
+uv run trefoil --project first-project status
+```
+
+### Linux shell
+
+```sh
+uv sync --locked
+mkdir first-project
+cat > first-project/trefoil.toml <<'EOF'
+[lanes.demo]
+adapter = "fake"
+EOF
+cat > first-project/first.md <<'EOF'
+---
+goal: Verify the first card exists
+lane: demo
+resource_class: light
+done_when:
+  - file_exists: first.md
+---
+EOF
+uv run trefoil --project first-project doctor
+uv run trefoil --project first-project submit first-project/first.md
+uv run trefoil --project first-project run
+uv run trefoil --project first-project status
+```
+
+Look for `Finished: 1 done` and `all 1 checks passed`. Submission reads the card from the invoking directory. Evidence paths resolve inside the project. A held queue with no job started exits 3. Check `status` for the reason or use `run --watch` to wait. State, logs and prompts stay under `.trefoil/`, which creates its own ignore file. Keep that directory local. Use UTF-8 for cards and UTF-8 without a BOM for TOML.
+
+## Run your own tasks
+
+Install and sign in to the vendor CLI separately. Check `doctor`, then replace the demo lane and use a goal and evidence checks appropriate to the project. Review commands and cards before running them. Gate commands execute locally with your permissions. Headless Claude may need a permission mode. Choose one appropriate to the work. This example requests planning only.
+
+```toml
+[lanes.claude]
+permission_mode = "plan"
+requires_approval = true
+max_parallel = 1
+
+[lanes.codex]
+sandbox = "workspace-write"
+cooldown_minutes = 15
+```
+
+Use `approve ID` to release an approval hold, `cancel ID` to cancel work and `retry ID` to requeue a failed, cancelled or needs-work job. Higher integer `priority` runs first within eligible work. Lane `enabled = false` disables dispatch. A command override supplies the executable and base arguments. Set model, sandbox and permission mode on the lane, max_turns on the card and other arguments in the lane's extra_args array.
+
+A quota window's `budget_minutes` is your own time throttle. It cannot tell you your remaining subscription balance. Exhaustion messages can hold a lane until reset or cooldown. CPU and RAM thresholds cover all jobs. GPU checks cover gpu-heavy jobs and classes with a positive VRAM estimate. The default gpu-heavy reservation is 1024 MiB. Tune it for your workload.
+
+[Design and configuration](docs/DESIGN.md) · [Requirements](docs/REQUIREMENTS.md) · [MIT license](LICENSE)

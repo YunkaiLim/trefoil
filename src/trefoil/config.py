@@ -139,7 +139,7 @@ def load_config(root: Path) -> Config:
     try:
         with path.open("rb") as handle:
             data = tomllib.load(handle)
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, UnicodeError, OSError) as exc:
         raise ConfigError([f"{path}: {exc}"]) from exc
     return config_from_dict(data, root, source=path)
 
@@ -257,7 +257,7 @@ def load_extension_table(root: Path, name: str) -> Mapping[str, Any]:
     try:
         with path.open("rb") as handle:
             data = tomllib.load(handle)
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, UnicodeError, OSError) as exc:
         raise ConfigError([f"{path}: {exc}"]) from exc
     table = data.get(name, {})
     if not isinstance(table, Mapping):

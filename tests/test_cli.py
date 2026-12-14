@@ -91,7 +91,7 @@ def test_doctor_json_is_machine_readable(cli):
     assert code == EXIT_OK
     assert report["hardware"]["cpu_percent"] == 12.0
     assert report["hardware"]["gpus"][0]["name"] == "NVIDIA GeForce RTX 4090"
-    assert {item["lane"]: item["found"] for item in report["agent_clis"]} == {"claude": True, "codex": False, "gemini": True}
+    assert {item["lane"]: item["found"] for item in report["agent_clis"] if item["lane"] != "agy"} == {"claude": True, "codex": False, "gemini": True}
 
 
 # -- submit --------------------------------------------------------------------------
@@ -261,3 +261,24 @@ def test_project_requires_explicit_init(root):
     typo = root / "typo"
     assert Cli(typo)("status")[0] == 2 and not typo.exists()
     assert Cli(typo)("--init", "status")[0] == 0 and typo.is_dir()
+
+
+def test_doctor_finds_agy_despite_bad_config(cli, root, monkeypatch):
+    monkeypatch.setattr("trefoil.doctor.shutil.which", lambda name: "/stub/agy")
+    (root / "trefoil.toml").write_text("[invalid")
+    code, out, err = cli("doctor")
+    assert code == 2 and "configuration problems" in err
+    assert "Hardware" in out and "Agent CLIs" in out and "/stub/agy" in out
+    assert "[lanes.agy]" in out and "unverified flags" in out
+
+
+def test_readme_offline_example(root):
+    from pathlib import Path
+    text = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    for body, name in zip(text.split("@'\n")[1:], ["trefoil.toml", "first.md"]):
+        (root / name).write_text(body.split("\n'@")[0], encoding="ascii")
+    cli = Cli(root, adapters={"demo": FakeAdapter("demo")})
+    assert cli("doctor")[0] == 0
+    assert cli("submit", str(root / "first.md"))[0] == 0
+    assert "1 done" in cli("run")[1]
+    assert "all 1 checks passed" in cli("status")[1]

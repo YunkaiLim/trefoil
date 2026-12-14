@@ -188,3 +188,11 @@ def test_the_stdio_server_answers_a_real_client_over_pipes(mined, root):
                 return [tool.name for tool in (await session.list_tools()).tools]
 
     assert anyio.run(main) == [READ]
+
+
+def test_mcp_config_falls_back_to_uv(cli, root, monkeypatch):
+    from pathlib import Path
+    monkeypatch.setattr("trefoil.cli_tools.shutil.which", lambda name: None)
+    entry = json.loads(cli("mcp", "config")[1])["mcpServers"]["trefoil"]
+    assert entry == {"command": "uv", "args": ["run", "--directory", str(Path(__file__).resolve().parents[1]),
+                                               "trefoil", "--project", str(root), "mcp", "serve"]}

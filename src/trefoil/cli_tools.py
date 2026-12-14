@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -283,6 +284,12 @@ def _serve(ctx: Any) -> int:
 
 
 def _mcp_config(ctx: Any) -> int:
-    entry = {"mcpServers": {"trefoil": {"command": "trefoil", "args": ["--project", str(ctx.config.root), "mcp", "serve"]}}}
+    args = ["--project", str(ctx.config.root), "mcp", "serve"]
+    command = "trefoil"
+    if not shutil.which(command):
+        repo = Path(__file__).resolve().parents[2]
+        command = "uv"
+        args = ["run", "--directory", str(repo), "trefoil", *args]
+    entry = {"mcpServers": {"trefoil": {"command": command, "args": args}}}
     ctx.say(json.dumps(entry, indent=2))
     return EXIT_OK

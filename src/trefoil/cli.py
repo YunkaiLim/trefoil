@@ -13,7 +13,7 @@ from typing import TextIO
 from trefoil import __version__, cli_canary, cli_tools, doctor, handoff, hygiene, projectmap
 from trefoil.adapters import AgentAdapter, build_adapters
 from trefoil.cards import CardError, load_card
-from trefoil.config import Config, ConfigError, find_root, load_config, load_extension_table
+from trefoil.config import Config, ConfigError, config_from_dict, find_root, load_config, load_extension_table
 from trefoil.crystallizer.registry import RegistryError
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.hardware import HardwareBackend, SystemBackend
@@ -57,7 +57,14 @@ class _Context:
                 raise ConfigError([f"cannot create project {root}: {exc}"]) from exc
         if not root.is_dir():
             raise ConfigError([f"project must be an existing directory: {root} (use --init to create it)"])
-        self.config = load_config(root)
+        self.config_problems = []
+        try:
+            self.config = load_config(root)
+        except ConfigError as exc:
+            if args.command != "doctor":
+                raise
+            self.config_problems = exc.problems
+            self.config = config_from_dict({}, root, source=root / "trefoil.toml")
         self.queue = JobQueue(self.config.db_path, clock=services.clock)
 
     def say(self, text: str = "") -> None:
@@ -415,9 +422,14 @@ def _run(ctx: _Context) -> int:
 def _doctor(ctx: _Context) -> int:
     report = doctor.collect(ctx.config, ctx.services.backend(ctx.config), ctx.services.adapters(ctx.config), ctx.queue)
     if ctx.args.json:
-        ctx.say(json.dumps(report.to_dict(), indent=2))
+        ctx.say(json.dumps({**report.to_dict(), "config_errors": ctx.config_problems}, indent=2))
     else:
         ctx.say(doctor.render(report))
+    if ctx.config_problems:
+        ctx.complain("trefoil: configuration problems (doctor used defaults)")
+        for problem in ctx.config_problems:
+            ctx.complain(f"  - {problem}")
+        return EXIT_USAGE
     return EXIT_OK
 
 
