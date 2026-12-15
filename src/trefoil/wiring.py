@@ -33,7 +33,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from trefoil import failures, ownerwords, planner, preflight, routing
+from trefoil import failures, ownerwords, planner, preflight, research, routing
 from trefoil.config import Config
 from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask
@@ -190,6 +190,7 @@ def guard_evaluator(
             name, reason = blocked
             hits.append(("refuse", f"hard-limit [{name or 'owner limit'}]: {reason}; it is not released in any lane (D39)"))
         hits.extend(owner_words_checks(profile, settings.owner_words, seals[0], seal_problems[0]))
+        hits.extend(handoff_order_checks(task, profile, settings))
         for guard in guard_set.guards:
             if guard.name != STREAK_GUARD:
                 hits.extend(evaluate_guards(ctx, [guard]))
@@ -225,6 +226,29 @@ def owner_words_checks(
     if mode == "hold":
         return [("hold", f"{reason}; it is held until the brief carries the owner's words unchanged "
                          f"([governor] owner_words = \"hold\")")]
+    return [("warn", reason)]
+
+
+def handoff_order_checks(task: ExternalTask, profile: TaskProfile, settings: GovernorSettings) -> list[tuple[str, str]]:
+    """The layout of a brief that carries the owner's words, at every new release (D51): the
+    owner's words come first, and right after them each ``[governor] analysis_from`` lane's
+    ``## Analysis from <lane>`` section (its judgment, analysis and breakdown), so every lane
+    that receives the brief starts from the same words and the same breakdown. A seat in
+    ``analysis_exempt_seats`` (the commander, by default) writes that analysis, and a
+    research task (``-rs``) only reads, so neither needs the sections yet."""
+    mode = settings.handoff_order
+    if mode == "off" or not profile.brief:
+        return []
+    analysts: Sequence[str] = settings.analysis_from
+    if (profile.seat or "") in settings.analysis_exempt_seats or research.is_research_label(task.label):
+        analysts = ()
+    found = ownerwords.order(profile.brief, profile.card, analysts)
+    if not found.problem:
+        return []
+    where = f" (in {profile.brief_file})" if profile.brief_file else ""
+    reason = f"handoff-order [{found.status}]: {found.reason}{where}"
+    if mode == "hold":
+        return [("hold", f"{reason}; it is held until the brief is laid out that way ([governor] handoff_order = \"hold\")")]
     return [("warn", reason)]
 
 
@@ -751,9 +775,11 @@ class FinishedTasks:
 
     def reroute(self, task: ExternalTask, profile: TaskProfile, category: str, card_id: str, *,
                 kind: str = "declined", answer: str = "") -> tuple[str, str]:
-        """``(note, lane)``. With ``[routing] reroute = "suggest"`` (the default) a suggestion
-        only: the owner or the commander sends the same brief, with the same hard limits, to
-        the suggested lane, and ``lane`` is empty. With ``"copy"`` (D50) ``lane`` names the
+        """``(note, lane)``. The candidates are the category's lanes and, with ``[routing]
+        reroute_scope = "all"`` (the default), every other enabled lane a governed group runs,
+        local models included (D51). With ``reroute = "suggest"`` a suggestion only: the owner
+        or the commander sends the same brief, with the same hard limits, to the suggested
+        lane, and ``lane`` is empty. With ``"copy"`` (the default, D50, D51) ``lane`` names the
         lane the governor adds one stashed copy for, when the card may be copied: a result
         in ``reroute_on``, not a ``rule-conflict`` decline (the brief needs the commander,
         not another lane), fewer than ``max_reroutes`` copies of the card so far, and a run
@@ -762,7 +788,12 @@ class FinishedTasks:
         the governor's admission checks, the owner's words included."""
         history = routing.load_history(self.config.state_dir)
         governed = set(self.settings.groups.values())  # a suggestion names a lane a governed group can run
-        candidates = tuple(lane for lane in routing.candidates_for(category, self.policy, self.config)
+        preferred = list(routing.candidates_for(category, self.policy, self.config))
+        if self.policy.reroute_scope == "all":
+            # every model that can take the card, local ones included: the category's lanes first, in their
+            # order, then every other enabled lane a governed group runs (D51)
+            preferred += [name for name, lane in self.config.lanes.items() if lane.enabled]
+        candidates = tuple(lane for lane in dict.fromkeys(preferred)
                            if lane in governed and lane != profile.lane)  # the lane that just declined is not asked again
         text = "\n".join([task_goal(task, profile), profile.brief])
         decision = routing.next_lane(category, history, candidates, self.policy, card=card_id, text=text)

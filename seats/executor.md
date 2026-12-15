@@ -8,9 +8,11 @@ about: >
 ---
 Owner authorization: {owner_authorization?}
 
-# {title}
-
 Owner's request, verbatim: {owner_request?}
+
+{analyses?}
+
+# {title}
 
 ## Goal
 {goal}

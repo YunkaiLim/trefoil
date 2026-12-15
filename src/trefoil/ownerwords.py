@@ -20,6 +20,12 @@ module makes the comparison mechanical:
   The governor turns ``partly`` and ``not met`` into a failed outcome and holds the tasks
   that wait for it (``[governor] request_screen``).
 
+- **Order.** ``order`` checks how a handed-on brief is laid out: the owner's words come
+  first, before anything else in the brief, and right after them one
+  ``## Analysis from <lane>`` section per lane named in ``[governor] analysis_from`` (their
+  judgment, analysis and breakdown), so every lane that receives the brief reads the same
+  words and the same breakdown in the same order (``[governor] handoff_order``).
+
 Nothing here rewrites a brief or an answer. A seal is the owner's act: seats are told not
 to run ``trefoil seal``, and the store is plain JSON lines in the state folder.
 """
@@ -39,8 +45,9 @@ from typing import Any
 from trefoil.timeutil import to_iso
 
 __all__ = [
-    "CHECK_MODES", "REQUEST_CHECK_FILE", "SCREEN_MODES", "SEAL_FILE", "Check", "Screen", "Seal", "check",
-    "fingerprint", "load_seals", "normalize", "quoted_request", "seal", "screen",
+    "ANALYSIS_HEADING", "CHECK_MODES", "REQUEST_CHECK_FILE", "SCREEN_MODES", "SEAL_FILE", "Check", "Order", "Screen",
+    "Seal", "analysis_sections", "check", "fingerprint", "load_seals", "normalize", "order", "quoted_request", "seal",
+    "screen",
 ]  # fmt: skip
 
 SEAL_FILE = "owner-words.jsonl"
@@ -269,3 +276,87 @@ def _verdict(text: str) -> tuple[str, str] | None:
     for match in _VERDICT.finditer(text or ""):
         found = (" ".join(match.group(1).lower().split()), match.group(2).strip())  # the last line wins
     return found
+
+
+# -- order: the owner's words first, then each analyst's section ---------------------------------
+
+ANALYSIS_HEADING = "## Analysis from {lane}"
+_ANALYSIS = re.compile(r"^\s{0,3}#{2,3}[ \t]+analysis[ \t]+from[ \t]+([A-Za-z0-9_.-]+)[ \t]*#*[ \t]*$", re.IGNORECASE)
+_AUTHORIZATION = re.compile(r"(?i)^[ \t>*_]*owner authorization[ \t*_]*[:：]")
+_ANY_HEADING = re.compile(r"^\s{0,3}#{1,6}[ \t]+(.*?)[ \t]*#*[ \t]*$")
+
+
+@dataclass(frozen=True)
+class Order:
+    status: str  # ok | none (no owner request) | late | no-analysis | empty-analysis
+    reason: str = ""
+
+    @property
+    def problem(self) -> bool:
+        return self.status in ("late", "no-analysis", "empty-analysis")
+
+
+def analysis_sections(brief: str) -> dict[str, tuple[int, str]]:
+    """``lane -> (line index in the body, text)`` for every ``## Analysis from <lane>`` section;
+    a section runs to the next heading of the same or a higher level."""
+    lines = _without_front_matter(brief or "").replace("\r\n", "\n").split("\n")
+    found: dict[str, tuple[int, str]] = {}
+    for index, line in enumerate(lines):
+        match = _ANALYSIS.match(line)
+        if match is None:
+            continue
+        level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
+        body: list[str] = []
+        for later in lines[index + 1:]:
+            heading = _ANY_HEADING.match(later)
+            if heading is not None and len(later.lstrip()) - len(later.lstrip().lstrip("#")) <= level:
+                break
+            body.append(later)
+        found.setdefault(match.group(1).lower(), (index, "\n".join(body).strip()))
+    return found
+
+
+def order(brief: str, card: Mapping[str, Any] | None, analysts: Sequence[str] = ()) -> Order:
+    """How a brief that carries the owner's words is laid out for the next lane.
+
+    - ``none``: no owner request in the brief (nothing to order);
+    - ``late``: something comes before the ``Owner's request, verbatim:`` line (only blank lines,
+      HTML comments and the owner's own ``Owner authorization:`` line may);
+    - ``no-analysis``: a lane in ``analysts`` has no ``## Analysis from <lane>`` section, or it
+      does not come right after the owner's words (before any other section);
+    - ``empty-analysis``: such a section has no text;
+    - ``ok``: the owner's words come first and every analyst's section follows them."""
+    del card  # the layout is read from the brief alone; kept for the same call shape as ``check``
+    body = _without_front_matter(brief or "").replace("\r\n", "\n")
+    if quoted_request(brief or "") is None:
+        return Order("none")
+    lines = body.split("\n")
+    content = [i for i, line in enumerate(lines) if line.strip() and not line.lstrip().startswith("<!--")]
+    first = content[0] if content else None
+    if first is not None and _AUTHORIZATION.match(lines[first]) and len(content) > 1:
+        first = content[1]  # the owner's own authorization line may stand above the request (G3)
+    if first is None or not _LABEL.match(lines[first]):
+        shown = lines[first].strip()[:60] if first is not None else ""
+        return Order("late", f"the owner's words are not the first thing in the brief: it starts with \"{shown}\"; "
+                             f"put the \"Owner's request, verbatim:\" line first")
+    wanted = [lane.lower() for lane in dict.fromkeys(analysts) if lane]
+    if not wanted:
+        return Order("ok", "the owner's words come first")
+    sections = analysis_sections(brief)
+    # the first other section after the owner's words: every analyst's section must come before it
+    other = next((i for i, line in enumerate(lines) if i > first and _ANY_HEADING.match(line)
+                  and not _ANALYSIS.match(line)), len(lines))
+    missing = [lane for lane in wanted if lane not in sections]
+    late = [lane for lane in wanted if lane in sections and sections[lane][0] > other]
+    if missing or late:
+        parts = []
+        if missing:
+            parts.append(f"no {' or '.join(ANALYSIS_HEADING.format(lane=lane) for lane in missing)} section")
+        if late:
+            parts.append(f"{', '.join(ANALYSIS_HEADING.format(lane=lane) for lane in late)} comes after other sections")
+        return Order("no-analysis", f"{'; '.join(parts)}: each analyst's judgment, analysis and breakdown goes right "
+                                    f"after the owner's words ([governor] analysis_from)")
+    empty = [lane for lane in wanted if not sections[lane][1]]
+    if empty:
+        return Order("empty-analysis", f"{', '.join(ANALYSIS_HEADING.format(lane=lane) for lane in empty)} has no text")
+    return Order("ok", f"the owner's words come first, then the analysis from {', '.join(wanted)}")

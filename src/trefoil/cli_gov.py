@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from trefoil import agreement, brieflint, danger, guards, methods, ownerwords, planner, quick, report, routing, skills
+from trefoil.config import ConfigError
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
@@ -564,7 +565,7 @@ def _lint(ctx: Any) -> int:
     folder = Path(ctx.args.folder) if ctx.args.folder else ctx.config.root
     issues = brieflint.lint(text, brieflint.listing(folder), ctx.config, seat=ctx.args.seat,
                             task_type=ctx.args.task_type, root=ctx.config.root)
-    issues = [*issues, *_owner_words_issues(text, ctx.config.state_dir)]
+    issues = [*issues, *_owner_words_issues(text, ctx.config.state_dir), *_handoff_order_issues(text, ctx.config)]
     if ctx.args.json:
         ctx.say(json.dumps([issue.to_dict() for issue in issues], indent=2, ensure_ascii=False))
     else:
@@ -581,6 +582,21 @@ def _owner_words_issues(text: str, state_dir: Path) -> list[brieflint.LintIssue]
     issues = [brieflint.LintIssue("OW01", "error", f"{found.status}: {found.reason}")] if found.problem else []
     issues.extend(brieflint.LintIssue("OW01", "warn", f"seal store: {problem}") for problem in problems)
     return issues
+
+
+def _handoff_order_issues(text: str, config: Any) -> list[brieflint.LintIssue]:
+    """OW02: the owner's words first, then each ``[governor] analysis_from`` lane's section (D51)."""
+    try:
+        settings = load_governor_settings(config)
+    except ConfigError:
+        settings = None
+    if settings is not None and settings.handoff_order == "off":
+        return []
+    front, _, _ = split_front_matter(text)
+    seat = str((front or {}).get("seat") or "")
+    analysts = settings.analysis_from if settings is not None and seat not in settings.analysis_exempt_seats else ()
+    found = ownerwords.order(text, front or {}, analysts)
+    return [brieflint.LintIssue("OW02", "error", f"{found.status}: {found.reason}")] if found.problem else []
 
 
 @_problems
