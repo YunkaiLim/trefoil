@@ -202,3 +202,14 @@ Chosen when the order file, `after` lists, scaled lane caps and danger alerts we
 - **A quota copy is stashed, not delayed, when an order file is set or the task has an `after` list.** A delayed copy is enqueued by the queue itself at expiry and would start past the order file and the `after` list. Stashed, it waits for the lane hold and is then admitted by the governor like any task. Alternative: keep the delay everywhere and document the gap; rejected because an order file states that the order matters. Cost: the copy starts only while a governor is running, and with `unlisted = "hold"` only once its `-rq` label is listed.
 - **No lane is reported idle while a memory danger line is crossed, or when its scaled cap is reached.** An idle report asks for more work; a danger alert in the same minute says memory is short. Alternative: send both and let the owner weigh them; rejected because the idle report can feed an automatic refill hook. The idle episode starts over when the danger has passed.
 - **A resumed paused task still goes before the order file's first entry.** It was admitted before it was paused (section 8.1), so neither the order nor `unlisted` is asked again.
+
+## D46. The GPU slot follows a declared lock file; disk growth is measured per task folder
+
+Chosen for the slot and disk findings of the production watch (issue 25).
+
+- **A `gpu-heavy` claim is released only by a lock file the task or its lane declared.** The alternative signal, GPU memory held by the task's process tree, needs a process id the queue does not report; matching processes by command line could attribute another program's memory to a task, so it is not built. Without a declared file nothing changes.
+- **Unsure means the claim is kept.** A file whose folder is missing, a path that cannot be checked and a task still inside its warm-up all keep the slot. Alternative: treat every "not found" as absent; rejected because a mistyped path would free the slot for good.
+- **A reappearing lock is not enforced, only counted.** The slot can show more claims than capacity until a task ends. Alternative: pause the newer task; rejected by D35 (release only).
+- **Disk growth is measured on the task folder, off by default.** Alternatives: the working directory (shared by every task of a project, so it names nobody and costs a full walk) or always on (a cost the owner did not ask for). The owner turns it on with `disk_sample_minutes`.
+- **Sizes live in the decision log.** One row per sample keeps a restart and a one-off report in step without a second state file. A partial walk is recorded but never used for a rate.
+- **The growers are appended to the disk hold reason, not added as a second reason.** `gov agreement` groups a hold by its reasons; a separate sentence holding a folder name could land in another group.
