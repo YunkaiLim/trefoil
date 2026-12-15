@@ -33,7 +33,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from trefoil import failures, ownerwords, planner, preflight, research, routing
+from trefoil import crewhooks, failures, ownerwords, planner, preflight, research, routing
 from trefoil.config import Config
 from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask
@@ -735,6 +735,8 @@ class FinishedTasks:
                              else "unclassified failure counted; a guard proposal is written when it repeats")
         elif kind != failures.OK:
             notes.append(_NEXT_STEP.get(kind, handling.note))
+        if not shadow:  # the v1.2 records: versions, channel, scores, feedback, entropy (CREW.md)
+            notes.extend(crewhooks.finished(self.config, task, profile, outcome, answer, now))
         return replace(outcome, notes=tuple(notes))
 
     def screen(self, task: ExternalTask, profile: TaskProfile, answer: str, notes: list[str]) -> str:
