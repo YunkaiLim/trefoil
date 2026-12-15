@@ -1,5 +1,9 @@
 # Trefoil
 
+[![CI](https://github.com/YunkaiLim/trefoil/actions/workflows/ci.yml/badge.svg?branch=lead%2Fproduction-1)](https://github.com/YunkaiLim/trefoil/actions/workflows/ci.yml?query=branch%3Alead%2Fproduction-1)
+
+[简体中文](README.zh-CN.md)
+
 Trefoil queues Markdown tasks for several AI coding CLIs on one computer. A local worker checks resource limits, runs one lane per task and records the results of independent evidence checks in SQLite. The project also includes handoff packets, a project map, a rule-file linter, transcript mining, MCP tools and a simulation-based canary.
 
 **Current status** — The queue and CLI work with local test adapters on Windows. Real vendor flags, permission settings and usage reporting still need checks against your installed CLI versions. See [the handoff](docs/STATUS.md) for tested paths and remaining gaps.
@@ -77,13 +81,13 @@ cooldown_minutes = 15
 
 Use `approve ID` to release an approval hold, `cancel ID` to cancel work and `retry ID` to requeue a failed, cancelled or needs-work job. Higher integer `priority` runs first within eligible work. Lane `enabled = false` disables dispatch. A command override supplies the executable and base arguments. Set model, sandbox and permission mode on the lane, max_turns on the card and other arguments in the lane's extra_args array.
 
-A quota window's `budget_minutes` is your own time throttle. It cannot tell you your remaining subscription balance. Exhaustion messages can hold a lane until reset or cooldown. CPU and RAM thresholds cover all jobs. GPU checks cover gpu-heavy jobs and classes with a positive VRAM estimate. The default gpu-heavy reservation is 1024 MiB. Tune it for your workload.
+A quota window's `budget_minutes` is your own time throttle. It cannot tell you your remaining subscription balance. Exhaustion messages can hold a lane until reset or cooldown. CPU and RAM thresholds cover all jobs. GPU checks cover gpu-heavy jobs and classes with a positive VRAM estimate. The default gpu-heavy reservation is 1024 MiB. Tune it for your workload. For Linux, AMD GPUs and macOS, see [hardware backends](docs/HARDWARE.md).
 
 [Design and configuration](docs/DESIGN.md) · [Requirements](docs/REQUIREMENTS.md) · [MIT license](LICENSE)
 
 ## Govern an existing pueue queue
 
-Governor mode lets Trefoil decide when the tasks of a running [pueue](https://github.com/Nukesor/pueue) queue may start, without owning their processes. It reads `pueue status --json` and releases a task with `pueue enqueue` or `pueue start`. It never pauses, kills or restarts a task. Map the queue groups you want governed to lanes, then start in shadow mode, which logs every decision and releases nothing:
+Governor mode lets Trefoil decide when the tasks of a running [pueue](https://github.com/Nukesor/pueue) queue may start, without owning their processes. It reads `pueue status --json` and releases a task with `pueue enqueue` or `pueue start`. It never pauses, kills or restarts a task. Map the queue groups you want governed to lanes, then start in shadow mode, which logs every decision and releases nothing. `uv run trefoil --project DIR init --governor` writes a starter file from your queue groups, your hardware and the agent CLIs it finds; [the governor quickstart](docs/QUICKSTART-governor.md) walks through it. By hand, the core of the file is:
 
 ```toml
 [lanes.codex]
@@ -102,6 +106,7 @@ cpu_avg_percent_max = 85      # averaged over several readings
 uv run trefoil gov shadow --once          # what would be released, held or skipped, and why
 uv run trefoil gov explain 12             # one task: profile, effort, guards, decision
 uv run trefoil gov status                 # the last decision per task
+uv run trefoil gov status --html status.html   # the same as one page for a phone, with a hardware trend
 uv run trefoil gov run --interval 30      # release for real, one tick every 30 s
 uv run trefoil report                     # finished, held, failed, idle lanes and quota left
 ```

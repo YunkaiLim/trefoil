@@ -12,6 +12,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from trefoil.hardware.select import GPU_PROBES, choose_gpu_probe
+from trefoil.scale import LaneScale, parse_scale
+
 CONFIG_FILE = "trefoil.toml"
 STATE_DIR = ".trefoil"
 
@@ -21,7 +24,6 @@ ADAPTER_KINDS = ("claude", "codex", "gemini", "fake")
 BUILTIN_LANES = ("claude", "codex", "gemini")
 EXHAUSTION = ("RESOURCE_EXHAUSTED", "429", "rate limit", "usage limit")
 DEFAULT_ROLE = "unassigned"
-GPU_PROBES = ("nvml", "nvidia-smi", "none")
 
 
 class ConfigError(ValueError):
@@ -55,9 +57,11 @@ class Thresholds:
 class HardwareSettings:
     """How the system backend reads the machine: the plain keys of ``[hardware]``."""
 
-    gpu_probe: str = "nvml"  # nvml | nvidia-smi | none
+    gpu_probe: str = "nvml"  # the probe that reads: nvml | nvidia-smi | rocm-smi | none ("auto" is resolved at load)
     cpu_samples: int = 3  # CPU readings averaged for cpu_avg_percent_max
     disk_path: str = ""  # where free disk space is read; empty means the project root
+    gpu_probe_setting: str = ""  # what [hardware] gpu_probe says ("auto", a probe name), "" when not set
+    gpu_probe_reason: str = "the default; [hardware] gpu_probe is not set"  # why gpu_probe was chosen
 
 
 @dataclass(frozen=True)
@@ -103,6 +107,7 @@ class Lane:
     cost_weight: float = 1.0
     requeue_on_quota: bool = False
     fallback_lanes: tuple[str, ...] = ()
+    scale: LaneScale | None = None  # [lanes.X.scale]: caps that follow free memory (trefoil.scale)
 
 
 @dataclass(frozen=True)
@@ -305,19 +310,26 @@ def load_extension_table(root: Path, name: str) -> Mapping[str, Any]:
 
 
 def _hardware_settings(hardware: Mapping[str, Any], problems: list[str]) -> HardwareSettings:
-    probe = hardware.get("gpu_probe", "nvml")
+    probe = hardware.get("gpu_probe")
     samples = hardware.get("cpu_samples", 3)
     disk_path = hardware.get("disk_path", "")
-    if probe not in GPU_PROBES:
+    if probe is not None and probe not in GPU_PROBES:
         problems.append(f"[hardware] gpu_probe must be one of {', '.join(GPU_PROBES)} (got {probe!r})")
-        probe = "nvml"
+        probe = None
+    choice = choose_gpu_probe(probe)  # "auto" becomes a concrete probe here, with its reason
     if not _is_int(samples) or samples < 1:
         problems.append("[hardware] cpu_samples must be a whole number of 1 or more")
         samples = 3
     if not isinstance(disk_path, str):
         problems.append("[hardware] disk_path must be a path")
         disk_path = ""
-    return HardwareSettings(gpu_probe=probe, cpu_samples=samples, disk_path=disk_path.strip())
+    return HardwareSettings(
+        gpu_probe=choice.name,
+        cpu_samples=samples,
+        disk_path=disk_path.strip(),
+        gpu_probe_setting=choice.setting,
+        gpu_probe_reason=choice.reason,
+    )
 
 
 def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane | None:
@@ -326,7 +338,7 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     for key in raw:
         if key not in {"adapter", "role", "model", "command", "quota", "permission_mode", "sandbox", "extra_args", "exhaustion_patterns", "cooldown_minutes",
                         "max_parallel", "enabled", "requires_approval", "account", "cost_weight",
-                        "requeue_on_quota", "fallback_lanes"}:
+                        "requeue_on_quota", "fallback_lanes", "scale"}:
             problems.append(f"{where} unknown key {key!r}")
     adapter = raw.get("adapter", name if name in BUILTIN_LANES else None)
     if adapter not in ADAPTER_KINDS:
@@ -373,13 +385,17 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     quota = None
     if "quota" in raw:
         quota = _quota_from(raw["quota"], f"[lanes.{name}.quota]", problems)
+    scale = None
+    if "scale" in raw:
+        scale = parse_scale(raw["scale"], f"[lanes.{name}.scale]", cap if _is_int(cap) and cap >= 1 else None, problems)
     if len(problems) > before:
         return None
     return Lane(name=name, adapter=adapter, role=role.strip(), model=model, command=tuple(command), quota=quota,
                 permission_mode=raw.get("permission_mode", ""), sandbox=raw.get("sandbox", ""),
                 extra_args=tuple(extra), exhaustion_patterns=tuple(patterns), cooldown_minutes=cooldown,
                 requeue_on_quota=raw.get("requeue_on_quota", False), fallback_lanes=tuple(fallbacks),
-                account=account, cost_weight=weight, max_parallel=cap, enabled=raw.get("enabled", True), requires_approval=raw.get("requires_approval", False))
+                account=account, cost_weight=weight, max_parallel=cap, enabled=raw.get("enabled", True), requires_approval=raw.get("requires_approval", False),
+                scale=scale)
 
 
 def _quota_from(raw: Any, where: str, problems: list[str]) -> QuotaWindow | None:

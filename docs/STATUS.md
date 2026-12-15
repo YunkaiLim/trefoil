@@ -1,29 +1,76 @@
-# Trefoil handoff • 2026-12-15
+# Trefoil handoff • 2026-12-15 (integration and hardening)
+
+Seven branches, six draft pull requests. Nothing here is merged; the lead merges.
 
 ## Done
 
-- The governor and worker use UTC vendor reset hints for quota holds, with an eight-day ceiling. Sanitized countdown, AGY error and Claude clock fixtures exercise the governor through restart.
-- D41 adds a single opt-in quota copy per original. Local holds, other failures in the same tick and ordered fallback groups affect the destination. Shadow records the plan only.
-- Governor loops use the existing idle watchdog for free slots, including partially occupied lanes. Run mode batches new idle events through the report hook. Shadow writes local records and skips hooks.
-- [Three-lane settings](examples/quota-resume.toml) show same-group continuation. Merge the keys into existing tables and keep the adapters, limits and hook.
-- See [the operating notes](GOVERNOR.md#84-finished-tasks), [D41](DECISIONS.md#d41-one-opt-in-copy-after-quota-exhaustion) and [the example](examples/governor.toml). Earlier governor work and its tests are in the previous handoff in Git history.
+**Step 1: one integration branch (#29).**
+
+- `duet/integration-1215` starts at `lead/production-1` (597c9a3) and merges, with every commit kept: #24 (the stack #14, #15, #16, #17, #20, #23, #24), then #19, #21 and #22. The ten old pull requests stay open; close them after #29 is merged.
+- Both behaviours are kept in every textual conflict with the five new lead commits; the list is in the description of #29. #19's proposal P20 is now P25, because #24 also added a P20.
+- Where features truly collide, the safer reading ([D43](DECISIONS.md)): a quota copy (D41) is added stashed, not delayed, while an order file is in use or the original has an `after` list; no lane is reported idle while a memory danger line is crossed or while the lane is at its scaled cap; a paused task the governor resumes still goes before the order file's first entry.
+- Lead decisions on #16 ([D42](DECISIONS.md)): `unlisted` stays in the order file; an order file that exists but cannot be used holds every new release, with one note per episode; a missing file means "no order file"; with `unlisted = "hold"` and nothing listed queued, the hold reason says so.
+
+**Step 2: one pull request per issue, each based on `duet/integration-1215`.** All five issues are done.
+
+| Issue | Pull request | Branch | Decision | What it adds |
+|---|---|---|---|---|
+| #28 | #30 | `duet/28-start-before-admission` | D44 | Names a task that started without a release, once; brief lint TF08 and TF09; the admission guard checks `done_when` paths against the write list. |
+| #26 | #31 | `duet/26-acceptance-debt` | D45 | `event: debt` rows and an "Unreviewed" report section for finished work nobody reviewed; the idle message names the empty queue. |
+| #25 | #32 | `duet/25-slot-disk-accuracy` | D46 | The `gpu-heavy` slot follows a declared lock file; disk growth per running task; free space per drive in the report. |
+| #27 | #33 | `duet/27-known-failure-baseline` | D47 | A known-failure baseline for the `test_report` check, and `trefoil gate baseline`. |
+| #18 | #34 | `duet/18-config-notes-once` | D48 | Config notes printed once per config load, again when `trefoil.toml` changes. |
+
+Nothing in step 2 stops, pauses or signals a running task, and no existing guard was loosened.
 
 ## Evidence
 
-- Windows, Python 3.12.14, pytest 9.2.0, offline uv. Full `uv run pytest` runs passed 1047 tests after reset handling, 1065 after D41, 1086 after idle reporting and documentation, and 1089 with the three-lane example.
-- `uv run pytest tests/test_quota_reset.py tests/test_runner.py::test_worker_uses_vendor_reset_before_cooldown -q` passed 20 tests. `uv lock --check` resolved 41 packages.
-- `uv run pytest tests/test_quota_requeue.py tests/test_pueue_executor.py -q` passed 38 tests. Checks include the exact add arguments, failed state writes, uncertain adds, restart and copy recursion.
-- `uv run pytest tests/test_governor_idle.py tests/test_scheduler.py -q` passed 50 tests, including hook failures, the strict time boundary, shadow suppression, holds, backlog and shared limits.
-- `uv run pytest tests/test_examples.py -q` passed 4 tests. Each simulated launcher kept its own group and command for a 139h10m18s delay.
+- **#29**, GitHub Actions on 583b1cd and on 59ebfef: `uv run pytest` passed **1324, 6 skipped, 2 xfailed** on each of ubuntu and windows with Python 3.11 and 3.12; `ruff check .` passed in each job; the real-pueue Integration workflow passed 6 tests on each of ubuntu and windows with pueue v3.4.1 and v4.0.1. All 16 check runs green.
+- **#30, #31, #32, #33, #34**: all 16 check runs green on each head (ee945d5, 629fc67, 44cc1cb, d8ef499, 4d0bb93).
+- **Linux, authoring machine**, `python -m pytest` with the project's dependencies installed: `duet/integration-1215` 1324 passed, 6 skipped, 2 xfailed; `duet/18-config-notes-once` 1339 passed, 6 skipped, 2 xfailed. The other four branches were checked there on their own test files and in full by CI.
+- **All five together.** `duet/hardening-combined-1215` is #29 plus #30, #31, #32, #33 and #34 merged in that order, conflicts resolved by keeping both sides. On 618a770 the full matrix is green: **1414 passed, 6 skipped, 2 xfailed** on each of ubuntu and windows with Python 3.11 and 3.12, 6 passed in each of the four real-pueue jobs, and the same count on the authoring machine. It is a reference only, with no pull request; see "Open pull requests".
+- The first push of step 1 (644a303) had one failing new test (wrong expected wording, behaviour right); corrected in 583b1cd.
 
 ## Not done
 
-- No real queue, AI CLI, GPU, production config or delivery endpoint was exercised. Fake queue arguments and stub delivery do not establish live acceptance.
-- No deployment, push or remote review. Idle events request a refill. They do not choose new work. A copied launcher must implement its own checkpoint recovery.
+- No real queue, AI CLI, GPU or delivery endpoint was exercised beyond the pueue daemon in CI.
+- #25: the GPU-memory-by-process-tree signal is not built (the queue reports no process id); the disk floor itself still reads one path.
+- #26: no command writes the accepting outcome row; a marker file or a tool's row does.
+- #28: `pueue restart --in-place` is not detected.
+- #18: the loop does not reload a changed config; it says the file changed.
+
+## Open pull requests, in merge order
+
+1. **#29** `duet/integration-1215` into `lead/production-1`. Then close #14, #15, #16, #17, #20, #23, #24, #19, #21 and #22.
+2. **#30** (#28), 3. **#31** (#26), 4. **#32** (#25), 5. **#33** (#27), 6. **#34** (#18). Each targets `duet/integration-1215`; retarget to `lead/production-1` once #29 is merged.
+
+The five hardening branches were cut from the same commit, so from the second one on they conflict with what was merged before. Every conflict is two additions at the same place; keep both:
+
+- `docs/DECISIONS.md`: each appends one entry at the end (D44 to D48). All five.
+- `src/trefoil/governor.py`: the `from trefoil import ...` line, new `TickResult` fields, new lines in `Governor.__init__`, the `TickResult(...)` call at the end of `tick`, and new rows in `_log_tick`. #30, #31, #32, #34.
+- `src/trefoil/cli_gov.py`: the import block, new lines in `_print_tick`, one new helper each and one new argument each to `compose_report`. #30, #31, #32.
+- `src/trefoil/wiring.py`: the import line, new `compose_report` parameters and report sections. #30, #31, #32, #34.
+- #33 conflicts only in `docs/DECISIONS.md`.
+
+`duet/hardening-combined-1215` has these merges already made, one merge commit per pull request, so each resolution can be read with `git show <merge>`. Two ways to use it: merge the pull requests one by one and copy the resolutions, or merge that branch after #29 and close #30 to #34. Delete it if it is not wanted.
+
+## Needs lead
+
+Each pull request has its own "Needs lead" section; the points that change behaviour:
+
+- **#29.** While the order file cannot be used, a paused task is still resumed. The "one note per episode" state lives in memory, so a restart writes the note once more. A quota copy `<label>-rq` stays held under `unlisted = "hold"` until listed.
+- **Still open from #24:** the caps `warmup_seconds` at most 86400 and `danger_cooldown_minutes` at most 10080.
+- **PROPOSALS.md P20 to P25** wait for a decision.
+- **#30 (#28).** The admission guard also refuses on `done_when` paths outside the write list. A delayed add, the D41 quota copy with a delay included, is named when the queue starts it. TF09's default factor is 20.
+- **#31 (#26).** One `debt` row per task per episode, not one per backlog. Failed tasks count as debt. Open pull requests are read with the `gh` CLI. The idle wording changed from `backlog empty` to `queue empty, refill needed`.
+- **#32 (#25).** A lock file that reappears is counted (`2 of 1 in use`), not enforced. "Work dir" is read as the task folder. Disk sampling is off by default. The growth warning has no hook report of its own.
+- **#33 (#27).** Only a plain `<failure>` can be in the baseline; `<error>` and timeouts always fail. Stale entries are listed, never failed. `stale_days` defaults to 14. A known test that did not run is named, not failed.
+- **#34 (#18).** Each start of `gov` is one config load, so `gov shadow --once` under a scheduler prints its notes every time.
 
 ## Pitfalls
 
-- The first poll of a mode seeds its seen file with existing completions. Start monitoring before the failure. A restart resets the idle timer. Preserve the decision log and seen files and use one run governor.
-- An add is attempted at most once. Inspect the queue after a timeout or a crash between the seen-file write and submission. The `-rq` suffix is reserved. Confirm the same command and cwd are portable before enabling fallback groups.
-- Pueue owns delayed enqueueing and may start work before the next admission check. A later extension of a hold does not change a delay already sent. Keep the opt-in off where a fresh check at release is mandatory.
+- A delayed quota copy (no order file, no `after` list) is still enqueued by the queue itself and can start before the next admission check. Set an order file, or keep `requeue_on_quota` off, where a fresh check at release is mandatory.
+- The first poll of a mode seeds its seen file with existing completions. A restart resets the idle timer and the per-episode notes.
 - On Windows use the locked time-zone dependency. When pytest scratch is inside a checkout, set `GIT_CEILING_DIRECTORIES` to its parent so fixture repositories stay isolated.
+- Two tests in `tests/test_cli_m3.py` need the package installed (`uv sync`), not only `src` on the path: one starts `python -m trefoil.cli`, one looks for the `trefoil` command.
+- `duet/hardening-combined-1215` moves when a hardening branch changes after review; merge the pull requests' heads, not a stale copy.

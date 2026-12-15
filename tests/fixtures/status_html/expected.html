@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Trefoil governor status, 2026-01-05 12:00</title>
+<style>:root{color-scheme:light dark;--bg:#ffffff;--panel:#f5f5f3;--text:#191919;--muted:#666666;--line:#dcdcd8;
+--grid:#e6e6e3;--series:#257de0;--limit:#666666;--mark:#191919}
+@media (prefers-color-scheme:dark){:root{--bg:#191919;--panel:#222221;--text:#efefef;--muted:#9c9c9c;
+--line:#3a3a38;--grid:#2e2e2d;--series:#338ced;--limit:#9c9c9c;--mark:#efefef}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,
+"Noto Sans","PingFang SC","Microsoft YaHei",sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:960px;margin:0 auto;padding:16px}
+h1{font-size:1.35rem;margin:0 0 4px}
+h2{font-size:1.1rem;margin:28px 0 8px;padding-bottom:4px;border-bottom:1px solid var(--line)}
+h3{font-size:1rem;margin:0 0 6px}
+p{margin:4px 0}
+.muted{color:var(--muted)}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:6px 16px;margin:10px 0}
+.facts div{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 10px}
+.facts b{display:block;font-size:.8rem;font-weight:600;color:var(--muted)}
+.lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.lane{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+.counts{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin:8px 0;text-align:center}
+.counts span{display:block;font-size:1.25rem;font-weight:600;font-variant-numeric:tabular-nums}
+.counts small{color:var(--muted);font-size:.75rem}
+ul{margin:4px 0;padding-left:20px}
+li{margin:2px 0;overflow-wrap:anywhere}
+.held>li{margin:8px 0}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:.8rem;color:var(--muted);font-weight:600}
+td.num,th.num{text-align:right}
+.chart{margin:12px 0 18px}
+.chart svg{display:block;width:100%;height:auto}
+.chart .axis{fill:var(--muted);font-size:11px}
+.chart .grid{stroke:var(--grid);stroke-width:1}
+.chart .trace{fill:none;stroke:var(--series);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.chart .limit{stroke:var(--limit);stroke-width:1.5;stroke-dasharray:5 4}
+.chart .limit-label{fill:var(--muted);font-size:11px}
+.chart .now{fill:var(--series);stroke:var(--bg);stroke-width:2}
+.chart .hit{fill:transparent}
+.chart .hit:hover{fill:var(--series)}
+details{margin:8px 0}
+summary{cursor:pointer;color:var(--muted)}
+code{font-family:ui-monospace,Consolas,monospace;font-size:.9em}</style>
+</head>
+<body>
+<main>
+<h1>Trefoil governor status</h1>
+<p class="muted">Made 2026-01-05 12:00. A snapshot: it does not refresh. Times are in UTC.</p>
+<div class="facts">
+<div><b>Last decision record</b>2026-01-05 11:59 (shadow mode)</div>
+<div><b>Last report</b>2026-01-05 11:15</div>
+<div><b>Full power</b>off</div>
+</div>
+<h2>Lanes</h2>
+<div class="lanes">
+<section class="lane">
+<h3>claude <span class="muted">cap 1, account team cap 2</span></h3>
+<div class="counts"><div><span>0</span><small>running</small></div><div><span>1</span><small>paused</small></div><div><span>1</span><small>held</small></div><div><span>0</span><small>stashed</small></div><div><span>0</span><small>queued</small></div></div>
+<p class="muted">queue group writers: parallel 1, running</p>
+</section>
+<section class="lane">
+<h3>codex <span class="muted">cap 2, scaled to 1</span></h3>
+<div class="counts"><div><span>2</span><small>running</small></div><div><span>0</span><small>paused</small></div><div><span>3</span><small>held</small></div><div><span>0</span><small>stashed</small></div><div><span>0</span><small>queued</small></div></div>
+<p class="muted">queue group agents: parallel 2, running</p>
+<p class="muted">scaled 2026-01-05 11:45: free RAM averaged 7100 MB, below 12288 MB</p>
+</section>
+</div>
+<h2>Held tasks (4)</h2>
+<ul class="held">
+<li><b>#7 claude release notes &amp; changelog (stashed)</b><ul><li>lane claude holds new starts until 2026-01-05T13:30:00.000+00:00 (quota)</li></ul></li>
+<li><b>#3 codex engine &lt;bake&gt; (stashed)</b><ul><li>lane codex max_parallel 2 reached</li><li>free RAM 7100 MB is below the 8192 MB minimum</li></ul></li>
+<li><b>#4 codex (stashed)</b><ul><li>refused by a guard: time-box-required: the brief has no time box</li></ul></li>
+<li><b>#5 codex (queued)</b><ul><li>lane codex scaled cap 1 reached (free RAM averaged 7100 MB, below 12288 MB)</li><li>lane codex max_parallel 2 reached</li></ul></li>
+</ul>
+<h2>Hardware, last 6 h</h2>
+<p class="muted">331 readings, folded into 1.5-minute buckets that keep the worst reading of each. A dashed line is the owner's absolute limit; a gap means no readings.</p>
+<div class="chart"><h3>CPU, averaged: 16 % now, limit 85 %</h3>
+<svg viewBox="0 0 640 150" role="img" aria-label="CPU, averaged over the last 6 hours, from 13 to 58 %">
+<line class="grid" x1="46" y1="126.0" x2="626" y2="126.0"/>
+<text class="axis" x="40" y="130.0" text-anchor="end">0</text>
+<line class="grid" x1="46" y1="70.0" x2="626" y2="70.0"/>
+<text class="axis" x="40" y="74.0" text-anchor="end">50</text>
+<line class="grid" x1="46" y1="14.0" x2="626" y2="14.0"/>
+<text class="axis" x="40" y="18.0" text-anchor="end">100</text>
+<text class="axis" x="46.0" y="144" text-anchor="start">06:00</text>
+<text class="axis" x="336.0" y="144" text-anchor="middle">09:00</text>
+<text class="axis" x="626.0" y="144" text-anchor="end">12:00</text>
+<line class="limit" x1="46" y1="30.8" x2="626" y2="30.8"/>
+<text class="limit-label" x="626" y="26.8" text-anchor="end">limit 85 %</text>
+<path class="trace" d="M47.6 61.0 L49.2 61.0 L50.8 61.0 L54.1 61.0 L55.7 61.2 L58.9 61.3 L60.5 61.4 L63.7 61.6 L65.3 61.7 L68.6 62.0 L70.2 62.2 L73.4 62.6 L75.0 62.8 L78.2 63.3 L79.8 63.6 L83.1 64.2 L84.7 64.5 L87.9 65.2 L89.5 65.5 L92.7 66.2 L94.3 66.6 L97.6 67.4 L99.2 67.9 L102.4 68.8 L104.0 69.2 L107.2 70.2 L108.8 70.7 L112.1 71.7 L113.7 72.2 L116.9 73.2 L118.5 73.8 L121.7 74.9 L123.3 75.5 L126.6 76.6 L128.2 77.2 L131.4 78.4 L133.0 79.0 L136.2 80.2 L137.8 80.9 L141.1 82.1 L142.7 82.7 L145.9 83.9 L147.5 84.6 L150.7 85.8 L152.3 86.5 L155.6 87.7 L157.2 88.4 L160.4 89.6 L162.0 90.2 L165.2 91.5 L166.8 92.1 L170.1 93.3 L171.7 93.9 L174.9 95.1 L176.5 95.6 L179.7 96.8 L181.3 97.4 L184.6 98.6 L186.2 99.0 L189.4 100.1 L191.0 100.7 L194.2 101.7 L195.8 102.1 L199.1 103.2 L200.7 103.6 L203.9 104.5 L205.5 104.9 L208.7 105.7 L210.3 106.1 L213.6 106.8 L215.2 107.2 L218.4 107.9 L220.0 108.2 L223.2 108.8 L224.8 109.1 L228.1 109.5 L229.7 109.8 L232.9 110.2 L234.5 110.4 L237.7 110.8 L239.3 110.9 L242.6 111.1 L244.2 111.2 L247.4 111.3 L249.0 111.4 L252.2 111.4 L253.8 111.4 L257.1 111.4 L258.7 111.3 L261.9 111.2 L265.1 111.0 L266.7 110.9 L269.9 110.5 L271.6 80.2"/>
+<path class="trace" d="M319.9 99.0 L323.1 98.0 L324.7 97.4 L327.9 96.2 L329.6 95.6 L332.8 94.5 L334.4 93.9 L337.6 92.6 L339.2 92.1 L342.4 90.8 L344.1 90.2 L347.3 88.9 L348.9 88.4 L352.1 87.0 L353.7 86.5 L356.9 85.2 L358.6 84.6 L361.8 83.3 L363.4 82.7 L366.6 81.4 L368.2 80.9 L371.4 79.6 L373.1 79.0 L376.3 77.8 L377.9 77.2 L381.1 76.0 L382.7 75.5 L385.9 74.4 L387.6 73.8 L390.8 72.7 L392.4 72.1 L395.6 71.1 L397.2 70.7 L400.4 69.7 L402.1 69.2 L405.3 68.3 L406.9 67.9 L410.1 67.0 L411.7 66.6 L414.9 65.9 L416.6 65.5 L419.8 64.8 L421.4 64.5 L424.6 63.8 L426.2 63.6 L429.4 63.1 L431.1 62.8 L434.3 62.4 L435.9 62.2 L439.1 61.8 L440.7 61.7 L443.9 61.5 L445.6 61.4 L448.8 61.2 L450.4 61.2 L452.0 61.0 L455.2 61.0 L456.8 61.0 L460.1 61.2 L461.7 61.2 L464.9 61.3 L466.5 61.4 L469.7 61.6 L471.3 61.8 L474.6 62.2 L476.2 62.3 L479.4 62.7 L481.0 62.9 L484.2 63.5 L485.8 63.8 L489.1 64.4 L490.7 64.7 L493.9 65.4 L495.5 65.7 L498.7 66.5 L500.3 66.9 L503.6 67.8 L505.2 68.2 L508.4 69.1 L510.0 69.6 L513.2 70.4 L514.8 71.0 L518.1 72.0 L519.7 72.6 L522.9 73.6 L524.5 74.1 L527.7 75.3 L529.3 75.8 L532.6 77.1 L534.2 77.6 L537.4 78.8 L539.0 79.4 L542.2 80.6 L543.8 81.2 L547.1 82.4 L548.7 83.1 L551.9 84.3 L553.5 85.0 L556.7 86.2 L558.3 86.9 L561.6 88.1 L563.2 88.8 L566.4 90.0 L568.0 90.6 L571.2 91.8 L572.8 92.5 L576.1 93.7 L577.7 94.3 L580.9 95.4 L582.5 96.1 L585.7 97.2 L587.3 97.8 L590.6 98.9 L592.2 99.5 L595.4 100.5 L597.0 101.0 L600.2 102.0 L601.8 102.5 L605.1 103.4 L606.7 103.8 L609.9 104.7 L611.5 105.2 L614.7 106.0 L616.3 106.4 L619.6 107.1 L621.2 107.4 L624.4 108.1"/>
+<circle class="hit" cx="47.6" cy="61.0" r="4"><title>06:01 58 %</title></circle>
+<circle class="hit" cx="49.2" cy="61.0" r="4"><title>06:02 58 %</title></circle>
+<circle class="hit" cx="50.8" cy="61.0" r="4"><title>06:03 58 %</title></circle>
+<circle class="hit" cx="54.1" cy="61.0" r="4"><title>06:05 58 %</title></circle>
+<circle class="hit" cx="55.7" cy="61.2" r="4"><title>06:06 58 %</title></circle>
+<circle class="hit" cx="58.9" cy="61.3" r="4"><title>06:08 58 %</title></circle>
+<circle class="hit" cx="60.5" cy="61.4" r="4"><title>06:09 58 %</title></circle>
+<circle class="hit" cx="63.7" cy="61.6" r="4"><title>06:11 58 %</title></circle>
+<circle class="hit" cx="65.3" cy="61.7" r="4"><title>06:12 57 %</title></circle>
+<circle class="hit" cx="68.6" cy="62.0" r="4"><title>06:14 57 %</title></circle>
+<circle class="hit" cx="70.2" cy="62.2" r="4"><title>06:15 57 %</title></circle>
+<circle class="hit" cx="73.4" cy="62.6" r="4"><title>06:17 57 %</title></circle>
+<circle class="hit" cx="75.0" cy="62.8" r="4"><title>06:18 56 %</title></circle>
+<circle class="hit" cx="78.2" cy="63.3" r="4"><title>06:20 56 %</title></circle>
+<circle class="hit" cx="79.8" cy="63.6" r="4"><title>06:21 56 %</title></circle>
+<circle class="hit" cx="83.1" cy="64.2" r="4"><title>06:23 55 %</title></circle>
+<circle class="hit" cx="84.7" cy="64.5" r="4"><title>06:24 55 %</title></circle>
+<circle class="hit" cx="87.9" cy="65.2" r="4"><title>06:26 54 %</title></circle>
+<circle class="hit" cx="89.5" cy="65.5" r="4"><title>06:27 54 %</title></circle>
+<circle class="hit" cx="92.7" cy="66.2" r="4"><title>06:29 53 %</title></circle>
+<circle class="hit" cx="94.3" cy="66.6" r="4"><title>06:30 53 %</title></circle>
+<circle class="hit" cx="97.6" cy="67.4" r="4"><title>06:32 52 %</title></circle>
+<circle class="hit" cx="99.2" cy="67.9" r="4"><title>06:33 52 %</title></circle>
+<circle class="hit" cx="102.4" cy="68.8" r="4"><title>06:35 51 %</title></circle>
+<circle class="hit" cx="104.0" cy="69.2" r="4"><title>06:36 51 %</title></circle>
+<circle class="hit" cx="107.2" cy="70.2" r="4"><title>06:38 50 %</title></circle>
+<circle class="hit" cx="108.8" cy="70.7" r="4"><title>06:39 49 %</title></circle>
+<circle class="hit" cx="112.1" cy="71.7" r="4"><title>06:41 48 %</title></circle>
+<circle class="hit" cx="113.7" cy="72.2" r="4"><title>06:42 48 %</title></circle>
+<circle class="hit" cx="116.9" cy="73.2" r="4"><title>06:44 47 %</title></circle>
+<circle class="hit" cx="118.5" cy="73.8" r="4"><title>06:45 47 %</title></circle>
+<circle class="hit" cx="121.7" cy="74.9" r="4"><title>06:47 46 %</title></circle>
+<circle class="hit" cx="123.3" cy="75.5" r="4"><title>06:48 45 %</title></circle>
+<circle class="hit" cx="126.6" cy="76.6" r="4"><title>06:50 44 %</title></circle>
+<circle class="hit" cx="128.2" cy="77.2" r="4"><title>06:51 44 %</title></circle>
+<circle class="hit" cx="131.4" cy="78.4" r="4"><title>06:53 42 %</title></circle>
+<circle class="hit" cx="133.0" cy="79.0" r="4"><title>06:54 42 %</title></circle>
+<circle class="hit" cx="136.2" cy="80.2" r="4"><title>06:56 41 %</title></circle>
+<circle class="hit" cx="137.8" cy="80.9" r="4"><title>06:57 40 %</title></circle>
+<circle class="hit" cx="141.1" cy="82.1" r="4"><title>06:59 39 %</title></circle>
+<circle class="hit" cx="142.7" cy="82.7" r="4"><title>07:00 39 %</title></circle>
+<circle class="hit" cx="145.9" cy="83.9" r="4"><title>07:02 38 %</title></circle>
+<circle class="hit" cx="147.5" cy="84.6" r="4"><title>07:03 37 %</title></circle>
+<circle class="hit" cx="150.7" cy="85.8" r="4"><title>07:05 36 %</title></circle>
+<circle class="hit" cx="152.3" cy="86.5" r="4"><title>07:06 35 %</title></circle>
+<circle class="hit" cx="155.6" cy="87.7" r="4"><title>07:08 34 %</title></circle>
+<circle class="hit" cx="157.2" cy="88.4" r="4"><title>07:09 34 %</title></circle>
+<circle class="hit" cx="160.4" cy="89.6" r="4"><title>07:11 32 %</title></circle>
+<circle class="hit" cx="162.0" cy="90.2" r="4"><title>07:12 32 %</title></circle>
+<circle class="hit" cx="165.2" cy="91.5" r="4"><title>07:14 31 %</title></circle>
+<circle class="hit" cx="166.8" cy="92.1" r="4"><title>07:15 30 %</title></circle>
+<circle class="hit" cx="170.1" cy="93.3" r="4"><title>07:17 29 %</title></circle>
+<circle class="hit" cx="171.7" cy="93.9" r="4"><title>07:18 29 %</title></circle>
+<circle class="hit" cx="174.9" cy="95.1" r="4"><title>07:20 28 %</title></circle>
+<circle class="hit" cx="176.5" cy="95.6" r="4"><title>07:21 27 %</title></circle>
+<circle class="hit" cx="179.7" cy="96.8" r="4"><title>07:23 26 %</title></circle>
+<circle class="hit" cx="181.3" cy="97.4" r="4"><title>07:24 26 %</title></circle>
+<circle class="hit" cx="184.6" cy="98.6" r="4"><title>07:26 24 %</title></circle>
+<circle class="hit" cx="186.2" cy="99.0" r="4"><title>07:27 24 %</title></circle>
+<circle class="hit" cx="189.4" cy="100.1" r="4"><title>07:29 23 %</title></circle>
+<circle class="hit" cx="191.0" cy="100.7" r="4"><title>07:30 23 %</title></circle>
+<circle class="hit" cx="194.2" cy="101.7" r="4"><title>07:32 22 %</title></circle>
+<circle class="hit" cx="195.8" cy="102.1" r="4"><title>07:33 21 %</title></circle>
+<circle class="hit" cx="199.1" cy="103.2" r="4"><title>07:35 20 %</title></circle>
+<circle class="hit" cx="200.7" cy="103.6" r="4"><title>07:36 20 %</title></circle>
+<circle class="hit" cx="203.9" cy="104.5" r="4"><title>07:38 19 %</title></circle>
+<circle class="hit" cx="205.5" cy="104.9" r="4"><title>07:39 19 %</title></circle>
+<circle class="hit" cx="208.7" cy="105.7" r="4"><title>07:41 18 %</title></circle>
+<circle class="hit" cx="210.3" cy="106.1" r="4"><title>07:42 18 %</title></circle>
+<circle class="hit" cx="213.6" cy="106.8" r="4"><title>07:44 17 %</title></circle>
+<circle class="hit" cx="215.2" cy="107.2" r="4"><title>07:45 17 %</title></circle>
+<circle class="hit" cx="218.4" cy="107.9" r="4"><title>07:47 16 %</title></circle>
+<circle class="hit" cx="220.0" cy="108.2" r="4"><title>07:48 16 %</title></circle>
+<circle class="hit" cx="223.2" cy="108.8" r="4"><title>07:50 15 %</title></circle>
+<circle class="hit" cx="224.8" cy="109.1" r="4"><title>07:51 15 %</title></circle>
+<circle class="hit" cx="228.1" cy="109.5" r="4"><title>07:53 15 %</title></circle>
+<circle class="hit" cx="229.7" cy="109.8" r="4"><title>07:54 14 %</title></circle>
+<circle class="hit" cx="232.9" cy="110.2" r="4"><title>07:56 14 %</title></circle>
+<circle class="hit" cx="234.5" cy="110.4" r="4"><title>07:57 14 %</title></circle>
+<circle class="hit" cx="237.7" cy="110.8" r="4"><title>07:59 14 %</title></circle>
+<circle class="hit" cx="239.3" cy="110.9" r="4"><title>08:00 14 %</title></circle>
+<circle class="hit" cx="242.6" cy="111.1" r="4"><title>08:02 13 %</title></circle>
+<circle class="hit" cx="244.2" cy="111.2" r="4"><title>08:03 13 %</title></circle>
+<circle class="hit" cx="247.4" cy="111.3" r="4"><title>08:05 13 %</title></circle>
+<circle class="hit" cx="249.0" cy="111.4" r="4"><title>08:06 13 %</title></circle>
+<circle class="hit" cx="252.2" cy="111.4" r="4"><title>08:08 13 %</title></circle>
+<circle class="hit" cx="253.8" cy="111.4" r="4"><title>08:09 13 %</title></circle>
+<circle class="hit" cx="257.1" cy="111.4" r="4"><title>08:11 13 %</title></circle>
+<circle class="hit" cx="258.7" cy="111.3" r="4"><title>08:12 13 %</title></circle>
+<circle class="hit" cx="261.9" cy="111.2" r="4"><title>08:14 13 %</title></circle>
+<circle class="hit" cx="265.1" cy="111.0" r="4"><title>08:16 13 %</title></circle>
+<circle class="hit" cx="266.7" cy="110.9" r="4"><title>08:17 14 %</title></circle>
+<circle class="hit" cx="269.9" cy="110.5" r="4"><title>08:19 14 %</title></circle>
+<circle class="hit" cx="271.6" cy="80.2" r="4"><title>08:20 41 %</title></circle>
+<circle class="hit" cx="319.9" cy="99.0" r="4"><title>08:50 24 %</title></circle>
+<circle class="hit" cx="323.1" cy="98.0" r="4"><title>08:52 25 %</title></circle>
+<circle class="hit" cx="324.7" cy="97.4" r="4"><title>08:53 26 %</title></circle>
+<circle class="hit" cx="327.9" cy="96.2" r="4"><title>08:55 27 %</title></circle>
+<circle class="hit" cx="329.6" cy="95.6" r="4"><title>08:56 27 %</title></circle>
+<circle class="hit" cx="332.8" cy="94.5" r="4"><title>08:58 28 %</title></circle>
+<circle class="hit" cx="334.4" cy="93.9" r="4"><title>08:59 29 %</title></circle>
+<circle class="hit" cx="337.6" cy="92.6" r="4"><title>09:01 30 %</title></circle>
+<circle class="hit" cx="339.2" cy="92.1" r="4"><title>09:02 30 %</title></circle>
+<circle class="hit" cx="342.4" cy="90.8" r="4"><title>09:04 31 %</title></circle>
+<circle class="hit" cx="344.1" cy="90.2" r="4"><title>09:05 32 %</title></circle>
+<circle class="hit" cx="347.3" cy="88.9" r="4"><title>09:07 33 %</title></circle>
+<circle class="hit" cx="348.9" cy="88.4" r="4"><title>09:08 34 %</title></circle>
+<circle class="hit" cx="352.1" cy="87.0" r="4"><title>09:10 35 %</title></circle>
+<circle class="hit" cx="353.7" cy="86.5" r="4"><title>09:11 35 %</title></circle>
+<circle class="hit" cx="356.9" cy="85.2" r="4"><title>09:13 36 %</title></circle>
+<circle class="hit" cx="358.6" cy="84.6" r="4"><title>09:14 37 %</title></circle>
+<circle class="hit" cx="361.8" cy="83.3" r="4"><title>09:16 38 %</title></circle>
+<circle class="hit" cx="363.4" cy="82.7" r="4"><title>09:17 39 %</title></circle>
+<circle class="hit" cx="366.6" cy="81.4" r="4"><title>09:19 40 %</title></circle>
+<circle class="hit" cx="368.2" cy="80.9" r="4"><title>09:20 40 %</title></circle>
+<circle class="hit" cx="371.4" cy="79.6" r="4"><title>09:22 41 %</title></circle>
+<circle class="hit" cx="373.1" cy="79.0" r="4"><title>09:23 42 %</title></circle>
+<circle class="hit" cx="376.3" cy="77.8" r="4"><title>09:25 43 %</title></circle>
+<circle class="hit" cx="377.9" cy="77.2" r="4"><title>09:26 44 %</title></circle>
+<circle class="hit" cx="381.1" cy="76.0" r="4"><title>09:28 45 %</title></circle>
+<circle class="hit" cx="382.7" cy="75.5" r="4"><title>09:29 45 %</title></circle>
+<circle class="hit" cx="385.9" cy="74.4" r="4"><title>09:31 46 %</title></circle>
+<circle class="hit" cx="387.6" cy="73.8" r="4"><title>09:32 47 %</title></circle>
+<circle class="hit" cx="390.8" cy="72.7" r="4"><title>09:34 48 %</title></circle>
+<circle class="hit" cx="392.4" cy="72.1" r="4"><title>09:35 48 %</title></circle>
+<circle class="hit" cx="395.6" cy="71.1" r="4"><title>09:37 49 %</title></circle>
+<circle class="hit" cx="397.2" cy="70.7" r="4"><title>09:38 49 %</title></circle>
+<circle class="hit" cx="400.4" cy="69.7" r="4"><title>09:40 50 %</title></circle>
+<circle class="hit" cx="402.1" cy="69.2" r="4"><title>09:41 51 %</title></circle>
+<circle class="hit" cx="405.3" cy="68.3" r="4"><title>09:43 52 %</title></circle>
+<circle class="hit" cx="406.9" cy="67.9" r="4"><title>09:44 52 %</title></circle>
+<circle class="hit" cx="410.1" cy="67.0" r="4"><title>09:46 53 %</title></circle>
+<circle class="hit" cx="411.7" cy="66.6" r="4"><title>09:47 53 %</title></circle>
+<circle class="hit" cx="414.9" cy="65.9" r="4"><title>09:49 54 %</title></circle>
+<circle class="hit" cx="416.6" cy="65.5" r="4"><title>09:50 54 %</title></circle>
+<circle class="hit" cx="419.8" cy="64.8" r="4"><title>09:52 55 %</title></circle>
+<circle class="hit" cx="421.4" cy="64.5" r="4"><title>09:53 55 %</title></circle>
+<circle class="hit" cx="424.6" cy="63.8" r="4"><title>09:55 56 %</title></circle>
+<circle class="hit" cx="426.2" cy="63.6" r="4"><title>09:56 56 %</title></circle>
+<circle class="hit" cx="429.4" cy="63.1" r="4"><title>09:58 56 %</title></circle>
+<circle class="hit" cx="431.1" cy="62.8" r="4"><title>09:59 56 %</title></circle>
+<circle class="hit" cx="434.3" cy="62.4" r="4"><title>10:01 57 %</title></circle>
+<circle class="hit" cx="435.9" cy="62.2" r="4"><title>10:02 57 %</title></circle>
+<circle class="hit" cx="439.1" cy="61.8" r="4"><title>10:04 57 %</title></circle>
+<circle class="hit" cx="440.7" cy="61.7" r="4"><title>10:05 57 %</title></circle>
+<circle class="hit" cx="443.9" cy="61.5" r="4"><title>10:07 58 %</title></circle>
+<circle class="hit" cx="445.6" cy="61.4" r="4"><title>10:08 58 %</title></circle>
+<circle class="hit" cx="448.8" cy="61.2" r="4"><title>10:10 58 %</title></circle>
+<circle class="hit" cx="450.4" cy="61.2" r="4"><title>10:11 58 %</title></circle>
+<circle class="hit" cx="452.0" cy="61.0" r="4"><title>10:12 58 %</title></circle>
+<circle class="hit" cx="455.2" cy="61.0" r="4"><title>10:14 58 %</title></circle>
+<circle class="hit" cx="456.8" cy="61.0" r="4"><title>10:15 58 %</title></circle>
+<circle class="hit" cx="460.1" cy="61.2" r="4"><title>10:17 58 %</title></circle>
+<circle class="hit" cx="461.7" cy="61.2" r="4"><title>10:18 58 %</title></circle>
+<circle class="hit" cx="464.9" cy="61.3" r="4"><title>10:20 58 %</title></circle>
+<circle class="hit" cx="466.5" cy="61.4" r="4"><title>10:21 58 %</title></circle>
+<circle class="hit" cx="469.7" cy="61.6" r="4"><title>10:23 58 %</title></circle>
+<circle class="hit" cx="471.3" cy="61.8" r="4"><title>10:24 57 %</title></circle>
+<circle class="hit" cx="474.6" cy="62.2" r="4"><title>10:26 57 %</title></circle>
+<circle class="hit" cx="476.2" cy="62.3" r="4"><title>10:27 57 %</title></circle>
+<circle class="hit" cx="479.4" cy="62.7" r="4"><title>10:29 56 %</title></circle>
+<circle class="hit" cx="481.0" cy="62.9" r="4"><title>10:30 56 %</title></circle>
+<circle class="hit" cx="484.2" cy="63.5" r="4"><title>10:32 56 %</title></circle>
+<circle class="hit" cx="485.8" cy="63.8" r="4"><title>10:33 56 %</title></circle>
+<circle class="hit" cx="489.1" cy="64.4" r="4"><title>10:35 55 %</title></circle>
+<circle class="hit" cx="490.7" cy="64.7" r="4"><title>10:36 55 %</title></circle>
+<circle class="hit" cx="493.9" cy="65.4" r="4"><title>10:38 54 %</title></circle>
+<circle class="hit" cx="495.5" cy="65.7" r="4"><title>10:39 54 %</title></circle>
+<circle class="hit" cx="498.7" cy="66.5" r="4"><title>10:41 53 %</title></circle>
+<circle class="hit" cx="500.3" cy="66.9" r="4"><title>10:42 53 %</title></circle>
+<circle class="hit" cx="503.6" cy="67.8" r="4"><title>10:44 52 %</title></circle>
+<circle class="hit" cx="505.2" cy="68.2" r="4"><title>10:45 52 %</title></circle>
+<circle class="hit" cx="508.4" cy="69.1" r="4"><title>10:47 51 %</title></circle>
+<circle class="hit" cx="510.0" cy="69.6" r="4"><title>10:48 50 %</title></circle>
+<circle class="hit" cx="513.2" cy="70.4" r="4"><title>10:50 50 %</title></circle>
+<circle class="hit" cx="514.8" cy="71.0" r="4"><title>10:51 49 %</title></circle>
+<circle class="hit" cx="518.1" cy="72.0" r="4"><title>10:53 48 %</title></circle>
+<circle class="hit" cx="519.7" cy="72.6" r="4"><title>10:54 48 %</title></circle>
+<circle class="hit" cx="522.9" cy="73.6" r="4"><title>10:56 47 %</title></circle>
+<circle class="hit" cx="524.5" cy="74.1" r="4"><title>10:57 46 %</title></circle>
+<circle class="hit" cx="527.7" cy="75.3" r="4"><title>10:59 45 %</title></circle>
+<circle class="hit" cx="529.3" cy="75.8" r="4"><title>11:00 45 %</title></circle>
+<circle class="hit" cx="532.6" cy="77.1" r="4"><title>11:02 44 %</title></circle>
+<circle class="hit" cx="534.2" cy="77.6" r="4"><title>11:03 43 %</title></circle>
+<circle class="hit" cx="537.4" cy="78.8" r="4"><title>11:05 42 %</title></circle>
+<circle class="hit" cx="539.0" cy="79.4" r="4"><title>11:06 42 %</title></circle>
+<circle class="hit" cx="542.2" cy="80.6" r="4"><title>11:08 40 %</title></circle>
+<circle class="hit" cx="543.8" cy="81.2" r="4"><title>11:09 40 %</title></circle>
+<circle class="hit" cx="547.1" cy="82.4" r="4"><title>11:11 39 %</title></circle>
+<circle class="hit" cx="548.7" cy="83.1" r="4"><title>11:12 38 %</title></circle>
+<circle class="hit" cx="551.9" cy="84.3" r="4"><title>11:14 37 %</title></circle>
+<circle class="hit" cx="553.5" cy="85.0" r="4"><title>11:15 37 %</title></circle>
+<circle class="hit" cx="556.7" cy="86.2" r="4"><title>11:17 36 %</title></circle>
+<circle class="hit" cx="558.3" cy="86.9" r="4"><title>11:18 35 %</title></circle>
+<circle class="hit" cx="561.6" cy="88.1" r="4"><title>11:20 34 %</title></circle>
+<circle class="hit" cx="563.2" cy="88.8" r="4"><title>11:21 33 %</title></circle>
+<circle class="hit" cx="566.4" cy="90.0" r="4"><title>11:23 32 %</title></circle>
+<circle class="hit" cx="568.0" cy="90.6" r="4"><title>11:24 32 %</title></circle>
+<circle class="hit" cx="571.2" cy="91.8" r="4"><title>11:26 30 %</title></circle>
+<circle class="hit" cx="572.8" cy="92.5" r="4"><title>11:27 30 %</title></circle>
+<circle class="hit" cx="576.1" cy="93.7" r="4"><title>11:29 29 %</title></circle>
+<circle class="hit" cx="577.7" cy="94.3" r="4"><title>11:30 28 %</title></circle>
+<circle class="hit" cx="580.9" cy="95.4" r="4"><title>11:32 27 %</title></circle>
+<circle class="hit" cx="582.5" cy="96.1" r="4"><title>11:33 27 %</title></circle>
+<circle class="hit" cx="585.7" cy="97.2" r="4"><title>11:35 26 %</title></circle>
+<circle class="hit" cx="587.3" cy="97.8" r="4"><title>11:36 25 %</title></circle>
+<circle class="hit" cx="590.6" cy="98.9" r="4"><title>11:38 24 %</title></circle>
+<circle class="hit" cx="592.2" cy="99.5" r="4"><title>11:39 24 %</title></circle>
+<circle class="hit" cx="595.4" cy="100.5" r="4"><title>11:41 23 %</title></circle>
+<circle class="hit" cx="597.0" cy="101.0" r="4"><title>11:42 22 %</title></circle>
+<circle class="hit" cx="600.2" cy="102.0" r="4"><title>11:44 21 %</title></circle>
+<circle class="hit" cx="601.8" cy="102.5" r="4"><title>11:45 21 %</title></circle>
+<circle class="hit" cx="605.1" cy="103.4" r="4"><title>11:47 20 %</title></circle>
+<circle class="hit" cx="606.7" cy="103.8" r="4"><title>11:48 20 %</title></circle>
+<circle class="hit" cx="609.9" cy="104.7" r="4"><title>11:50 19 %</title></circle>
+<circle class="hit" cx="611.5" cy="105.2" r="4"><title>11:51 19 %</title></circle>
+<circle class="hit" cx="614.7" cy="106.0" r="4"><title>11:53 18 %</title></circle>
+<circle class="hit" cx="616.3" cy="106.4" r="4"><title>11:54 18 %</title></circle>
+<circle class="hit" cx="619.6" cy="107.1" r="4"><title>11:56 17 %</title></circle>
+<circle class="hit" cx="621.2" cy="107.4" r="4"><title>11:57 17 %</title></circle>
+<circle class="hit" cx="624.4" cy="108.1" r="4"><title>11:59 16 %</title></circle>
+<circle class="now" cx="624.4" cy="108.1" r="4"/>
+</svg></div>
+<div class="chart"><h3>Free RAM: 9.6 GB now, minimum free 8.0 GB</h3>
+<svg viewBox="0 0 640 150" role="img" aria-label="Free RAM over the last 6 hours, from 8.8 to 11.3 GB">
+<line class="grid" x1="46" y1="126.0" x2="626" y2="126.0"/>
+<text class="axis" x="40" y="130.0" text-anchor="end">0.0</text>
+<line class="grid" x1="46" y1="70.0" x2="626" y2="70.0"/>
+<text class="axis" x="40" y="74.0" text-anchor="end">16.0</text>
+<line class="grid" x1="46" y1="14.0" x2="626" y2="14.0"/>
+<text class="axis" x="40" y="18.0" text-anchor="end">32.0</text>
+<text class="axis" x="46.0" y="144" text-anchor="start">06:00</text>
+<text class="axis" x="336.0" y="144" text-anchor="middle">09:00</text>
+<text class="axis" x="626.0" y="144" text-anchor="end">12:00</text>
+<line class="limit" x1="46" y1="98.0" x2="626" y2="98.0"/>
+<text class="limit-label" x="626" y="94.0" text-anchor="end">minimum free 8.0 GB</text>
+<path class="trace" d="M47.6 90.9 L49.2 90.9 L52.4 91.0 L54.1 91.1 L57.3 91.2 L58.9 91.3 L62.1 91.4 L63.7 91.5 L66.9 91.6 L68.6 91.6 L71.8 91.8 L73.4 91.8 L76.6 91.9 L78.2 92.0 L81.4 92.1 L83.1 92.1 L86.3 92.3 L87.9 92.3 L91.1 92.4 L92.7 92.5 L95.9 92.6 L97.6 92.6 L100.8 92.7 L102.4 92.8 L105.6 92.9 L107.2 92.9 L110.4 93.0 L112.1 93.1 L115.3 93.2 L116.9 93.2 L120.1 93.3 L121.7 93.3 L124.9 93.4 L126.6 93.5 L129.8 93.6 L131.4 93.6 L134.6 93.7 L136.2 93.7 L139.4 93.8 L141.1 93.8 L144.3 93.9 L145.9 94.0 L149.1 94.0 L150.7 94.1 L153.9 94.1 L155.6 94.2 L158.8 94.2 L160.4 94.3 L163.6 94.3 L165.2 94.4 L168.4 94.4 L170.1 94.5 L173.3 94.5 L174.9 94.5 L178.1 94.6 L179.7 94.6 L182.9 94.7 L184.6 94.7 L187.8 94.8 L189.4 94.8 L192.6 94.8 L194.2 94.8 L197.4 94.9 L199.1 94.9 L202.3 94.9 L203.9 95.0 L207.1 95.0 L208.7 95.0 L211.9 95.0 L213.6 95.1 L216.8 95.1 L218.4 95.1 L221.6 95.1 L223.2 95.1 L226.4 95.2 L228.1 95.2 L231.3 95.2 L232.9 95.2 L236.1 95.2 L237.7 95.2 L240.9 95.2 L242.6 95.2 L245.8 95.2 L247.4 95.2 L250.6 95.2 L252.2 95.2 L253.8 95.2 L257.1 95.2 L258.7 95.2 L261.9 95.2 L263.5 95.2 L266.7 95.2 L268.3 95.2 L271.6 95.2"/>
+<path class="trace" d="M319.9 94.7 L321.5 94.7 L324.7 94.7 L326.3 94.6 L329.6 94.6 L331.2 94.5 L334.4 94.5 L336.0 94.5 L339.2 94.4 L340.8 94.4 L344.1 94.3 L345.7 94.3 L348.9 94.2 L350.5 94.2 L353.7 94.1 L355.3 94.1 L358.6 94.0 L360.2 94.0 L363.4 93.9 L365.0 93.8 L368.2 93.8 L369.8 93.7 L373.1 93.6 L374.7 93.6 L377.9 93.5 L379.5 93.5 L382.7 93.4 L384.3 93.3 L387.6 93.3 L389.2 93.2 L392.4 93.1 L394.0 93.1 L397.2 93.0 L398.8 92.9 L402.1 92.8 L403.7 92.8 L406.9 92.7 L408.5 92.6 L411.7 92.5 L413.3 92.5 L416.6 92.4 L418.2 92.3 L421.4 92.2 L423.0 92.1 L426.2 92.0 L427.8 92.0 L431.1 91.9 L432.7 91.8 L435.9 91.7 L437.5 91.6 L440.7 91.5 L442.3 91.5 L445.6 91.3 L447.2 91.3 L450.4 91.2 L452.0 91.1 L455.2 91.0 L456.8 90.9 L460.1 90.8 L461.7 90.7 L464.9 90.6 L466.5 90.5 L469.7 90.4 L471.3 90.3 L474.6 90.2 L476.2 90.2 L479.4 90.0 L481.0 90.0 L484.2 89.8 L485.8 89.8 L489.1 89.6 L490.7 89.6 L493.9 89.4 L495.5 89.4 L498.7 89.2 L500.3 89.1 L503.6 89.0 L505.2 88.9 L508.4 88.8 L510.0 88.7 L513.2 88.6 L514.8 88.5 L518.1 88.4 L519.7 88.3 L522.9 88.2 L524.5 88.1 L527.7 88.0 L529.3 87.9 L532.6 87.8 L534.2 87.7 L537.4 87.5 L539.0 87.5 L542.2 87.3 L543.8 87.3 L547.1 87.1 L548.7 87.0 L551.9 86.9 L553.5 86.8 L556.7 86.7 L558.3 86.6 L561.6 86.5 L563.2 95.0 L566.4 94.8 L568.0 94.7 L571.2 94.6 L572.8 94.5 L576.1 94.4 L577.7 94.3 L580.9 94.2 L582.5 94.1 L585.7 94.0 L587.3 93.9 L590.6 93.7 L592.2 93.7 L595.4 93.5 L597.0 93.5 L600.2 93.3 L601.8 93.3 L605.1 93.1 L606.7 93.1 L609.9 92.9 L611.5 92.8 L614.7 92.7 L616.3 92.6 L619.6 92.5 L621.2 92.4 L624.4 92.3"/>
+<circle class="hit" cx="47.6" cy="90.9" r="4"><title>06:01 10.0 GB</title></circle>
+<circle class="hit" cx="49.2" cy="90.9" r="4"><title>06:02 10.0 GB</title></circle>
+<circle class="hit" cx="52.4" cy="91.0" r="4"><title>06:04 10.0 GB</title></circle>
+<circle class="hit" cx="54.1" cy="91.1" r="4"><title>06:05 10.0 GB</title></circle>
+<circle class="hit" cx="57.3" cy="91.2" r="4"><title>06:07 9.9 GB</title></circle>
+<circle class="hit" cx="58.9" cy="91.3" r="4"><title>06:08 9.9 GB</title></circle>
+<circle class="hit" cx="62.1" cy="91.4" r="4"><title>06:10 9.9 GB</title></circle>
+<circle class="hit" cx="63.7" cy="91.5" r="4"><title>06:11 9.9 GB</title></circle>
+<circle class="hit" cx="66.9" cy="91.6" r="4"><title>06:13 9.8 GB</title></circle>
+<circle class="hit" cx="68.6" cy="91.6" r="4"><title>06:14 9.8 GB</title></circle>
+<circle class="hit" cx="71.8" cy="91.8" r="4"><title>06:16 9.8 GB</title></circle>
+<circle class="hit" cx="73.4" cy="91.8" r="4"><title>06:17 9.8 GB</title></circle>
+<circle class="hit" cx="76.6" cy="91.9" r="4"><title>06:19 9.7 GB</title></circle>
+<circle class="hit" cx="78.2" cy="92.0" r="4"><title>06:20 9.7 GB</title></circle>
+<circle class="hit" cx="81.4" cy="92.1" r="4"><title>06:22 9.7 GB</title></circle>
+<circle class="hit" cx="83.1" cy="92.1" r="4"><title>06:23 9.7 GB</title></circle>
+<circle class="hit" cx="86.3" cy="92.3" r="4"><title>06:25 9.6 GB</title></circle>
+<circle class="hit" cx="87.9" cy="92.3" r="4"><title>06:26 9.6 GB</title></circle>
+<circle class="hit" cx="91.1" cy="92.4" r="4"><title>06:28 9.6 GB</title></circle>
+<circle class="hit" cx="92.7" cy="92.5" r="4"><title>06:29 9.6 GB</title></circle>
+<circle class="hit" cx="95.9" cy="92.6" r="4"><title>06:31 9.6 GB</title></circle>
+<circle class="hit" cx="97.6" cy="92.6" r="4"><title>06:32 9.5 GB</title></circle>
+<circle class="hit" cx="100.8" cy="92.7" r="4"><title>06:34 9.5 GB</title></circle>
+<circle class="hit" cx="102.4" cy="92.8" r="4"><title>06:35 9.5 GB</title></circle>
+<circle class="hit" cx="105.6" cy="92.9" r="4"><title>06:37 9.5 GB</title></circle>
+<circle class="hit" cx="107.2" cy="92.9" r="4"><title>06:38 9.5 GB</title></circle>
+<circle class="hit" cx="110.4" cy="93.0" r="4"><title>06:40 9.4 GB</title></circle>
+<circle class="hit" cx="112.1" cy="93.1" r="4"><title>06:41 9.4 GB</title></circle>
+<circle class="hit" cx="115.3" cy="93.2" r="4"><title>06:43 9.4 GB</title></circle>
+<circle class="hit" cx="116.9" cy="93.2" r="4"><title>06:44 9.4 GB</title></circle>
+<circle class="hit" cx="120.1" cy="93.3" r="4"><title>06:46 9.3 GB</title></circle>
+<circle class="hit" cx="121.7" cy="93.3" r="4"><title>06:47 9.3 GB</title></circle>
+<circle class="hit" cx="124.9" cy="93.4" r="4"><title>06:49 9.3 GB</title></circle>
+<circle class="hit" cx="126.6" cy="93.5" r="4"><title>06:50 9.3 GB</title></circle>
+<circle class="hit" cx="129.8" cy="93.6" r="4"><title>06:52 9.3 GB</title></circle>
+<circle class="hit" cx="131.4" cy="93.6" r="4"><title>06:53 9.3 GB</title></circle>
+<circle class="hit" cx="134.6" cy="93.7" r="4"><title>06:55 9.2 GB</title></circle>
+<circle class="hit" cx="136.2" cy="93.7" r="4"><title>06:56 9.2 GB</title></circle>
+<circle class="hit" cx="139.4" cy="93.8" r="4"><title>06:58 9.2 GB</title></circle>
+<circle class="hit" cx="141.1" cy="93.8" r="4"><title>06:59 9.2 GB</title></circle>
+<circle class="hit" cx="144.3" cy="93.9" r="4"><title>07:01 9.2 GB</title></circle>
+<circle class="hit" cx="145.9" cy="94.0" r="4"><title>07:02 9.2 GB</title></circle>
+<circle class="hit" cx="149.1" cy="94.0" r="4"><title>07:04 9.1 GB</title></circle>
+<circle class="hit" cx="150.7" cy="94.1" r="4"><title>07:05 9.1 GB</title></circle>
+<circle class="hit" cx="153.9" cy="94.1" r="4"><title>07:07 9.1 GB</title></circle>
+<circle class="hit" cx="155.6" cy="94.2" r="4"><title>07:08 9.1 GB</title></circle>
+<circle class="hit" cx="158.8" cy="94.2" r="4"><title>07:10 9.1 GB</title></circle>
+<circle class="hit" cx="160.4" cy="94.3" r="4"><title>07:11 9.1 GB</title></circle>
+<circle class="hit" cx="163.6" cy="94.3" r="4"><title>07:13 9.0 GB</title></circle>
+<circle class="hit" cx="165.2" cy="94.4" r="4"><title>07:14 9.0 GB</title></circle>
+<circle class="hit" cx="168.4" cy="94.4" r="4"><title>07:16 9.0 GB</title></circle>
+<circle class="hit" cx="170.1" cy="94.5" r="4"><title>07:17 9.0 GB</title></circle>
+<circle class="hit" cx="173.3" cy="94.5" r="4"><title>07:19 9.0 GB</title></circle>
+<circle class="hit" cx="174.9" cy="94.5" r="4"><title>07:20 9.0 GB</title></circle>
+<circle class="hit" cx="178.1" cy="94.6" r="4"><title>07:22 9.0 GB</title></circle>
+<circle class="hit" cx="179.7" cy="94.6" r="4"><title>07:23 9.0 GB</title></circle>
+<circle class="hit" cx="182.9" cy="94.7" r="4"><title>07:25 8.9 GB</title></circle>
+<circle class="hit" cx="184.6" cy="94.7" r="4"><title>07:26 8.9 GB</title></circle>
+<circle class="hit" cx="187.8" cy="94.8" r="4"><title>07:28 8.9 GB</title></circle>
+<circle class="hit" cx="189.4" cy="94.8" r="4"><title>07:29 8.9 GB</title></circle>
+<circle class="hit" cx="192.6" cy="94.8" r="4"><title>07:31 8.9 GB</title></circle>
+<circle class="hit" cx="194.2" cy="94.8" r="4"><title>07:32 8.9 GB</title></circle>
+<circle class="hit" cx="197.4" cy="94.9" r="4"><title>07:34 8.9 GB</title></circle>
+<circle class="hit" cx="199.1" cy="94.9" r="4"><title>07:35 8.9 GB</title></circle>
+<circle class="hit" cx="202.3" cy="94.9" r="4"><title>07:37 8.9 GB</title></circle>
+<circle class="hit" cx="203.9" cy="95.0" r="4"><title>07:38 8.9 GB</title></circle>
+<circle class="hit" cx="207.1" cy="95.0" r="4"><title>07:40 8.9 GB</title></circle>
+<circle class="hit" cx="208.7" cy="95.0" r="4"><title>07:41 8.9 GB</title></circle>
+<circle class="hit" cx="211.9" cy="95.0" r="4"><title>07:43 8.8 GB</title></circle>
+<circle class="hit" cx="213.6" cy="95.1" r="4"><title>07:44 8.8 GB</title></circle>
+<circle class="hit" cx="216.8" cy="95.1" r="4"><title>07:46 8.8 GB</title></circle>
+<circle class="hit" cx="218.4" cy="95.1" r="4"><title>07:47 8.8 GB</title></circle>
+<circle class="hit" cx="221.6" cy="95.1" r="4"><title>07:49 8.8 GB</title></circle>
+<circle class="hit" cx="223.2" cy="95.1" r="4"><title>07:50 8.8 GB</title></circle>
+<circle class="hit" cx="226.4" cy="95.2" r="4"><title>07:52 8.8 GB</title></circle>
+<circle class="hit" cx="228.1" cy="95.2" r="4"><title>07:53 8.8 GB</title></circle>
+<circle class="hit" cx="231.3" cy="95.2" r="4"><title>07:55 8.8 GB</title></circle>
+<circle class="hit" cx="232.9" cy="95.2" r="4"><title>07:56 8.8 GB</title></circle>
+<circle class="hit" cx="236.1" cy="95.2" r="4"><title>07:58 8.8 GB</title></circle>
+<circle class="hit" cx="237.7" cy="95.2" r="4"><title>07:59 8.8 GB</title></circle>
+<circle class="hit" cx="240.9" cy="95.2" r="4"><title>08:01 8.8 GB</title></circle>
+<circle class="hit" cx="242.6" cy="95.2" r="4"><title>08:02 8.8 GB</title></circle>
+<circle class="hit" cx="245.8" cy="95.2" r="4"><title>08:04 8.8 GB</title></circle>
+<circle class="hit" cx="247.4" cy="95.2" r="4"><title>08:05 8.8 GB</title></circle>
+<circle class="hit" cx="250.6" cy="95.2" r="4"><title>08:07 8.8 GB</title></circle>
+<circle class="hit" cx="252.2" cy="95.2" r="4"><title>08:08 8.8 GB</title></circle>
+<circle class="hit" cx="253.8" cy="95.2" r="4"><title>08:09 8.8 GB</title></circle>
+<circle class="hit" cx="257.1" cy="95.2" r="4"><title>08:11 8.8 GB</title></circle>
+<circle class="hit" cx="258.7" cy="95.2" r="4"><title>08:12 8.8 GB</title></circle>
+<circle class="hit" cx="261.9" cy="95.2" r="4"><title>08:14 8.8 GB</title></circle>
+<circle class="hit" cx="263.5" cy="95.2" r="4"><title>08:15 8.8 GB</title></circle>
+<circle class="hit" cx="266.7" cy="95.2" r="4"><title>08:17 8.8 GB</title></circle>
+<circle class="hit" cx="268.3" cy="95.2" r="4"><title>08:18 8.8 GB</title></circle>
+<circle class="hit" cx="271.6" cy="95.2" r="4"><title>08:20 8.8 GB</title></circle>
+<circle class="hit" cx="319.9" cy="94.7" r="4"><title>08:50 8.9 GB</title></circle>
+<circle class="hit" cx="321.5" cy="94.7" r="4"><title>08:51 8.9 GB</title></circle>
+<circle class="hit" cx="324.7" cy="94.7" r="4"><title>08:53 9.0 GB</title></circle>
+<circle class="hit" cx="326.3" cy="94.6" r="4"><title>08:54 9.0 GB</title></circle>
+<circle class="hit" cx="329.6" cy="94.6" r="4"><title>08:56 9.0 GB</title></circle>
+<circle class="hit" cx="331.2" cy="94.5" r="4"><title>08:57 9.0 GB</title></circle>
+<circle class="hit" cx="334.4" cy="94.5" r="4"><title>08:59 9.0 GB</title></circle>
+<circle class="hit" cx="336.0" cy="94.5" r="4"><title>09:00 9.0 GB</title></circle>
+<circle class="hit" cx="339.2" cy="94.4" r="4"><title>09:02 9.0 GB</title></circle>
+<circle class="hit" cx="340.8" cy="94.4" r="4"><title>09:03 9.0 GB</title></circle>
+<circle class="hit" cx="344.1" cy="94.3" r="4"><title>09:05 9.1 GB</title></circle>
+<circle class="hit" cx="345.7" cy="94.3" r="4"><title>09:06 9.1 GB</title></circle>
+<circle class="hit" cx="348.9" cy="94.2" r="4"><title>09:08 9.1 GB</title></circle>
+<circle class="hit" cx="350.5" cy="94.2" r="4"><title>09:09 9.1 GB</title></circle>
+<circle class="hit" cx="353.7" cy="94.1" r="4"><title>09:11 9.1 GB</title></circle>
+<circle class="hit" cx="355.3" cy="94.1" r="4"><title>09:12 9.1 GB</title></circle>
+<circle class="hit" cx="358.6" cy="94.0" r="4"><title>09:14 9.1 GB</title></circle>
+<circle class="hit" cx="360.2" cy="94.0" r="4"><title>09:15 9.2 GB</title></circle>
+<circle class="hit" cx="363.4" cy="93.9" r="4"><title>09:17 9.2 GB</title></circle>
+<circle class="hit" cx="365.0" cy="93.8" r="4"><title>09:18 9.2 GB</title></circle>
+<circle class="hit" cx="368.2" cy="93.8" r="4"><title>09:20 9.2 GB</title></circle>
+<circle class="hit" cx="369.8" cy="93.7" r="4"><title>09:21 9.2 GB</title></circle>
+<circle class="hit" cx="373.1" cy="93.6" r="4"><title>09:23 9.2 GB</title></circle>
+<circle class="hit" cx="374.7" cy="93.6" r="4"><title>09:24 9.3 GB</title></circle>
+<circle class="hit" cx="377.9" cy="93.5" r="4"><title>09:26 9.3 GB</title></circle>
+<circle class="hit" cx="379.5" cy="93.5" r="4"><title>09:27 9.3 GB</title></circle>
+<circle class="hit" cx="382.7" cy="93.4" r="4"><title>09:29 9.3 GB</title></circle>
+<circle class="hit" cx="384.3" cy="93.3" r="4"><title>09:30 9.3 GB</title></circle>
+<circle class="hit" cx="387.6" cy="93.3" r="4"><title>09:32 9.4 GB</title></circle>
+<circle class="hit" cx="389.2" cy="93.2" r="4"><title>09:33 9.4 GB</title></circle>
+<circle class="hit" cx="392.4" cy="93.1" r="4"><title>09:35 9.4 GB</title></circle>
+<circle class="hit" cx="394.0" cy="93.1" r="4"><title>09:36 9.4 GB</title></circle>
+<circle class="hit" cx="397.2" cy="93.0" r="4"><title>09:38 9.4 GB</title></circle>
+<circle class="hit" cx="398.8" cy="92.9" r="4"><title>09:39 9.5 GB</title></circle>
+<circle class="hit" cx="402.1" cy="92.8" r="4"><title>09:41 9.5 GB</title></circle>
+<circle class="hit" cx="403.7" cy="92.8" r="4"><title>09:42 9.5 GB</title></circle>
+<circle class="hit" cx="406.9" cy="92.7" r="4"><title>09:44 9.5 GB</title></circle>
+<circle class="hit" cx="408.5" cy="92.6" r="4"><title>09:45 9.5 GB</title></circle>
+<circle class="hit" cx="411.7" cy="92.5" r="4"><title>09:47 9.6 GB</title></circle>
+<circle class="hit" cx="413.3" cy="92.5" r="4"><title>09:48 9.6 GB</title></circle>
+<circle class="hit" cx="416.6" cy="92.4" r="4"><title>09:50 9.6 GB</title></circle>
+<circle class="hit" cx="418.2" cy="92.3" r="4"><title>09:51 9.6 GB</title></circle>
+<circle class="hit" cx="421.4" cy="92.2" r="4"><title>09:53 9.7 GB</title></circle>
+<circle class="hit" cx="423.0" cy="92.1" r="4"><title>09:54 9.7 GB</title></circle>
+<circle class="hit" cx="426.2" cy="92.0" r="4"><title>09:56 9.7 GB</title></circle>
+<circle class="hit" cx="427.8" cy="92.0" r="4"><title>09:57 9.7 GB</title></circle>
+<circle class="hit" cx="431.1" cy="91.9" r="4"><title>09:59 9.8 GB</title></circle>
+<circle class="hit" cx="432.7" cy="91.8" r="4"><title>10:00 9.8 GB</title></circle>
+<circle class="hit" cx="435.9" cy="91.7" r="4"><title>10:02 9.8 GB</title></circle>
+<circle class="hit" cx="437.5" cy="91.6" r="4"><title>10:03 9.8 GB</title></circle>
+<circle class="hit" cx="440.7" cy="91.5" r="4"><title>10:05 9.9 GB</title></circle>
+<circle class="hit" cx="442.3" cy="91.5" r="4"><title>10:06 9.9 GB</title></circle>
+<circle class="hit" cx="445.6" cy="91.3" r="4"><title>10:08 9.9 GB</title></circle>
+<circle class="hit" cx="447.2" cy="91.3" r="4"><title>10:09 9.9 GB</title></circle>
+<circle class="hit" cx="450.4" cy="91.2" r="4"><title>10:11 10.0 GB</title></circle>
+<circle class="hit" cx="452.0" cy="91.1" r="4"><title>10:12 10.0 GB</title></circle>
+<circle class="hit" cx="455.2" cy="91.0" r="4"><title>10:14 10.0 GB</title></circle>
+<circle class="hit" cx="456.8" cy="90.9" r="4"><title>10:15 10.0 GB</title></circle>
+<circle class="hit" cx="460.1" cy="90.8" r="4"><title>10:17 10.1 GB</title></circle>
+<circle class="hit" cx="461.7" cy="90.7" r="4"><title>10:18 10.1 GB</title></circle>
+<circle class="hit" cx="464.9" cy="90.6" r="4"><title>10:20 10.1 GB</title></circle>
+<circle class="hit" cx="466.5" cy="90.5" r="4"><title>10:21 10.1 GB</title></circle>
+<circle class="hit" cx="469.7" cy="90.4" r="4"><title>10:23 10.2 GB</title></circle>
+<circle class="hit" cx="471.3" cy="90.3" r="4"><title>10:24 10.2 GB</title></circle>
+<circle class="hit" cx="474.6" cy="90.2" r="4"><title>10:26 10.2 GB</title></circle>
+<circle class="hit" cx="476.2" cy="90.2" r="4"><title>10:27 10.2 GB</title></circle>
+<circle class="hit" cx="479.4" cy="90.0" r="4"><title>10:29 10.3 GB</title></circle>
+<circle class="hit" cx="481.0" cy="90.0" r="4"><title>10:30 10.3 GB</title></circle>
+<circle class="hit" cx="484.2" cy="89.8" r="4"><title>10:32 10.3 GB</title></circle>
+<circle class="hit" cx="485.8" cy="89.8" r="4"><title>10:33 10.4 GB</title></circle>
+<circle class="hit" cx="489.1" cy="89.6" r="4"><title>10:35 10.4 GB</title></circle>
+<circle class="hit" cx="490.7" cy="89.6" r="4"><title>10:36 10.4 GB</title></circle>
+<circle class="hit" cx="493.9" cy="89.4" r="4"><title>10:38 10.5 GB</title></circle>
+<circle class="hit" cx="495.5" cy="89.4" r="4"><title>10:39 10.5 GB</title></circle>
+<circle class="hit" cx="498.7" cy="89.2" r="4"><title>10:41 10.5 GB</title></circle>
+<circle class="hit" cx="500.3" cy="89.1" r="4"><title>10:42 10.5 GB</title></circle>
+<circle class="hit" cx="503.6" cy="89.0" r="4"><title>10:44 10.6 GB</title></circle>
+<circle class="hit" cx="505.2" cy="88.9" r="4"><title>10:45 10.6 GB</title></circle>
+<circle class="hit" cx="508.4" cy="88.8" r="4"><title>10:47 10.6 GB</title></circle>
+<circle class="hit" cx="510.0" cy="88.7" r="4"><title>10:48 10.6 GB</title></circle>
+<circle class="hit" cx="513.2" cy="88.6" r="4"><title>10:50 10.7 GB</title></circle>
+<circle class="hit" cx="514.8" cy="88.5" r="4"><title>10:51 10.7 GB</title></circle>
+<circle class="hit" cx="518.1" cy="88.4" r="4"><title>10:53 10.7 GB</title></circle>
+<circle class="hit" cx="519.7" cy="88.3" r="4"><title>10:54 10.8 GB</title></circle>
+<circle class="hit" cx="522.9" cy="88.2" r="4"><title>10:56 10.8 GB</title></circle>
+<circle class="hit" cx="524.5" cy="88.1" r="4"><title>10:57 10.8 GB</title></circle>
+<circle class="hit" cx="527.7" cy="88.0" r="4"><title>10:59 10.9 GB</title></circle>
+<circle class="hit" cx="529.3" cy="87.9" r="4"><title>11:00 10.9 GB</title></circle>
+<circle class="hit" cx="532.6" cy="87.8" r="4"><title>11:02 10.9 GB</title></circle>
+<circle class="hit" cx="534.2" cy="87.7" r="4"><title>11:03 10.9 GB</title></circle>
+<circle class="hit" cx="537.4" cy="87.5" r="4"><title>11:05 11.0 GB</title></circle>
+<circle class="hit" cx="539.0" cy="87.5" r="4"><title>11:06 11.0 GB</title></circle>
+<circle class="hit" cx="542.2" cy="87.3" r="4"><title>11:08 11.0 GB</title></circle>
+<circle class="hit" cx="543.8" cy="87.3" r="4"><title>11:09 11.1 GB</title></circle>
+<circle class="hit" cx="547.1" cy="87.1" r="4"><title>11:11 11.1 GB</title></circle>
+<circle class="hit" cx="548.7" cy="87.0" r="4"><title>11:12 11.1 GB</title></circle>
+<circle class="hit" cx="551.9" cy="86.9" r="4"><title>11:14 11.2 GB</title></circle>
+<circle class="hit" cx="553.5" cy="86.8" r="4"><title>11:15 11.2 GB</title></circle>
+<circle class="hit" cx="556.7" cy="86.7" r="4"><title>11:17 11.2 GB</title></circle>
+<circle class="hit" cx="558.3" cy="86.6" r="4"><title>11:18 11.3 GB</title></circle>
+<circle class="hit" cx="561.6" cy="86.5" r="4"><title>11:20 11.3 GB</title></circle>
+<circle class="hit" cx="563.2" cy="95.0" r="4"><title>11:21 8.9 GB</title></circle>
+<circle class="hit" cx="566.4" cy="94.8" r="4"><title>11:23 8.9 GB</title></circle>
+<circle class="hit" cx="568.0" cy="94.7" r="4"><title>11:24 8.9 GB</title></circle>
+<circle class="hit" cx="571.2" cy="94.6" r="4"><title>11:26 9.0 GB</title></circle>
+<circle class="hit" cx="572.8" cy="94.5" r="4"><title>11:27 9.0 GB</title></circle>
+<circle class="hit" cx="576.1" cy="94.4" r="4"><title>11:29 9.0 GB</title></circle>
+<circle class="hit" cx="577.7" cy="94.3" r="4"><title>11:30 9.1 GB</title></circle>
+<circle class="hit" cx="580.9" cy="94.2" r="4"><title>11:32 9.1 GB</title></circle>
+<circle class="hit" cx="582.5" cy="94.1" r="4"><title>11:33 9.1 GB</title></circle>
+<circle class="hit" cx="585.7" cy="94.0" r="4"><title>11:35 9.2 GB</title></circle>
+<circle class="hit" cx="587.3" cy="93.9" r="4"><title>11:36 9.2 GB</title></circle>
+<circle class="hit" cx="590.6" cy="93.7" r="4"><title>11:38 9.2 GB</title></circle>
+<circle class="hit" cx="592.2" cy="93.7" r="4"><title>11:39 9.2 GB</title></circle>
+<circle class="hit" cx="595.4" cy="93.5" r="4"><title>11:41 9.3 GB</title></circle>
+<circle class="hit" cx="597.0" cy="93.5" r="4"><title>11:42 9.3 GB</title></circle>
+<circle class="hit" cx="600.2" cy="93.3" r="4"><title>11:44 9.3 GB</title></circle>
+<circle class="hit" cx="601.8" cy="93.3" r="4"><title>11:45 9.4 GB</title></circle>
+<circle class="hit" cx="605.1" cy="93.1" r="4"><title>11:47 9.4 GB</title></circle>
+<circle class="hit" cx="606.7" cy="93.1" r="4"><title>11:48 9.4 GB</title></circle>
+<circle class="hit" cx="609.9" cy="92.9" r="4"><title>11:50 9.5 GB</title></circle>
+<circle class="hit" cx="611.5" cy="92.8" r="4"><title>11:51 9.5 GB</title></circle>
+<circle class="hit" cx="614.7" cy="92.7" r="4"><title>11:53 9.5 GB</title></circle>
+<circle class="hit" cx="616.3" cy="92.6" r="4"><title>11:54 9.5 GB</title></circle>
+<circle class="hit" cx="619.6" cy="92.5" r="4"><title>11:56 9.6 GB</title></circle>
+<circle class="hit" cx="621.2" cy="92.4" r="4"><title>11:57 9.6 GB</title></circle>
+<circle class="hit" cx="624.4" cy="92.3" r="4"><title>11:59 9.6 GB</title></circle>
+<circle class="now" cx="624.4" cy="92.3" r="4"/>
+</svg></div>
+<div class="chart"><h3>Used VRAM, busiest GPU: 4.4 GB now, maximum used 5.9 GB</h3>
+<svg viewBox="0 0 640 150" role="img" aria-label="Used VRAM, busiest GPU over the last 6 hours, from 2.9 to 6.6 GB">
+<line class="grid" x1="46" y1="126.0" x2="626" y2="126.0"/>
+<text class="axis" x="40" y="130.0" text-anchor="end">0.0</text>
+<line class="grid" x1="46" y1="70.0" x2="626" y2="70.0"/>
+<text class="axis" x="40" y="74.0" text-anchor="end">8.0</text>
+<line class="grid" x1="46" y1="14.0" x2="626" y2="14.0"/>
+<text class="axis" x="40" y="18.0" text-anchor="end">16.0</text>
+<text class="axis" x="46.0" y="144" text-anchor="start">06:00</text>
+<text class="axis" x="336.0" y="144" text-anchor="middle">09:00</text>
+<text class="axis" x="626.0" y="144" text-anchor="end">12:00</text>
+<line class="limit" x1="46" y1="85.0" x2="626" y2="85.0"/>
+<text class="limit-label" x="626" y="81.0" text-anchor="end">maximum used 5.9 GB</text>
+<path class="trace" d="M46.0 93.7 L49.2 93.8 L50.8 93.8 L54.1 94.0 L55.7 94.0 L58.9 94.1 L60.5 94.2 L63.7 94.3 L65.3 94.4 L68.6 94.5 L70.2 94.6 L73.4 94.7 L75.0 94.8 L78.2 95.0 L79.8 95.0 L83.1 95.2 L84.7 95.3 L87.9 95.4 L89.5 95.5 L92.7 95.6 L94.3 95.7 L97.6 95.9 L99.2 95.9 L102.4 96.1 L104.0 96.2 L107.2 96.3 L108.8 96.4 L112.1 96.6 L113.7 96.7 L116.9 96.8 L118.5 96.9 L121.7 97.1 L123.3 97.2 L126.6 97.3 L128.2 97.4 L131.4 97.6 L133.0 97.7 L136.2 97.8 L137.8 97.9 L141.1 98.1 L142.7 98.2 L145.9 98.3 L147.5 98.4 L150.7 98.6 L152.3 98.7 L155.6 98.9 L157.2 98.9 L160.4 99.1 L162.0 99.2 L165.2 99.4 L166.8 99.5 L170.1 99.6 L171.7 99.7 L174.9 99.9 L176.5 100.0 L179.7 100.1 L181.3 100.2 L184.6 100.4 L186.2 100.5 L189.4 100.6 L191.0 100.7 L194.2 100.9 L195.8 100.9 L199.1 101.1 L200.7 101.2 L203.9 101.3 L205.5 101.4 L208.7 101.6 L210.3 101.7 L213.6 101.8 L215.2 101.9 L218.4 102.0 L220.0 102.1 L223.2 102.3 L224.8 102.3 L228.1 102.5 L229.7 102.5 L232.9 102.7 L234.5 102.7 L237.7 102.9 L239.3 103.0 L242.6 103.1 L244.2 103.1 L247.4 103.3 L249.0 103.3 L252.2 103.5 L253.8 103.5 L257.1 103.6 L258.7 103.7 L261.9 103.8 L263.5 103.9 L266.7 104.0 L268.3 104.0 L271.6 104.1"/>
+<path class="trace" d="M319.9 105.3 L321.5 105.3 L324.7 105.3 L326.3 105.3 L329.6 105.4 L331.2 105.4 L334.4 105.4 L336.0 105.4 L339.2 105.4 L340.8 105.5 L344.1 105.5 L345.7 105.5 L348.9 105.5 L350.5 105.5 L353.7 105.5 L356.9 105.5 L358.6 105.5 L361.8 105.5 L363.4 105.5 L366.6 105.5 L368.2 105.5 L371.4 105.4 L373.1 105.4 L376.3 105.4 L377.9 105.4 L381.1 105.3 L382.7 105.3 L385.9 105.3 L387.6 105.3 L390.8 105.2 L392.4 105.2 L395.6 105.1 L397.2 105.1 L400.4 105.1 L402.1 105.0 L405.3 105.0 L406.9 104.9 L410.1 104.9 L411.7 104.8 L414.9 104.7 L416.6 104.7 L419.8 104.6 L421.4 104.6 L424.6 104.5 L426.2 104.5 L429.4 104.4 L431.1 104.3 L434.3 104.2 L435.9 104.2 L439.1 104.1 L440.7 104.0 L443.9 103.9 L445.6 103.8 L448.8 103.7 L450.4 103.7 L453.6 103.6 L455.2 103.5 L458.4 103.4 L460.1 103.3 L463.3 103.2 L464.9 103.1 L468.1 103.0 L469.7 102.9 L472.9 102.8 L474.6 102.7 L477.8 102.6 L479.4 102.5 L482.6 80.5 L484.2 80.4 L487.4 80.3 L489.1 80.2 L492.3 80.1 L493.9 80.0 L497.1 79.8 L498.7 79.8 L501.9 79.6 L503.6 79.5 L506.8 101.2 L508.4 101.2 L511.6 101.0 L513.2 100.9 L516.4 100.8 L518.1 100.7 L521.3 100.5 L522.9 100.4 L526.1 100.3 L527.7 100.2 L530.9 100.0 L532.6 99.9 L535.8 99.8 L537.4 99.7 L540.6 99.5 L542.2 99.4 L545.4 99.3 L547.1 99.2 L550.3 99.0 L551.9 98.9 L555.1 98.7 L556.7 98.7 L559.9 98.5 L561.6 98.4 L564.8 98.2 L566.4 98.1 L569.6 98.0 L571.2 97.9 L574.4 97.7 L576.1 97.6 L579.3 97.5 L580.9 97.4 L584.1 97.2 L585.7 97.1 L588.9 97.0 L590.6 96.9 L593.8 96.7 L595.4 96.6 L598.6 96.5 L600.2 96.4 L603.4 96.2 L605.1 96.2 L608.3 96.0 L609.9 95.9 L613.1 95.8 L614.7 95.7 L617.9 95.5 L619.6 95.5 L622.8 95.3 L624.4 95.2"/>
+<circle class="hit" cx="46.0" cy="93.7" r="4"><title>06:00 4.6 GB</title></circle>
+<circle class="hit" cx="49.2" cy="93.8" r="4"><title>06:02 4.6 GB</title></circle>
+<circle class="hit" cx="50.8" cy="93.8" r="4"><title>06:03 4.6 GB</title></circle>
+<circle class="hit" cx="54.1" cy="94.0" r="4"><title>06:05 4.6 GB</title></circle>
+<circle class="hit" cx="55.7" cy="94.0" r="4"><title>06:06 4.6 GB</title></circle>
+<circle class="hit" cx="58.9" cy="94.1" r="4"><title>06:08 4.6 GB</title></circle>
+<circle class="hit" cx="60.5" cy="94.2" r="4"><title>06:09 4.5 GB</title></circle>
+<circle class="hit" cx="63.7" cy="94.3" r="4"><title>06:11 4.5 GB</title></circle>
+<circle class="hit" cx="65.3" cy="94.4" r="4"><title>06:12 4.5 GB</title></circle>
+<circle class="hit" cx="68.6" cy="94.5" r="4"><title>06:14 4.5 GB</title></circle>
+<circle class="hit" cx="70.2" cy="94.6" r="4"><title>06:15 4.5 GB</title></circle>
+<circle class="hit" cx="73.4" cy="94.7" r="4"><title>06:17 4.5 GB</title></circle>
+<circle class="hit" cx="75.0" cy="94.8" r="4"><title>06:18 4.5 GB</title></circle>
+<circle class="hit" cx="78.2" cy="95.0" r="4"><title>06:20 4.4 GB</title></circle>
+<circle class="hit" cx="79.8" cy="95.0" r="4"><title>06:21 4.4 GB</title></circle>
+<circle class="hit" cx="83.1" cy="95.2" r="4"><title>06:23 4.4 GB</title></circle>
+<circle class="hit" cx="84.7" cy="95.3" r="4"><title>06:24 4.4 GB</title></circle>
+<circle class="hit" cx="87.9" cy="95.4" r="4"><title>06:26 4.4 GB</title></circle>
+<circle class="hit" cx="89.5" cy="95.5" r="4"><title>06:27 4.4 GB</title></circle>
+<circle class="hit" cx="92.7" cy="95.6" r="4"><title>06:29 4.3 GB</title></circle>
+<circle class="hit" cx="94.3" cy="95.7" r="4"><title>06:30 4.3 GB</title></circle>
+<circle class="hit" cx="97.6" cy="95.9" r="4"><title>06:32 4.3 GB</title></circle>
+<circle class="hit" cx="99.2" cy="95.9" r="4"><title>06:33 4.3 GB</title></circle>
+<circle class="hit" cx="102.4" cy="96.1" r="4"><title>06:35 4.3 GB</title></circle>
+<circle class="hit" cx="104.0" cy="96.2" r="4"><title>06:36 4.3 GB</title></circle>
+<circle class="hit" cx="107.2" cy="96.3" r="4"><title>06:38 4.2 GB</title></circle>
+<circle class="hit" cx="108.8" cy="96.4" r="4"><title>06:39 4.2 GB</title></circle>
+<circle class="hit" cx="112.1" cy="96.6" r="4"><title>06:41 4.2 GB</title></circle>
+<circle class="hit" cx="113.7" cy="96.7" r="4"><title>06:42 4.2 GB</title></circle>
+<circle class="hit" cx="116.9" cy="96.8" r="4"><title>06:44 4.2 GB</title></circle>
+<circle class="hit" cx="118.5" cy="96.9" r="4"><title>06:45 4.2 GB</title></circle>
+<circle class="hit" cx="121.7" cy="97.1" r="4"><title>06:47 4.1 GB</title></circle>
+<circle class="hit" cx="123.3" cy="97.2" r="4"><title>06:48 4.1 GB</title></circle>
+<circle class="hit" cx="126.6" cy="97.3" r="4"><title>06:50 4.1 GB</title></circle>
+<circle class="hit" cx="128.2" cy="97.4" r="4"><title>06:51 4.1 GB</title></circle>
+<circle class="hit" cx="131.4" cy="97.6" r="4"><title>06:53 4.1 GB</title></circle>
+<circle class="hit" cx="133.0" cy="97.7" r="4"><title>06:54 4.0 GB</title></circle>
+<circle class="hit" cx="136.2" cy="97.8" r="4"><title>06:56 4.0 GB</title></circle>
+<circle class="hit" cx="137.8" cy="97.9" r="4"><title>06:57 4.0 GB</title></circle>
+<circle class="hit" cx="141.1" cy="98.1" r="4"><title>06:59 4.0 GB</title></circle>
+<circle class="hit" cx="142.7" cy="98.2" r="4"><title>07:00 4.0 GB</title></circle>
+<circle class="hit" cx="145.9" cy="98.3" r="4"><title>07:02 4.0 GB</title></circle>
+<circle class="hit" cx="147.5" cy="98.4" r="4"><title>07:03 3.9 GB</title></circle>
+<circle class="hit" cx="150.7" cy="98.6" r="4"><title>07:05 3.9 GB</title></circle>
+<circle class="hit" cx="152.3" cy="98.7" r="4"><title>07:06 3.9 GB</title></circle>
+<circle class="hit" cx="155.6" cy="98.9" r="4"><title>07:08 3.9 GB</title></circle>
+<circle class="hit" cx="157.2" cy="98.9" r="4"><title>07:09 3.9 GB</title></circle>
+<circle class="hit" cx="160.4" cy="99.1" r="4"><title>07:11 3.8 GB</title></circle>
+<circle class="hit" cx="162.0" cy="99.2" r="4"><title>07:12 3.8 GB</title></circle>
+<circle class="hit" cx="165.2" cy="99.4" r="4"><title>07:14 3.8 GB</title></circle>
+<circle class="hit" cx="166.8" cy="99.5" r="4"><title>07:15 3.8 GB</title></circle>
+<circle class="hit" cx="170.1" cy="99.6" r="4"><title>07:17 3.8 GB</title></circle>
+<circle class="hit" cx="171.7" cy="99.7" r="4"><title>07:18 3.8 GB</title></circle>
+<circle class="hit" cx="174.9" cy="99.9" r="4"><title>07:20 3.7 GB</title></circle>
+<circle class="hit" cx="176.5" cy="100.0" r="4"><title>07:21 3.7 GB</title></circle>
+<circle class="hit" cx="179.7" cy="100.1" r="4"><title>07:23 3.7 GB</title></circle>
+<circle class="hit" cx="181.3" cy="100.2" r="4"><title>07:24 3.7 GB</title></circle>
+<circle class="hit" cx="184.6" cy="100.4" r="4"><title>07:26 3.7 GB</title></circle>
+<circle class="hit" cx="186.2" cy="100.5" r="4"><title>07:27 3.6 GB</title></circle>
+<circle class="hit" cx="189.4" cy="100.6" r="4"><title>07:29 3.6 GB</title></circle>
+<circle class="hit" cx="191.0" cy="100.7" r="4"><title>07:30 3.6 GB</title></circle>
+<circle class="hit" cx="194.2" cy="100.9" r="4"><title>07:32 3.6 GB</title></circle>
+<circle class="hit" cx="195.8" cy="100.9" r="4"><title>07:33 3.6 GB</title></circle>
+<circle class="hit" cx="199.1" cy="101.1" r="4"><title>07:35 3.6 GB</title></circle>
+<circle class="hit" cx="200.7" cy="101.2" r="4"><title>07:36 3.5 GB</title></circle>
+<circle class="hit" cx="203.9" cy="101.3" r="4"><title>07:38 3.5 GB</title></circle>
+<circle class="hit" cx="205.5" cy="101.4" r="4"><title>07:39 3.5 GB</title></circle>
+<circle class="hit" cx="208.7" cy="101.6" r="4"><title>07:41 3.5 GB</title></circle>
+<circle class="hit" cx="210.3" cy="101.7" r="4"><title>07:42 3.5 GB</title></circle>
+<circle class="hit" cx="213.6" cy="101.8" r="4"><title>07:44 3.5 GB</title></circle>
+<circle class="hit" cx="215.2" cy="101.9" r="4"><title>07:45 3.4 GB</title></circle>
+<circle class="hit" cx="218.4" cy="102.0" r="4"><title>07:47 3.4 GB</title></circle>
+<circle class="hit" cx="220.0" cy="102.1" r="4"><title>07:48 3.4 GB</title></circle>
+<circle class="hit" cx="223.2" cy="102.3" r="4"><title>07:50 3.4 GB</title></circle>
+<circle class="hit" cx="224.8" cy="102.3" r="4"><title>07:51 3.4 GB</title></circle>
+<circle class="hit" cx="228.1" cy="102.5" r="4"><title>07:53 3.4 GB</title></circle>
+<circle class="hit" cx="229.7" cy="102.5" r="4"><title>07:54 3.4 GB</title></circle>
+<circle class="hit" cx="232.9" cy="102.7" r="4"><title>07:56 3.3 GB</title></circle>
+<circle class="hit" cx="234.5" cy="102.7" r="4"><title>07:57 3.3 GB</title></circle>
+<circle class="hit" cx="237.7" cy="102.9" r="4"><title>07:59 3.3 GB</title></circle>
+<circle class="hit" cx="239.3" cy="103.0" r="4"><title>08:00 3.3 GB</title></circle>
+<circle class="hit" cx="242.6" cy="103.1" r="4"><title>08:02 3.3 GB</title></circle>
+<circle class="hit" cx="244.2" cy="103.1" r="4"><title>08:03 3.3 GB</title></circle>
+<circle class="hit" cx="247.4" cy="103.3" r="4"><title>08:05 3.2 GB</title></circle>
+<circle class="hit" cx="249.0" cy="103.3" r="4"><title>08:06 3.2 GB</title></circle>
+<circle class="hit" cx="252.2" cy="103.5" r="4"><title>08:08 3.2 GB</title></circle>
+<circle class="hit" cx="253.8" cy="103.5" r="4"><title>08:09 3.2 GB</title></circle>
+<circle class="hit" cx="257.1" cy="103.6" r="4"><title>08:11 3.2 GB</title></circle>
+<circle class="hit" cx="258.7" cy="103.7" r="4"><title>08:12 3.2 GB</title></circle>
+<circle class="hit" cx="261.9" cy="103.8" r="4"><title>08:14 3.2 GB</title></circle>
+<circle class="hit" cx="263.5" cy="103.9" r="4"><title>08:15 3.2 GB</title></circle>
+<circle class="hit" cx="266.7" cy="104.0" r="4"><title>08:17 3.1 GB</title></circle>
+<circle class="hit" cx="268.3" cy="104.0" r="4"><title>08:18 3.1 GB</title></circle>
+<circle class="hit" cx="271.6" cy="104.1" r="4"><title>08:20 3.1 GB</title></circle>
+<circle class="hit" cx="319.9" cy="105.3" r="4"><title>08:50 3.0 GB</title></circle>
+<circle class="hit" cx="321.5" cy="105.3" r="4"><title>08:51 3.0 GB</title></circle>
+<circle class="hit" cx="324.7" cy="105.3" r="4"><title>08:53 3.0 GB</title></circle>
+<circle class="hit" cx="326.3" cy="105.3" r="4"><title>08:54 3.0 GB</title></circle>
+<circle class="hit" cx="329.6" cy="105.4" r="4"><title>08:56 2.9 GB</title></circle>
+<circle class="hit" cx="331.2" cy="105.4" r="4"><title>08:57 2.9 GB</title></circle>
+<circle class="hit" cx="334.4" cy="105.4" r="4"><title>08:59 2.9 GB</title></circle>
+<circle class="hit" cx="336.0" cy="105.4" r="4"><title>09:00 2.9 GB</title></circle>
+<circle class="hit" cx="339.2" cy="105.4" r="4"><title>09:02 2.9 GB</title></circle>
+<circle class="hit" cx="340.8" cy="105.5" r="4"><title>09:03 2.9 GB</title></circle>
+<circle class="hit" cx="344.1" cy="105.5" r="4"><title>09:05 2.9 GB</title></circle>
+<circle class="hit" cx="345.7" cy="105.5" r="4"><title>09:06 2.9 GB</title></circle>
+<circle class="hit" cx="348.9" cy="105.5" r="4"><title>09:08 2.9 GB</title></circle>
+<circle class="hit" cx="350.5" cy="105.5" r="4"><title>09:09 2.9 GB</title></circle>
+<circle class="hit" cx="353.7" cy="105.5" r="4"><title>09:11 2.9 GB</title></circle>
+<circle class="hit" cx="356.9" cy="105.5" r="4"><title>09:13 2.9 GB</title></circle>
+<circle class="hit" cx="358.6" cy="105.5" r="4"><title>09:14 2.9 GB</title></circle>
+<circle class="hit" cx="361.8" cy="105.5" r="4"><title>09:16 2.9 GB</title></circle>
+<circle class="hit" cx="363.4" cy="105.5" r="4"><title>09:17 2.9 GB</title></circle>
+<circle class="hit" cx="366.6" cy="105.5" r="4"><title>09:19 2.9 GB</title></circle>
+<circle class="hit" cx="368.2" cy="105.5" r="4"><title>09:20 2.9 GB</title></circle>
+<circle class="hit" cx="371.4" cy="105.4" r="4"><title>09:22 2.9 GB</title></circle>
+<circle class="hit" cx="373.1" cy="105.4" r="4"><title>09:23 2.9 GB</title></circle>
+<circle class="hit" cx="376.3" cy="105.4" r="4"><title>09:25 2.9 GB</title></circle>
+<circle class="hit" cx="377.9" cy="105.4" r="4"><title>09:26 2.9 GB</title></circle>
+<circle class="hit" cx="381.1" cy="105.3" r="4"><title>09:28 3.0 GB</title></circle>
+<circle class="hit" cx="382.7" cy="105.3" r="4"><title>09:29 3.0 GB</title></circle>
+<circle class="hit" cx="385.9" cy="105.3" r="4"><title>09:31 3.0 GB</title></circle>
+<circle class="hit" cx="387.6" cy="105.3" r="4"><title>09:32 3.0 GB</title></circle>
+<circle class="hit" cx="390.8" cy="105.2" r="4"><title>09:34 3.0 GB</title></circle>
+<circle class="hit" cx="392.4" cy="105.2" r="4"><title>09:35 3.0 GB</title></circle>
+<circle class="hit" cx="395.6" cy="105.1" r="4"><title>09:37 3.0 GB</title></circle>
+<circle class="hit" cx="397.2" cy="105.1" r="4"><title>09:38 3.0 GB</title></circle>
+<circle class="hit" cx="400.4" cy="105.1" r="4"><title>09:40 3.0 GB</title></circle>
+<circle class="hit" cx="402.1" cy="105.0" r="4"><title>09:41 3.0 GB</title></circle>
+<circle class="hit" cx="405.3" cy="105.0" r="4"><title>09:43 3.0 GB</title></circle>
+<circle class="hit" cx="406.9" cy="104.9" r="4"><title>09:44 3.0 GB</title></circle>
+<circle class="hit" cx="410.1" cy="104.9" r="4"><title>09:46 3.0 GB</title></circle>
+<circle class="hit" cx="411.7" cy="104.8" r="4"><title>09:47 3.0 GB</title></circle>
+<circle class="hit" cx="414.9" cy="104.7" r="4"><title>09:49 3.0 GB</title></circle>
+<circle class="hit" cx="416.6" cy="104.7" r="4"><title>09:50 3.0 GB</title></circle>
+<circle class="hit" cx="419.8" cy="104.6" r="4"><title>09:52 3.1 GB</title></circle>
+<circle class="hit" cx="421.4" cy="104.6" r="4"><title>09:53 3.1 GB</title></circle>
+<circle class="hit" cx="424.6" cy="104.5" r="4"><title>09:55 3.1 GB</title></circle>
+<circle class="hit" cx="426.2" cy="104.5" r="4"><title>09:56 3.1 GB</title></circle>
+<circle class="hit" cx="429.4" cy="104.4" r="4"><title>09:58 3.1 GB</title></circle>
+<circle class="hit" cx="431.1" cy="104.3" r="4"><title>09:59 3.1 GB</title></circle>
+<circle class="hit" cx="434.3" cy="104.2" r="4"><title>10:01 3.1 GB</title></circle>
+<circle class="hit" cx="435.9" cy="104.2" r="4"><title>10:02 3.1 GB</title></circle>
+<circle class="hit" cx="439.1" cy="104.1" r="4"><title>10:04 3.1 GB</title></circle>
+<circle class="hit" cx="440.7" cy="104.0" r="4"><title>10:05 3.1 GB</title></circle>
+<circle class="hit" cx="443.9" cy="103.9" r="4"><title>10:07 3.2 GB</title></circle>
+<circle class="hit" cx="445.6" cy="103.8" r="4"><title>10:08 3.2 GB</title></circle>
+<circle class="hit" cx="448.8" cy="103.7" r="4"><title>10:10 3.2 GB</title></circle>
+<circle class="hit" cx="450.4" cy="103.7" r="4"><title>10:11 3.2 GB</title></circle>
+<circle class="hit" cx="453.6" cy="103.6" r="4"><title>10:13 3.2 GB</title></circle>
+<circle class="hit" cx="455.2" cy="103.5" r="4"><title>10:14 3.2 GB</title></circle>
+<circle class="hit" cx="458.4" cy="103.4" r="4"><title>10:16 3.2 GB</title></circle>
+<circle class="hit" cx="460.1" cy="103.3" r="4"><title>10:17 3.2 GB</title></circle>
+<circle class="hit" cx="463.3" cy="103.2" r="4"><title>10:19 3.3 GB</title></circle>
+<circle class="hit" cx="464.9" cy="103.1" r="4"><title>10:20 3.3 GB</title></circle>
+<circle class="hit" cx="468.1" cy="103.0" r="4"><title>10:22 3.3 GB</title></circle>
+<circle class="hit" cx="469.7" cy="102.9" r="4"><title>10:23 3.3 GB</title></circle>
+<circle class="hit" cx="472.9" cy="102.8" r="4"><title>10:25 3.3 GB</title></circle>
+<circle class="hit" cx="474.6" cy="102.7" r="4"><title>10:26 3.3 GB</title></circle>
+<circle class="hit" cx="477.8" cy="102.6" r="4"><title>10:28 3.3 GB</title></circle>
+<circle class="hit" cx="479.4" cy="102.5" r="4"><title>10:29 3.4 GB</title></circle>
+<circle class="hit" cx="482.6" cy="80.5" r="4"><title>10:31 6.5 GB</title></circle>
+<circle class="hit" cx="484.2" cy="80.4" r="4"><title>10:32 6.5 GB</title></circle>
+<circle class="hit" cx="487.4" cy="80.3" r="4"><title>10:34 6.5 GB</title></circle>
+<circle class="hit" cx="489.1" cy="80.2" r="4"><title>10:35 6.5 GB</title></circle>
+<circle class="hit" cx="492.3" cy="80.1" r="4"><title>10:37 6.6 GB</title></circle>
+<circle class="hit" cx="493.9" cy="80.0" r="4"><title>10:38 6.6 GB</title></circle>
+<circle class="hit" cx="497.1" cy="79.8" r="4"><title>10:40 6.6 GB</title></circle>
+<circle class="hit" cx="498.7" cy="79.8" r="4"><title>10:41 6.6 GB</title></circle>
+<circle class="hit" cx="501.9" cy="79.6" r="4"><title>10:43 6.6 GB</title></circle>
+<circle class="hit" cx="503.6" cy="79.5" r="4"><title>10:44 6.6 GB</title></circle>
+<circle class="hit" cx="506.8" cy="101.2" r="4"><title>10:46 3.5 GB</title></circle>
+<circle class="hit" cx="508.4" cy="101.2" r="4"><title>10:47 3.5 GB</title></circle>
+<circle class="hit" cx="511.6" cy="101.0" r="4"><title>10:49 3.6 GB</title></circle>
+<circle class="hit" cx="513.2" cy="100.9" r="4"><title>10:50 3.6 GB</title></circle>
+<circle class="hit" cx="516.4" cy="100.8" r="4"><title>10:52 3.6 GB</title></circle>
+<circle class="hit" cx="518.1" cy="100.7" r="4"><title>10:53 3.6 GB</title></circle>
+<circle class="hit" cx="521.3" cy="100.5" r="4"><title>10:55 3.6 GB</title></circle>
+<circle class="hit" cx="522.9" cy="100.4" r="4"><title>10:56 3.7 GB</title></circle>
+<circle class="hit" cx="526.1" cy="100.3" r="4"><title>10:58 3.7 GB</title></circle>
+<circle class="hit" cx="527.7" cy="100.2" r="4"><title>10:59 3.7 GB</title></circle>
+<circle class="hit" cx="530.9" cy="100.0" r="4"><title>11:01 3.7 GB</title></circle>
+<circle class="hit" cx="532.6" cy="99.9" r="4"><title>11:02 3.7 GB</title></circle>
+<circle class="hit" cx="535.8" cy="99.8" r="4"><title>11:04 3.7 GB</title></circle>
+<circle class="hit" cx="537.4" cy="99.7" r="4"><title>11:05 3.8 GB</title></circle>
+<circle class="hit" cx="540.6" cy="99.5" r="4"><title>11:07 3.8 GB</title></circle>
+<circle class="hit" cx="542.2" cy="99.4" r="4"><title>11:08 3.8 GB</title></circle>
+<circle class="hit" cx="545.4" cy="99.3" r="4"><title>11:10 3.8 GB</title></circle>
+<circle class="hit" cx="547.1" cy="99.2" r="4"><title>11:11 3.8 GB</title></circle>
+<circle class="hit" cx="550.3" cy="99.0" r="4"><title>11:13 3.9 GB</title></circle>
+<circle class="hit" cx="551.9" cy="98.9" r="4"><title>11:14 3.9 GB</title></circle>
+<circle class="hit" cx="555.1" cy="98.7" r="4"><title>11:16 3.9 GB</title></circle>
+<circle class="hit" cx="556.7" cy="98.7" r="4"><title>11:17 3.9 GB</title></circle>
+<circle class="hit" cx="559.9" cy="98.5" r="4"><title>11:19 3.9 GB</title></circle>
+<circle class="hit" cx="561.6" cy="98.4" r="4"><title>11:20 3.9 GB</title></circle>
+<circle class="hit" cx="564.8" cy="98.2" r="4"><title>11:22 4.0 GB</title></circle>
+<circle class="hit" cx="566.4" cy="98.1" r="4"><title>11:23 4.0 GB</title></circle>
+<circle class="hit" cx="569.6" cy="98.0" r="4"><title>11:25 4.0 GB</title></circle>
+<circle class="hit" cx="571.2" cy="97.9" r="4"><title>11:26 4.0 GB</title></circle>
+<circle class="hit" cx="574.4" cy="97.7" r="4"><title>11:28 4.0 GB</title></circle>
+<circle class="hit" cx="576.1" cy="97.6" r="4"><title>11:29 4.1 GB</title></circle>
+<circle class="hit" cx="579.3" cy="97.5" r="4"><title>11:31 4.1 GB</title></circle>
+<circle class="hit" cx="580.9" cy="97.4" r="4"><title>11:32 4.1 GB</title></circle>
+<circle class="hit" cx="584.1" cy="97.2" r="4"><title>11:34 4.1 GB</title></circle>
+<circle class="hit" cx="585.7" cy="97.1" r="4"><title>11:35 4.1 GB</title></circle>
+<circle class="hit" cx="588.9" cy="97.0" r="4"><title>11:37 4.1 GB</title></circle>
+<circle class="hit" cx="590.6" cy="96.9" r="4"><title>11:38 4.2 GB</title></circle>
+<circle class="hit" cx="593.8" cy="96.7" r="4"><title>11:40 4.2 GB</title></circle>
+<circle class="hit" cx="595.4" cy="96.6" r="4"><title>11:41 4.2 GB</title></circle>
+<circle class="hit" cx="598.6" cy="96.5" r="4"><title>11:43 4.2 GB</title></circle>
+<circle class="hit" cx="600.2" cy="96.4" r="4"><title>11:44 4.2 GB</title></circle>
+<circle class="hit" cx="603.4" cy="96.2" r="4"><title>11:46 4.3 GB</title></circle>
+<circle class="hit" cx="605.1" cy="96.2" r="4"><title>11:47 4.3 GB</title></circle>
+<circle class="hit" cx="608.3" cy="96.0" r="4"><title>11:49 4.3 GB</title></circle>
+<circle class="hit" cx="609.9" cy="95.9" r="4"><title>11:50 4.3 GB</title></circle>
+<circle class="hit" cx="613.1" cy="95.8" r="4"><title>11:52 4.3 GB</title></circle>
+<circle class="hit" cx="614.7" cy="95.7" r="4"><title>11:53 4.3 GB</title></circle>
+<circle class="hit" cx="617.9" cy="95.5" r="4"><title>11:55 4.4 GB</title></circle>
+<circle class="hit" cx="619.6" cy="95.5" r="4"><title>11:56 4.4 GB</title></circle>
+<circle class="hit" cx="622.8" cy="95.3" r="4"><title>11:58 4.4 GB</title></circle>
+<circle class="hit" cx="624.4" cy="95.2" r="4"><title>11:59 4.4 GB</title></circle>
+<circle class="now" cx="624.4" cy="95.2" r="4"/>
+</svg></div>
+<details><summary>The newest 48 readings as a table</summary>
+<div class="scroll"><table><thead><tr><th>Time</th><th class="num">CPU (%)</th><th class="num">Free RAM (GB)</th><th class="num">Used VRAM (GB)</th></tr></thead><tbody>
+<tr><td>11:59:00</td><td class="num">16</td><td class="num">9.6</td><td class="num">4.4</td></tr>
+<tr><td>11:58:00</td><td class="num">16</td><td class="num">9.6</td><td class="num">4.4</td></tr>
+<tr><td>11:57:00</td><td class="num">17</td><td class="num">9.6</td><td class="num">4.4</td></tr>
+<tr><td>11:56:00</td><td class="num">17</td><td class="num">9.6</td><td class="num">4.4</td></tr>
+<tr><td>11:55:00</td><td class="num">17</td><td class="num">9.5</td><td class="num">4.4</td></tr>
+<tr><td>11:54:00</td><td class="num">18</td><td class="num">9.5</td><td class="num">4.3</td></tr>
+<tr><td>11:53:00</td><td class="num">18</td><td class="num">9.5</td><td class="num">4.3</td></tr>
+<tr><td>11:52:00</td><td class="num">18</td><td class="num">9.5</td><td class="num">4.3</td></tr>
+<tr><td>11:51:00</td><td class="num">19</td><td class="num">9.5</td><td class="num">4.3</td></tr>
+<tr><td>11:50:00</td><td class="num">19</td><td class="num">9.5</td><td class="num">4.3</td></tr>
+<tr><td>11:49:00</td><td class="num">19</td><td class="num">9.4</td><td class="num">4.3</td></tr>
+<tr><td>11:48:00</td><td class="num">20</td><td class="num">9.4</td><td class="num">4.3</td></tr>
+<tr><td>11:47:00</td><td class="num">20</td><td class="num">9.4</td><td class="num">4.3</td></tr>
+<tr><td>11:46:00</td><td class="num">21</td><td class="num">9.4</td><td class="num">4.3</td></tr>
+<tr><td>11:45:00</td><td class="num">21</td><td class="num">9.4</td><td class="num">4.2</td></tr>
+<tr><td>11:44:00</td><td class="num">21</td><td class="num">9.3</td><td class="num">4.2</td></tr>
+<tr><td>11:43:00</td><td class="num">22</td><td class="num">9.3</td><td class="num">4.2</td></tr>
+<tr><td>11:42:00</td><td class="num">22</td><td class="num">9.3</td><td class="num">4.2</td></tr>
+<tr><td>11:41:00</td><td class="num">23</td><td class="num">9.3</td><td class="num">4.2</td></tr>
+<tr><td>11:40:00</td><td class="num">23</td><td class="num">9.3</td><td class="num">4.2</td></tr>
+<tr><td>11:39:00</td><td class="num">24</td><td class="num">9.2</td><td class="num">4.2</td></tr>
+<tr><td>11:38:00</td><td class="num">24</td><td class="num">9.2</td><td class="num">4.2</td></tr>
+<tr><td>11:37:00</td><td class="num">25</td><td class="num">9.2</td><td class="num">4.1</td></tr>
+<tr><td>11:36:00</td><td class="num">25</td><td class="num">9.2</td><td class="num">4.1</td></tr>
+<tr><td>11:35:00</td><td class="num">26</td><td class="num">9.2</td><td class="num">4.1</td></tr>
+<tr><td>11:34:00</td><td class="num">26</td><td class="num">9.1</td><td class="num">4.1</td></tr>
+<tr><td>11:33:00</td><td class="num">27</td><td class="num">9.1</td><td class="num">4.1</td></tr>
+<tr><td>11:32:00</td><td class="num">27</td><td class="num">9.1</td><td class="num">4.1</td></tr>
+<tr><td>11:31:00</td><td class="num">28</td><td class="num">9.1</td><td class="num">4.1</td></tr>
+<tr><td>11:30:00</td><td class="num">28</td><td class="num">9.1</td><td class="num">4.1</td></tr>
+<tr><td>11:29:00</td><td class="num">29</td><td class="num">9.0</td><td class="num">4.1</td></tr>
+<tr><td>11:28:00</td><td class="num">29</td><td class="num">9.0</td><td class="num">4.0</td></tr>
+<tr><td>11:27:00</td><td class="num">30</td><td class="num">9.0</td><td class="num">4.0</td></tr>
+<tr><td>11:26:00</td><td class="num">30</td><td class="num">9.0</td><td class="num">4.0</td></tr>
+<tr><td>11:25:00</td><td class="num">31</td><td class="num">9.0</td><td class="num">4.0</td></tr>
+<tr><td>11:24:00</td><td class="num">32</td><td class="num">8.9</td><td class="num">4.0</td></tr>
+<tr><td>11:23:00</td><td class="num">32</td><td class="num">8.9</td><td class="num">4.0</td></tr>
+<tr><td>11:22:00</td><td class="num">33</td><td class="num">8.9</td><td class="num">4.0</td></tr>
+<tr><td>11:21:00</td><td class="num">33</td><td class="num">8.9</td><td class="num">4.0</td></tr>
+<tr><td>11:20:00</td><td class="num">34</td><td class="num">11.3</td><td class="num">3.9</td></tr>
+<tr><td>11:19:00</td><td class="num">34</td><td class="num">11.3</td><td class="num">3.9</td></tr>
+<tr><td>11:18:00</td><td class="num">35</td><td class="num">11.3</td><td class="num">3.9</td></tr>
+<tr><td>11:17:00</td><td class="num">36</td><td class="num">11.2</td><td class="num">3.9</td></tr>
+<tr><td>11:16:00</td><td class="num">36</td><td class="num">11.2</td><td class="num">3.9</td></tr>
+<tr><td>11:15:00</td><td class="num">37</td><td class="num">11.2</td><td class="num">3.9</td></tr>
+<tr><td>11:14:00</td><td class="num">37</td><td class="num">11.2</td><td class="num">3.9</td></tr>
+<tr><td>11:13:00</td><td class="num">38</td><td class="num">11.1</td><td class="num">3.9</td></tr>
+<tr><td>11:12:00</td><td class="num">38</td><td class="num">11.1</td><td class="num">3.8</td></tr>
+</tbody></table></div></details>
+<h2>Quota windows</h2>
+<div class="scroll"><table><thead><tr><th>Lane</th><th class="num">Left</th><th class="num">Used / budget (min)</th><th>Resets</th></tr></thead><tbody>
+<tr><td>codex</td><td class="num">120 min (50%)</td><td class="num">120 / 240</td><td>2026-01-05 15:00 (in 3 h 00 min)</td></tr>
+</tbody></table></div>
+<h2>Effort caps and holds</h2>
+<ul>
+<li>lane claude is capped at high until 2026-01-06T00:00:00+00:00</li>
+</ul>
+</main>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Release order for governor mode: `[governor] order_file = "release-order.toml"`.
+# Entries are queue task ids (12 or "#12") or names: a card's `id`, a task label or a task folder name.
+# Listed tasks are considered first, in this order. A listed task that is held does not stop the next one.
+# unlisted = "hold" (the default) holds every task this file does not list; "after" releases them, in their
+# usual order, once no listed task is still stashed or queued.
+# To make one task wait for another, give it an `after` list instead (AFTER.txt or the card field).
+unlisted = "hold"
+order = [
+    "schema-migration",   # a card id
+    14,                   # a queue task id
+    "docs-refresh",       # a task folder name
+]

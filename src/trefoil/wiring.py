@@ -179,8 +179,9 @@ def guard_evaluator(
             records=MappingProxyType(_records(profile.folder)),
         )
         hits: list[Any] = []
-        blocked = routing.blocking_limit("\n".join([task_goal(task, profile), profile.brief]), policy, outcomes[0],
-                                         card=card_id(config, task, profile))
+        # the command line and the label count too: a task submitted as `agent -p "..."` has no brief file
+        text = "\n".join([task_goal(task, profile), profile.brief, task.original_command or task.command, task.label or ""])
+        blocked = routing.blocking_limit(text, policy, outcomes[0], card=card_id(config, task, profile))
         if blocked is not None:
             name, reason = blocked
             hits.append(("refuse", f"hard-limit [{name or 'owner limit'}]: {reason}; it is not released in any lane (D39)"))

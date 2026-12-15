@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from trefoil import __version__, cli_canary, cli_gov, cli_tools, doctor, handoff, hygiene, projectmap
+from trefoil import __version__, cli_canary, cli_gov, cli_init, cli_tools, doctor, handoff, hygiene, projectmap
 from trefoil.adapters import AgentAdapter, build_adapters
 from trefoil.cards import CardError, load_card
 from trefoil.config import Config, ConfigError, config_from_dict, find_root, load_config, load_extension_table
@@ -38,6 +38,8 @@ class Services:
     sleep: Callable[[float], None] | None = None  # between governor ticks (default: time.sleep)
     ask: Callable[[str], str] | None = None  # reads one line the user types after a prompt (default: input)
     interactive: Callable[[], bool] | None = None  # whether a person is at the terminal (default: stdin is a TTY)
+    processes: Callable[[], Sequence[Any]] | None = None  # the process table for memory alerts (default: psutil)
+    commit_percent: Callable[[], float | None] | None = None  # system commit charge in percent (default: danger.commit_percent)
 
 
 def _ask_on_terminal(question: str) -> bool:
@@ -90,7 +92,7 @@ class _Context:
         try:
             self.config = load_config(root)
         except ConfigError as exc:
-            if args.command != "doctor":
+            if args.command not in ("doctor", "init"):  # both still work with a broken trefoil.toml
                 raise
             self.config_problems = exc.problems
             self.config = config_from_dict({}, root, source=root / "trefoil.toml")
@@ -181,6 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     cli_tools.register(commands)
     cli_canary.register(commands)
     cli_gov.register(commands)
+    cli_init.register(commands)
     return parser
 
 

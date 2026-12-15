@@ -20,6 +20,7 @@ import json
 import math
 import re
 import subprocess
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, tzinfo
@@ -29,7 +30,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from trefoil import report
+from trefoil import danger, ordering, report
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
 from trefoil.config import STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
@@ -52,16 +53,21 @@ SKIP = "skip"
 DEFAULT_FOLDER_PATTERN = r"""--task-dir[ =](?:"([^"]+)"|'([^']+)'|(\S+))"""
 DEFAULT_BRIEF_FILES = ("TASK.md", "BRIEF.md", "CARD.md")
 DEFAULT_WARMUP_SECONDS = 60.0
+MAX_WARMUP_SECONDS = 86400  # one day; larger values only overflow the clock arithmetic
 LOG_FILE = "governor.jsonl"
 SEEN_FILE = "governor_seen.json"  # finished tasks whose outcome run mode already handled
 SHADOW_SEEN_FILE = "governor_seen.shadow.json"  # the same for shadow mode, so shadow never uses up run's outcomes
 RESUMED_FILE = "governor_resumed.json"  # paused_by_governor ids already resumed once; never resumed again
+SCALE_FILE = "governor_scale.json"  # mode -> lane -> the cap its [lanes.X.scale] bands set last
+SUCCEEDED_FILE = "governor_succeeded.json"  # tasks seen ending with success, for `after` once the queue cleaned them
+SUCCEEDED_KEEP = 5000  # the newest entries kept in SUCCEEDED_FILE
 HOLDS_READ_LIMIT = 2 * 1024 * 1024  # bytes of the decision log read to restore lane holds at start
 EFFORT_FILE = "EFFORT.txt"
 EFFORT_REASON_FILE = "EFFORT_REASON.txt"
 RESOURCES_FILE = "RESOURCES.txt"
 DEFAULT_ANSWER_FILES = ("REPORT.md", "NEEDS_LEAD.md")
 DEFAULT_LOG_LINES = 200
+DEFAULT_TAKEOVER_AGREEMENT_MIN = 95.0  # percent; `gov agreement` says "ready to take over" only above it
 FINISHED = "finished"
 FAILED = "failed"
 _RELEASE_VIA = {STASHED: "enqueue", QUEUED: "start", PAUSED: "start"}
@@ -112,6 +118,8 @@ class GovernorSettings:
     answer_files: tuple[str, ...] = DEFAULT_ANSWER_FILES  # where a finished task's final answer is read
     log_lines: int = DEFAULT_LOG_LINES  # lines of a finished task's queue log read to classify it (0 = none)
     raise_parallel: bool = False  # run mode may also raise a group's parallel up to the lane cap (else only lower it)
+    takeover_agreement_min: float = DEFAULT_TAKEOVER_AGREEMENT_MIN  # percent shadow must agree before `gov agreement` says ready
+    order_file: str = ""  # TOML or JSON list of task ids or card ids released first, relative to the project root
 
 
 def governor_settings_from_table(
@@ -131,6 +139,8 @@ def governor_settings_from_table(
         answer_files = ["REPORT.md", "NEEDS_LEAD.md"]   # a finished task's final answer
         log_lines = 200            # lines of a finished task's queue log read to classify it
         raise_parallel = false     # true: run mode may raise a group's parallel up to the lane cap
+        takeover_agreement_min = 95   # percent of shadow decisions that must match reality (`gov agreement`)
+        order_file = ""            # "release-order.toml": order = [12, "level-07"]; listed tasks go first, unlisted = "hold" or "after"
 
         [governor.groups]          # external group -> Trefoil lane
         agents = "codex"
@@ -147,7 +157,8 @@ def governor_settings_from_table(
         raise ConfigError(["[governor] must be a table"])
     problems: list[str] = []
     known = {"groups", "folder_pattern", "brief_files", "infer", "warmup_seconds", "stash_held_queued", "paused_by_governor",
-             "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel"}
+             "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel",
+             "takeover_agreement_min", "order_file"}
     for key in table:
         if key not in known:
             problems.append(f"[governor] unknown key {key!r}")
@@ -182,8 +193,8 @@ def governor_settings_from_table(
         brief_files = list(DEFAULT_BRIEF_FILES)
 
     warmup = table.get("warmup_seconds", DEFAULT_WARMUP_SECONDS)
-    if not _is_number(warmup) or not math.isfinite(warmup) or warmup < 0:
-        problems.append("[governor] warmup_seconds must be a number of 0 or more")
+    if not _is_number(warmup) or not math.isfinite(warmup) or not 0 <= warmup <= MAX_WARMUP_SECONDS:
+        problems.append(f"[governor] warmup_seconds must be a number from 0 to {MAX_WARMUP_SECONDS}")
         warmup = DEFAULT_WARMUP_SECONDS
 
     stash = table.get("stash_held_queued", True)
@@ -223,6 +234,17 @@ def governor_settings_from_table(
     if not isinstance(raise_parallel, bool):
         problems.append("[governor] raise_parallel must be true or false")
         raise_parallel = False
+    takeover = table.get("takeover_agreement_min", DEFAULT_TAKEOVER_AGREEMENT_MIN)
+    if not _is_number(takeover) or not math.isfinite(takeover) or not 0 <= takeover <= 100:
+        problems.append("[governor] takeover_agreement_min must be a percentage from 0 to 100")
+        takeover = DEFAULT_TAKEOVER_AGREEMENT_MIN
+    order_file = table.get("order_file", "")
+    if not isinstance(order_file, str):
+        problems.append("[governor] order_file must be a path to a TOML or JSON file")
+        order_file = ""
+    elif order_file.strip() and Path(order_file.strip()).suffix.lower() not in (".toml", ".json"):
+        problems.append("[governor] order_file must end in .toml or .json")
+        order_file = ""
 
     if problems:
         raise ConfigError(problems)
@@ -241,6 +263,8 @@ def governor_settings_from_table(
         answer_files=tuple(answer_files),
         log_lines=log_lines,
         raise_parallel=raise_parallel,
+        takeover_agreement_min=float(takeover),
+        order_file=order_file.strip(),
     )
 
 
@@ -332,6 +356,8 @@ class TaskProfile:
     brief_file: str = ""  # its name in the task folder
     card: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))  # the brief's front matter
     problem: str = ""  # why the governor cannot judge the task (its folder is missing or unreadable); it is held
+    after: tuple[str, ...] = ()  # tasks it waits for (ids as "12", or card ids, labels, folder names): AFTER.txt or card
+    card_id: str = ""  # the card's `id` in its front matter
 
     @property
     def demands(self) -> Demands:
@@ -377,7 +403,7 @@ def profile(
     notes: list[str] = []
     lane = settings.groups.get(task.group)
     folder = find_folder(task, settings.folder_pattern)
-    effort_line = resources_lines = None
+    effort_line = resources_lines = after_text = None
     brief_name, brief_text = "", ""
     problem = ""
     if folder is None:
@@ -389,6 +415,7 @@ def profile(
     else:
         effort_line = _first_line(_read_text(folder / EFFORT_FILE, notes))
         resources_lines = _lines(_read_text(folder / RESOURCES_FILE, notes))
+        after_text = _read_text(folder / ordering.AFTER_FILE, notes)
         for name in settings.brief_files:
             text = _read_text(folder / name, notes)
             if text is not None:
@@ -423,6 +450,15 @@ def profile(
     for rule in matching:
         tags.extend(rule.tags)
 
+    if after_text is not None:
+        after = ordering.parse_after(ordering.after_lines(after_text), ordering.AFTER_FILE, notes)
+    elif "after" in front:
+        raw_after = front["after"] if isinstance(front["after"], list) else [front["after"]]
+        after = ordering.parse_after(raw_after, f"{brief_name} front matter", notes)
+    else:
+        after = ()
+    card_id = front.get("id") if isinstance(front.get("id"), (str, int)) and not isinstance(front.get("id"), bool) else ""
+
     seat = front.get("seat")
     if seat is not None and seat not in SEATS:
         notes.append(f"seat {seat!r} in {brief_name} is not one of: {', '.join(SEATS)}")
@@ -445,6 +481,8 @@ def profile(
         brief_file=brief_name,
         card=MappingProxyType(dict(front)),
         problem=problem,
+        after=after,
+        card_id=str(card_id).strip(),
     )
 
 
@@ -644,6 +682,37 @@ LaneHoldSink = Callable[[str, datetime], None]  # persists a lane hold (run mode
 
 
 @dataclass(frozen=True)
+class ScaleChange:
+    """A lane cap set by its ``[lanes.X.scale]`` bands, with the averaged reading behind it."""
+
+    lane: str
+    previous: int | None  # None: the first cap this governor set for the lane
+    cap: int
+    max_parallel: int
+    why: str
+    readings: Mapping[str, float | None]
+    average_ticks: int = 1  # how many readings (one per tick) the average was taken over
+    average_span_s: float = 0.0  # from the oldest of those readings to this one
+    raise_after_s: float | None = None  # for a raise: how long the higher cap was asked for first
+
+    def window(self) -> str:
+        span = f", {self.average_span_s:.0f} s" if self.average_span_s else ""
+        return f"average of the last {self.average_ticks} reading{'s' if self.average_ticks != 1 else ''}{span}"
+
+    def describe(self) -> str:
+        start = "starts at" if self.previous is None else f"{self.previous} ->"
+        return f"lane {self.lane} cap {start} {self.cap} (max_parallel {self.max_parallel}): {self.why} ({self.window()})"
+
+    def to_dict(self) -> dict[str, Any]:
+        row = {"lane": self.lane, "previous": self.previous, "cap": self.cap, "max_parallel": self.max_parallel,
+               "why": self.why, **{key: (round(value) if value is not None else None) for key, value in self.readings.items()},
+               "average_ticks": self.average_ticks, "average_span_s": round(self.average_span_s)}
+        if self.raise_after_s is not None:
+            row["raise_after_s"] = round(self.raise_after_s)
+        return row
+
+
+@dataclass(frozen=True)
 class TickResult:
     mode: str
     at: datetime
@@ -653,6 +722,8 @@ class TickResult:
     notes: tuple[str, ...] = ()
     outcomes: tuple[Outcome, ...] = ()  # finished tasks seen for the first time
     idle: tuple[report.IdleEvent, ...] = ()
+    reading: HardwareReading | None = None  # the hardware reading this tick decided on
+    scale_changes: tuple[ScaleChange, ...] = ()  # lane caps that [lanes.X.scale] changed this tick
 
     @property
     def released(self) -> tuple[int, ...]:
@@ -753,10 +824,12 @@ class Governor:
         self._local_tz = local_tz
         self._resumable = set(self.settings.paused_by_governor) | set(paused_by_governor)
         self._resumed: dict[str, str] | None = None  # paused_by_governor ids resumed once (persisted), -> start time
+        self._state_errors: list[str] = []  # unreadable state files, reported with the next tick's errors
         self._left_alone_noted: tuple[int, ...] = ()  # paused tasks last named in a tick note as left alone
         self._released: dict[int, datetime] = {}  # task id -> when this governor released it (run mode)
         self._parallel_applied = False
         self._last_logged: dict[int, tuple[Any, ...]] = {}
+        self._last_reading: dict[str, dict[str, Any]] = {}  # mode -> the last reading row written
         self._running_profiles: dict[tuple[int, Any], TaskProfile] = {}
         self.outcome_hook = outcome_hook
         self.hold_lane = hold_lane
@@ -767,12 +840,23 @@ class Governor:
         self.seen_path = self.log_path.parent / SEEN_FILE
         self.shadow_seen_path = self.log_path.parent / SHADOW_SEEN_FILE
         self.resumed_path = self.log_path.parent / RESUMED_FILE
+        self.succeeded_path = self.log_path.parent / SUCCEEDED_FILE
+        self._succeeded: dict[str, str] | None = None  # task id -> end time of tasks seen ending with success
+        self.scale_path = self.log_path.parent / SCALE_FILE
+        self._scale_caps: dict[str, dict[str, int]] | None = None  # mode -> lane -> current scaled cap
+        self._memory: deque[dict[str, Any]] = deque(maxlen=config.hardware.cpu_samples)  # with "at": the time read
+        self._raise_since: dict[str, dict[str, datetime]] = {}  # mode -> lane -> since when a higher cap is asked for
+        self._scale_set: dict[str, int] = {}  # group -> the parallel the scaling last set (run mode)
+        self._scale_owner: dict[str, int] = {}  # group -> its parallel before the scaling first lowered it (0 = unlimited)
         self._seen: dict[str, dict[str, str]] = {}  # mode -> task id -> end time of finished tasks already handled
         self._lane_holds: dict[str, tuple[datetime, str]] = {}  # lane -> (until, why), from finished tasks
         self._holds_restored = False
         self.report_settings = report.load_settings(config.root)
         self._watchdogs = {mode: report.IdleWatchdog(self.report_settings.idle_minutes) for mode in MODES}
         self._submitted_lanes: set[str] = set()  # copies not yet in the current snapshot
+        self.commit_percent: Callable[[], float | None] | None = None  # for the danger lines; None: read the machine
+        self._order_problem: str | None = None  # the order-file note of the current episode (said once)
+        self._danger_noted = False  # the idle-versus-danger note of the current danger episode was written
         self.tasks: tuple[ExternalTask, ...] = ()  # what the last tick read
         self.last_snapshot: GovernorSnapshot | None = None
         self.last_profiles: Mapping[int, TaskProfile] = MappingProxyType({})
@@ -838,6 +922,9 @@ class Governor:
         else:
             notes.extend(self._parallel_drift(groups))
         reading = self._read_hardware(errors)
+        scale_changes, scale_caps = self._scale(mode, reading, now)
+        if mode == RUN:
+            self._apply_scale(scale_caps, groups, actions, errors, notes)
         locks = read_locks(self.lock_specs, now, self._pid_alive, self._local_tz)
         self._restore_holds(mode, now, errors)
 
@@ -846,7 +933,10 @@ class Governor:
         self._forget_started(by_id, now)
         self._submitted_lanes.clear()
         outcomes = self._finished(tasks, mode, now, errors, actions, groups)
+        self._note_succeeded(tasks)
         tick = _TickState(self, now, by_id, profiles, groups)
+        tick.order = self._ordering(tasks, profiles, notes)
+        tick.scale_caps = scale_caps
         shared = (tuple(tasks), MappingProxyType(dict(locks)), MappingProxyType(dict(groups)), MappingProxyType(profiles),
                   tuple(task.id for task in tasks if task.status == RUNNING))
 
@@ -870,7 +960,7 @@ class Governor:
         candidates = self._ordered(
             [task for task in governed
              if task.status in (STASHED, QUEUED) or (task.status == PAUSED and self._may_resume(task))],
-            profiles, now, notes,
+            profiles, now, notes, tick.order.positions,
         )
         # a paused task the governor may resume goes before any new release: it was admitted already
         candidates = [task for task in candidates if task.status == PAUSED] + [
@@ -909,14 +999,31 @@ class Governor:
                 decision = replace(decision, via="stash" if done else "")
             decisions.append(decision)
             taken[task.id] = done
-        idle = self._idle_events(tick, mode) if self.record else ()
-        result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes), idle)
+        errors.extend(self._state_errors)
+        self._state_errors.clear()
+        idle = self._idle_events(tick, mode, reading, notes) if self.record else ()
+        result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes),
+                            idle=idle, reading=reading, scale_changes=tuple(scale_changes))
         self._log_tick(result, taken, by_id)
         return result
 
-    def _idle_events(self, tick: _TickState, mode: str) -> tuple[report.IdleEvent, ...]:
-        """Time continuous spare capacity, including a free slot on a partly busy lane."""
+    def _idle_events(self, tick: _TickState, mode: str, reading: HardwareReading | None = None,
+                     notes: list[str] | None = None) -> tuple[report.IdleEvent, ...]:
+        """Time continuous spare capacity, including a free slot on a partly busy lane.
+
+        A lane at its scaled cap (``[lanes.X.scale]``) has no free slot. While a memory danger
+        line of ``[report]`` is crossed no lane counts as idle: an idle report asks the owner to
+        refill the queue, and the danger alert says memory is short, so the alert wins and the
+        idle episode starts over once the danger has passed."""
         mapping = self.settings.groups
+        crossed = self._danger_lines(reading)
+        if crossed:
+            self._watchdogs[mode].check([], tick.now)  # every idle episode ends here
+            if notes is not None and not self._danger_noted:  # said once per danger episode
+                notes.append(f"no lane is reported idle while a memory danger line is crossed ({crossed[0]})")
+            self._danger_noted = True
+            return ()
+        self._danger_noted = False
         waiting = {mapping[t.group] for t in tick.by_id.values()
                    if t.group in mapping and t.status not in (RUNNING, DONE)}
         available = {lane for group, lane in mapping.items()
@@ -931,6 +1038,9 @@ class Governor:
                 continue
             if self._hold_reason(name, tick.now):
                 continue
+            scaled = tick.scale_caps.get(name)
+            if scaled is not None and tick.lane_counts().get(name, 0) >= scaled:
+                continue  # the lane's scaled cap is reached: no free slot to refill
             window = quota.get(name)
             if window and window.remaining_minutes <= 0:
                 continue
@@ -940,10 +1050,33 @@ class Governor:
             candidates.append(report.IdleLane(name, None, None, left, 0))
         return self._watchdogs[mode].check(candidates, tick.now)
 
+    def _danger_lines(self, reading: HardwareReading | None) -> list[str]:
+        """The ``[report]`` memory danger lines the reading crosses (``trefoil.danger``); the
+        commit charge is read only when its line is set."""
+        settings = self.report_settings.danger
+        if not settings.enabled:
+            return []
+        commit = None
+        if settings.commit_percent:
+            try:
+                commit = (self.commit_percent or danger.commit_percent)()
+            except Exception:  # noqa: BLE001 - an unreadable commit charge is "not checked", as in the alert
+                commit = None
+        return danger.crossed(settings, danger.memory_from(reading, commit))
+
     def _ordered(self, candidates: list[ExternalTask], profiles: Mapping[int, TaskProfile], now: datetime,
-                 notes: list[str]) -> list[ExternalTask]:
+                 notes: list[str], positions: Mapping[int, int] | None = None) -> list[ExternalTask]:
         """Candidates by priority, then id; or in the order the ``order`` hook gives (the
-        planner's quota-aware order). Ids the hook leaves out keep their place after it."""
+        planner's quota-aware order). Ids the hook leaves out keep their place after it.
+        Tasks the order file lists come first, in its order (``positions``)."""
+        ordered = self._planned(candidates, profiles, now, notes)
+        if not positions:
+            return ordered
+        listed = sorted((task for task in ordered if task.id in positions), key=lambda task: positions[task.id])
+        return listed + [task for task in ordered if task.id not in positions]
+
+    def _planned(self, candidates: list[ExternalTask], profiles: Mapping[int, TaskProfile], now: datetime,
+                 notes: list[str]) -> list[ExternalTask]:
         default = sorted(candidates, key=lambda task: (-task.priority, task.id))
         if self.order is None or not candidates:
             return default
@@ -984,6 +1117,18 @@ class Governor:
             ), notes=tuple(notes))
         if paused and not self._may_resume(task):
             return replace(base, reasons=(self.left_alone_reason(task),), notes=tuple(notes))
+        if task.id in tick.order.positions:
+            notes.append(f"order position {tick.order.positions[task.id]} of {tick.order.size} ({tick.order.source})")
+        cycle = None if paused else tick.order.cycles.get(task.id)
+        if cycle is not None:
+            return replace(base, reasons=(
+                f"after: cycle {ordering.describe_cycle(cycle)}; none of these is released until an AFTER.txt or a "
+                f"card's after list on the cycle changes",), notes=tuple(notes))
+        if tick.order.blocked and not paused:
+            return replace(base, action=HOLD, reasons=(tick.order.blocked,), notes=tuple(notes))
+        unlisted = None if paused else self._unlisted_reason(task, tick)
+        if unlisted is not None:
+            return replace(base, action=HOLD, reasons=(unlisted,), notes=tuple(notes))
         if paused:
             # admitted before it was paused: the admission checks (guards, dependencies, the brief)
             # are not run again; only what resuming changes now is checked (caps, hardware, locks)
@@ -1026,7 +1171,16 @@ class Governor:
                 slot_counts.append(f"group {task.group} runs {in_group} of its {group.parallel} parallel tasks")
         if not paused:
             reasons.extend(tick.dependency_reasons(task))
-        slot_counts.extend(cap_reasons(tick.view(task), tick.views_except(task.id), self.config, tick.now, tick.finished_runs))
+            reasons.extend(self._after_reasons(task, tick))
+        others = tick.views_except(task.id)
+        slot_counts.extend(cap_reasons(tick.view(task), others, self.config, tick.now, tick.finished_runs))
+        scaled = tick.scale_caps.get(lane)
+        lane_config = self.config.lane(lane)
+        if scaled is not None and lane_config is not None and lane_config.max_parallel and scaled < lane_config.max_parallel:
+            in_lane = sum(other.lane == lane for other in others)
+            if in_lane >= scaled:
+                slot_counts.append(f"lane {lane} scaled cap {scaled} reached (max_parallel {lane_config.max_parallel}; "
+                                   f"[lanes.{lane}.scale] follows free memory)")
         if lane in tick.released_lanes:
             slot_counts.append(f"lane {lane} already released task {tick.released_lanes[lane]} in this pass")
         reasons.extend(slot_counts)
@@ -1061,6 +1215,141 @@ class Governor:
             return replace(base, action=HOLD, reasons=tuple(reasons), notes=tuple(notes))
         tick.released_lanes[lane] = task.id
         return replace(base, action=RELEASE, via=_RELEASE_VIA[task.status], notes=tuple(notes))
+
+    # -- order file and `after` ----------------------------------------------------
+
+    def _ordering(self, tasks: Sequence[ExternalTask], profiles: Mapping[int, TaskProfile],
+                  notes: list[str]) -> _Ordering:
+        """This tick's names for tasks, their resolved ``after`` lists, cycles and order positions."""
+        aliases = ordering.Aliases()
+        for task in tasks:
+            aliases.add(task.label, task.id)
+            folder = find_folder(task, self.settings.folder_pattern)
+            if folder is not None:
+                aliases.add(folder.name, task.id)
+            task_profile = profiles.get(task.id)
+            if task_profile is not None:
+                aliases.add(task_profile.card_id, task.id)
+        ids = [task.id for task in tasks]
+        resolved: dict[int, list[tuple[str, int | None, str]]] = {}
+        edges: dict[int, list[int]] = {}
+        for task in tasks:
+            task_profile = profiles.get(task.id)
+            if task.status == DONE or task_profile is None or not task_profile.after:
+                continue
+            entries = []
+            for entry in task_profile.after:
+                dep, problem = aliases.resolve(entry, ids)
+                entries.append((entry, dep, problem))
+            resolved[task.id] = entries
+            edges[task.id] = [dep for _, dep, _ in entries if dep is not None]
+        result = _Ordering(resolved=resolved, cycles=ordering.find_cycles(edges))
+        if self.settings.order_file:
+            path = Path(self.settings.order_file)
+            path = path if path.is_absolute() else self.config.root / path
+            result.source = self.settings.order_file
+            try:
+                order_file = ordering.read_order_file(path)
+            except ordering.OrderMissing as exc:
+                # no file at the path: no order file is in use (the owner removes it to lift the order)
+                self._order_note(f"{exc}; no order file is in use and the usual order is used", notes)
+                return result
+            except ordering.OrderError as exc:
+                # the file is there but cannot be used: its rule is unknown, so nothing new is released
+                result.blocked = (f"the order file cannot be used: {exc}; every new release is held until the "
+                                  f"file is fixed or removed")
+                self._order_note(f"{exc}; it exists but cannot be used, so every new release is held until it is "
+                                 f"fixed or removed (resumes of paused tasks go on)", notes)
+                return result
+            if self._order_problem is not None:
+                notes.append(f"order file {self.settings.order_file} can be read again; releases follow it")
+                self._order_problem = None
+            entries = order_file.entries
+            result.unlisted = order_file.unlisted
+            position = 0
+            for entry in entries:
+                dep, problem = aliases.resolve(entry, ids)
+                if dep is None or dep not in ids:
+                    if problem and "more than one" in problem:
+                        notes.append(f"order file: {problem}")
+                    continue  # a task that is gone, or a card that is not queued yet
+                if dep not in result.positions:
+                    position += 1
+                    result.positions[dep] = position
+            result.size = len(entries)
+        return result
+
+    def _order_note(self, text: str, notes: list[str]) -> None:
+        """One note per episode: said when the order-file problem starts or changes, not on every tick."""
+        if text != self._order_problem:
+            notes.append(text)
+            self._order_problem = text
+
+    @staticmethod
+    def _unlisted_reason(task: ExternalTask, tick: _TickState) -> str | None:
+        """Why a candidate the order file does not list is held, or None. A paused task was
+        admitted before and is not asked again."""
+        order = tick.order
+        if not order.unlisted or task.id in order.positions:
+            return None
+        waiting = sorted((task_id for task_id in order.positions
+                          if task_id not in tick.started_ids
+                          and (listed := tick.by_id.get(task_id)) is not None and listed.status in (QUEUED, STASHED)),
+                         key=lambda task_id: order.positions[task_id])
+        if order.unlisted == ordering.UNLISTED_HOLD:
+            reason = f"not in the order file ({order.source}); unlisted tasks are held (unlisted = \"hold\")"
+            # with nothing listed left to release this holds everything, which is what "hold" asks for
+            return reason if waiting else f"{reason}; the order file lists nothing that is queued"
+        if not waiting:
+            return None
+        named = ", ".join(f"#{task_id}" for task_id in waiting[:5]) + (" ..." if len(waiting) > 5 else "")
+        return (f"not in the order file ({order.source}); released after every listed task, and {named} "
+                f"{'has' if len(waiting) == 1 else 'have'} not started yet (unlisted = \"after\")")
+
+    def _after_reasons(self, task: ExternalTask, tick: _TickState) -> list[str]:
+        reasons = []
+        succeeded = self._load_succeeded()
+        for entry, dep, problem in tick.order.resolved.get(task.id, ()):
+            if dep is None:
+                reasons.append(f"after: {problem}")
+                continue
+            other = tick.by_id.get(dep)
+            if other is None:
+                if str(dep) not in succeeded:
+                    reasons.append(f"waiting for #{dep}: it is not in the queue and no record shows that it succeeded "
+                                   f"(take it out of the after list if it is done)")
+            elif other.status != DONE:
+                reasons.append(f"waiting for #{dep} ({other.describe()})")
+            elif not other.succeeded:
+                reasons.append(f"waiting: #{dep} failed ({other.describe()}); it stays held until #{dep} succeeds or "
+                               f"leaves its after list")
+        return reasons
+
+    def _load_succeeded(self) -> dict[str, str]:
+        if self._succeeded is None:
+            data = _read_json(self.succeeded_path)
+            raw = data.get("succeeded") if isinstance(data, Mapping) else None
+            self._succeeded = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, Mapping) else {}
+        return self._succeeded
+
+    def _note_succeeded(self, tasks: Sequence[ExternalTask]) -> None:
+        """Remember tasks that ended with success, so an ``after`` on them still holds once the
+        queue has cleaned them away. A task id the queue reuses for new work is read live."""
+        succeeded = self._load_succeeded()
+        changed = False
+        for task in tasks:
+            key = str(task.id)
+            end = to_iso(task.end) if task.end else ""
+            if task.succeeded and succeeded.get(key) != end:
+                succeeded[key] = end
+                changed = True
+            elif not task.succeeded and key in succeeded:
+                del succeeded[key]  # the id now belongs to other work
+                changed = True
+        if changed and self.record:
+            newest = sorted(succeeded.items(), key=lambda item: item[1])[-SUCCEEDED_KEEP:]
+            self._succeeded = dict(newest)
+            self._save_json(self.succeeded_path, {"succeeded": self._succeeded})
 
     def _guards(self, task: ExternalTask, task_profile: TaskProfile, snapshot: GovernorSnapshot) -> list[tuple[str, str]]:
         if self.guard_eval is None:
@@ -1118,7 +1407,10 @@ class Governor:
         if not self.record or self.outcome_hook is None:
             return []
         path = self._seen_path(mode)
-        first_run = mode not in self._seen and not path.exists()
+        first_run = mode not in self._seen and (not path.exists() or _unreadable(path, "seen"))
+        if first_run and path.exists():
+            # a torn file: as on a first run, tasks already finished are marked seen, never handled again
+            errors.append(f"cannot read {path.name}; the tasks finished now are marked as seen without handling them")
         seen = self._load_seen(mode)
         done = {str(task.id): to_iso(task.end) if task.end else "" for task in tasks
                 if task.status == DONE and self.settings.groups.get(task.group)}
@@ -1193,7 +1485,15 @@ class Governor:
                 group, until = match, now
                 break
         label = f"{task.label or task.id}-rq"
-        when = f"after {to_iso(until)}" if until > now else "without delay"
+        # A delayed copy is enqueued by the queue itself at expiry, past the order file and the
+        # task's `after` list. Where either applies, the copy is stashed without a delay instead:
+        # the lane hold keeps it back until the reset and the governor admits it like any task.
+        ordered = bool(self.settings.order_file) or bool(self._safe_profile(task).after)
+        if until > now and ordered:
+            when = f"stashed until the governor admits it after {to_iso(until)} (an order file or an after list applies)"
+            until = now
+        else:
+            when = f"after {to_iso(until)}" if until > now else "without delay"
         plan = f"task {task.id} as {label} in group {group} {when}"
         if mode == SHADOW:
             return f"would re-queue {plan}"
@@ -1258,6 +1558,12 @@ class Governor:
 
     def _load_resumed(self) -> dict[str, str]:
         if self._resumed is None:
+            if _unreadable(self.resumed_path, "resumed"):
+                # fail closed: without the record a task the owner paused again would be resumed a second time
+                self._resumed = {str(task_id): "" for task_id in self._resumable}
+                self._state_errors.append(f"cannot read {self.resumed_path.name}; every paused_by_governor task counts as "
+                                          f"resumed already, so none is resumed until the file is fixed or removed")
+                return self._resumed
             data = _read_json(self.resumed_path)
             resumed = data.get("resumed") if isinstance(data, Mapping) else None
             self._resumed = {str(k): str(v) for k, v in resumed.items()} if isinstance(resumed, Mapping) else {}
@@ -1324,7 +1630,7 @@ class Governor:
         try:
             reading = self.backend.read()
         except Exception as exc:
-            errors.append(f"cannot read the hardware: {exc}")
+            errors.append(f"{_HARDWARE_ERROR}: {exc}")
             return None
         self.cpu.add(reading.cpu_percent)
         if reading.cpu_avg_percent is None:
@@ -1343,6 +1649,120 @@ class Governor:
             if key not in live:
                 del self._running_profiles[key]
 
+    # -- lane caps that follow free memory ([lanes.X.scale]) ------------------------
+
+    def _scaled(self, lane_name: str) -> bool:
+        lane = self.config.lane(lane_name)
+        return lane is not None and lane.scale is not None
+
+    def _scale_lanes(self) -> dict[str, Any]:
+        lanes = {}
+        for lane_name in dict.fromkeys(self.settings.groups.values()):
+            lane = self.config.lane(lane_name)
+            if lane is not None and lane.scale is not None:
+                lanes[lane_name] = lane.scale
+        return lanes
+
+    def _scale(self, mode: str, reading: HardwareReading | None,
+               now: datetime) -> tuple[list[ScaleChange], dict[str, int]]:
+        """Each scaled lane's cap for this tick, from the readings averaged over the last
+        ``[hardware] cpu_samples`` ticks (a single noisy sample does not move it). A lower cap
+        applies at once; a higher one only once the average has asked for it on every tick for
+        the lane's ``raise_after_s`` (lower fast, raise slow)."""
+        lanes = self._scale_lanes()
+        if not lanes:
+            return [], {}
+        if self._scale_caps is None:
+            data = _read_json(self.scale_path)
+            self._scale_caps = {}
+            if isinstance(data, Mapping):
+                for saved_mode, caps in data.items():
+                    if isinstance(caps, Mapping):
+                        self._scale_caps[str(saved_mode)] = {str(lane): int(cap) for lane, cap in caps.items()
+                                                             if isinstance(cap, int) and not isinstance(cap, bool)}
+        current = self._scale_caps.setdefault(mode, {})
+        raising = self._raise_since.setdefault(mode, {})
+        if reading is not None:
+            free_vram = [gpu.vram_total_mb - gpu.vram_used_mb for gpu in reading.gpus if gpu.vram_total_mb > 0]
+            self._memory.append({"at": now, "ram_free_mb": reading.ram_free_mb,
+                                 "vram_free_mb": min(free_vram) if free_vram else None})
+        averaged: dict[str, float | None] = {}
+        for measure in ("ram_free_mb", "vram_free_mb"):
+            values = [sample[measure] for sample in self._memory if sample[measure] is not None]
+            averaged[measure] = sum(values) / len(values) if values else None
+        samples = len(self._memory)
+        span = (now - self._memory[0]["at"]).total_seconds() if self._memory else 0.0
+        changes: list[ScaleChange] = []
+        for lane_name, lane_scale in lanes.items():
+            previous = current.get(lane_name)
+            allowed = {min(band.cap, lane_scale.max_parallel) for band in lane_scale.bands}
+            if previous is not None and previous not in allowed:
+                previous = None  # no band sets this cap (bands or max_parallel changed, or a bad file): decide afresh
+            if reading is None:  # no reading: keep the cap (nothing is released without a reading anyway)
+                raising.pop(lane_name, None)  # and a raise must be asked for again on readings
+                if previous is None:
+                    current[lane_name] = lane_scale.start_cap
+                continue
+            decision = lane_scale.decide(previous, averaged)
+            waited: float | None = None
+            if previous is not None and decision.cap > previous:
+                since = raising.setdefault(lane_name, now)
+                waited = (now - since).total_seconds()
+                if waited < lane_scale.raise_after_s:
+                    continue  # raise slow: the higher band has not held long enough yet
+            raising.pop(lane_name, None)
+            if decision.cap != previous:
+                why = decision.why(averaged) if decision.band is not None else (
+                    "no band matches yet; it starts at the lowest band cap")
+                if waited is not None:
+                    why += f" and has been for {waited:.0f} s (raise_after_s {lane_scale.raise_after_s:g})"
+                shown = {measure: averaged[measure] for measure in sorted(lane_scale.measures)}
+                changes.append(ScaleChange(lane_name, previous, decision.cap, lane_scale.max_parallel, why, shown,
+                                           samples, span, None if waited is None else lane_scale.raise_after_s))
+                current[lane_name] = decision.cap
+        if changes and self.record:
+            self._save_json(self.scale_path, self._scale_caps)
+        return changes, dict(current)
+
+    def _apply_scale(self, caps: Mapping[str, int], groups: dict[str, GroupState], actions: list[str],
+                     errors: list[str], notes: list[str]) -> None:
+        """Run mode: a scaled lane's group parallel follows its cap. Lowering only stops new
+        releases; running tasks go on (the governor never pauses or stops anything, D35). The
+        parallel is raised again only where the scaling lowered it, never above the group's
+        own earlier value, unless ``[governor] raise_parallel = true``."""
+        for group, lane in self.settings.groups.items():
+            cap, state = caps.get(lane), groups.get(group)
+            if cap is None or state is None:
+                continue
+            parallel = state.parallel
+            set_before = self._scale_set.get(group)
+            if set_before is not None and parallel != set_before:
+                notes.append(f"group {group} parallel was changed to {parallel or 'unlimited'} outside the governor; "
+                             f"the scaled cap for lane {lane} no longer raises it")
+                self._scale_set.pop(group, None)
+                self._scale_owner[group] = parallel
+                set_before = None
+            target = None
+            if not parallel or parallel > cap:  # 0 = unlimited; None = the queue did not say
+                target = cap
+                if set_before is None and group not in self._scale_owner:
+                    self._scale_owner[group] = parallel or 0
+            elif parallel < cap:
+                owner = self._scale_owner.get(group, parallel)
+                ceiling = cap if owner == 0 or self.settings.raise_parallel else min(cap, owner)
+                if ceiling > parallel and (set_before is not None or self.settings.raise_parallel):
+                    target = ceiling
+            if target is None or target == parallel:
+                continue
+            try:
+                self.client.set_parallel(group, target)
+            except Exception as exc:
+                errors.append(f"parallel {group} {target} failed: {exc}")
+                continue
+            actions.append(f"parallel {group} {target}")
+            groups[group] = GroupState(state.status, target)
+            self._scale_set[group] = target
+
     def _lane_cap(self, lane_name: str) -> int | None:
         lane = self.config.lane(lane_name)
         return lane.max_parallel if lane is not None else None
@@ -1353,6 +1773,8 @@ class Governor:
         (REQUIREMENTS v1.1 item 2), unless ``[governor] raise_parallel = true``."""
         ok = True
         for group, lane in self.settings.groups.items():
+            if self._scaled(lane):
+                continue  # its parallel follows the scaled cap (_apply_scale)
             cap = self._lane_cap(lane)
             if cap is None:
                 notes.append(f"group {group}: lane {lane} has no max_parallel, so its parallel setting is left alone")
@@ -1381,7 +1803,7 @@ class Governor:
         drift = []
         for group, lane in self.settings.groups.items():
             cap, state = self._lane_cap(lane), groups.get(group)
-            if cap is None or state is None or state.parallel == cap:
+            if self._scaled(lane) or cap is None or state is None or state.parallel == cap:
                 continue
             if state.parallel and state.parallel < cap and not self.settings.raise_parallel:
                 continue  # an owner's lower limit; said once when run mode starts
@@ -1403,10 +1825,17 @@ class Governor:
     def _log_tick(self, result: TickResult, taken: Mapping[int, bool], by_id: Mapping[int, ExternalTask] | None = None) -> None:
         at = to_iso(result.at)
         records: list[dict[str, Any]] = []
+        if result.reading is not None or any(_HARDWARE_ERROR in error for error in result.errors):
+            reading = reading_record(result.reading, result.errors)
+            if reading_changed(self._last_reading.get(result.mode), reading):
+                self._last_reading[result.mode] = reading
+                records.append({"at": at, "mode": result.mode, "event": "reading", **reading})
         for action in result.actions_taken:
             if action.startswith("parallel "):
                 group, value = action[len("parallel "):].rsplit(" ", 1)
                 records.append({"at": at, "mode": result.mode, "event": "parallel", "group": group, "value": int(value)})
+        for change in result.scale_changes:
+            records.append({"at": at, "mode": result.mode, "event": "scale", **change.to_dict()})
         for error in result.errors:
             records.append({"at": at, "mode": result.mode, "event": "error", "detail": error})
         for event in result.idle:
@@ -1430,7 +1859,11 @@ class Governor:
                 record["group"] = task.group
                 record["label"] = task.label
             records.append(record)
-        if not records or not self.record:
+        if not records:
+            # one line per tick even when nothing changed, so a reader can tell "the governor ran and
+            # nothing changed" from "the governor was not running" (`gov agreement` needs that)
+            records.append({"at": at, "mode": result.mode, "event": "tick", "candidates": len(result.decisions)})
+        if not self.record:
             return
         try:
             _ensure_state_dir(self.log_path.parent)
@@ -1439,6 +1872,64 @@ class Governor:
                     stream.write(json.dumps(record, ensure_ascii=False) + "\n")
         except OSError:
             pass  # the decisions are still returned; a full disk must not stop the governor
+
+
+_HARDWARE_ERROR = "cannot read the hardware"
+READING_STEP_RAM_MB = 256  # a reading row is written again only after a change of at least this much free RAM,
+READING_STEP_CPU = 5.0  # this many CPU percentage points (instant or average),
+READING_STEP_VRAM_MB = 256  # or this much used VRAM on any GPU; any change in GPUs or probe errors always counts
+
+
+def reading_record(reading: HardwareReading | None, errors: Sequence[str] = ()) -> dict[str, Any]:
+    """The hardware reading a tick decided on, as a compact decision-log row (``event: reading``)."""
+    probe = [error for error in errors if _HARDWARE_ERROR in error]
+    if reading is None:
+        return {"missing": True, "probe_errors": probe or ["no hardware reading"]}
+    row: dict[str, Any] = {
+        "ram_free_mb": round(reading.ram_free_mb),
+        "ram_total_mb": round(reading.ram_total_mb),
+        "cpu_percent": round(reading.cpu_percent, 1),
+        "cpu_avg_percent": None if reading.cpu_avg_percent is None else round(reading.cpu_avg_percent, 1),
+        "gpus": [{"index": gpu.index, "vram_used_mb": round(gpu.vram_used_mb), "vram_total_mb": round(gpu.vram_total_mb)}
+                 for gpu in reading.gpus],
+    }
+    if reading.gpu_note or probe:
+        row["probe_errors"] = [*probe, *([reading.gpu_note] if reading.gpu_note else [])]
+    return row
+
+
+def reading_changed(old: Mapping[str, Any] | None, new: Mapping[str, Any]) -> bool:
+    """Whether ``new`` differs from the last written reading row by more than a small step."""
+    if old is None or old.get("missing") or new.get("missing"):
+        return old != new
+    if old.get("probe_errors") != new.get("probe_errors") or old.get("ram_total_mb") != new.get("ram_total_mb"):
+        return True
+    if abs(new["ram_free_mb"] - old["ram_free_mb"]) >= READING_STEP_RAM_MB:
+        return True
+    for key in ("cpu_percent", "cpu_avg_percent"):
+        before, after = old.get(key), new.get(key)
+        if (before is None) != (after is None) or (after is not None and abs(after - before) >= READING_STEP_CPU):
+            return True
+    old_gpus = {gpu["index"]: gpu for gpu in old.get("gpus", ())}
+    new_gpus = {gpu["index"]: gpu for gpu in new.get("gpus", ())}
+    if old_gpus.keys() != new_gpus.keys():
+        return True
+    return any(new_gpus[index]["vram_total_mb"] != old_gpus[index]["vram_total_mb"]
+               or abs(new_gpus[index]["vram_used_mb"] - old_gpus[index]["vram_used_mb"]) >= READING_STEP_VRAM_MB
+               for index in new_gpus)
+
+
+@dataclass
+class _Ordering:
+    """The order file's positions and the resolved ``after`` lists of one tick."""
+
+    resolved: dict[int, list[tuple[str, int | None, str]]] = field(default_factory=dict)  # task -> (entry, id, problem)
+    cycles: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    positions: dict[int, int] = field(default_factory=dict)  # task id -> 1-based place in the order file
+    size: int = 0
+    source: str = ""
+    unlisted: str = ""  # the order file's rule for candidates it does not list; empty: no order file in use
+    blocked: str = ""  # the order file exists but cannot be used: the hold reason of every new release
 
 
 class _TickState:
@@ -1460,6 +1951,8 @@ class _TickState:
         self.profiles = profiles
         self.groups = groups
         self.released_lanes: dict[str, int] = {}
+        self.order = _Ordering()
+        self.scale_caps: Mapping[str, int] = {}  # lane -> cap its [lanes.X.scale] bands set this tick
         self.started_ids: list[int] = []  # released in this pass (both modes)
         self.waiting_resume: dict[str, list[int]] = {}  # lane -> paused tasks to resume before any new release
         self._occupying: dict[int, Demands] = {}  # slots and locks in use, with the memory still to come
@@ -1605,6 +2098,14 @@ def _read_json(path: Path) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def _unreadable(path: Path, key: str) -> bool:
+    """The state file exists but is not a JSON object with a ``key`` object (a torn write, a hand edit)."""
+    if not path.exists():
+        return False
+    data = _read_json(path)
+    return not (isinstance(data, Mapping) and isinstance(data.get(key), Mapping))
 
 
 def _tail_records(path: Path, limit: int) -> list[dict[str, Any]]:

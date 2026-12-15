@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -16,12 +17,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from trefoil import brieflint, guards, methods, planner, quick, report, routing, skills
+from trefoil import agreement, brieflint, danger, guards, methods, planner, quick, report, routing, skills
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
 from trefoil.governor import LOG_FILE, RELEASE, SHADOW, Governor, TickResult, load_governor_settings, make_client
 from trefoil.governor import profile as profile_task
+from trefoil.hardware.history import HardwareHistory, RecordingBackend, history_path
 from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError, load_max_hours, parse_until
 from trefoil.seats import SeatError
 from trefoil.timeutil import from_iso, to_iso
@@ -56,6 +58,9 @@ def register(commands: Any) -> None:
     status = actions.add_parser("status", help="the last decision for each task, lane holds and full power")
     status.add_argument("--limit", type=int, default=40, metavar="N", help="tasks to show (default 40)")
     status.add_argument("--json", action="store_true", help="machine-readable output")
+    status.add_argument("--html", metavar="FILE", help="write a self-contained status page to FILE (- for stdout)")
+    status.add_argument("--hours", type=float, default=6.0, metavar="H", help="hours of hardware trend on the page (default 6)")
+    status.add_argument("--utc", action="store_true", help="show the page's times in UTC (default: this computer's zone)")
     status.set_defaults(handler=_gov_status)
     for mode, text in (("shadow", "decide and log, release nothing"), ("run", "decide, log and release through the queue")):
         loop = actions.add_parser(mode, help=text)
@@ -66,6 +71,16 @@ def register(commands: Any) -> None:
     explain = actions.add_parser("explain", help="why a task is released, held or skipped right now; writes nothing")
     explain.add_argument("task", type=int, metavar="TASK_ID")
     explain.set_defaults(handler=_gov_explain)
+    agree = actions.add_parser(
+        "agreement", help="compare shadow decisions with what the queue really started (the takeover gate); "
+                          "exit 0 only when ready")
+    agree.add_argument("--since", metavar="T", help="an ISO time with an offset, or a span back such as 24h or 90m "
+                                                    "(default: the whole decision log)")
+    agree.add_argument("--window-min", type=float, default=agreement.DEFAULT_WINDOW_MINUTES, metavar="N",
+                       help="minutes a shadow release may wait for the real start (default 10)")
+    agree.add_argument("--tick-s", type=float, metavar="S", help="shadow's tick interval (default: measured from the log)")
+    agree.add_argument("--json", action="store_true", help="machine-readable output")
+    agree.set_defaults(handler=_gov_agreement)
 
     quick_cmd = commands.add_parser("quick", help="turn a short brief into a ready task folder")
     quick_cmd.add_argument("brief", metavar="BRIEF", help="the brief, or a file that holds it")
@@ -151,14 +166,19 @@ def register(commands: Any) -> None:
 
 
 def _governor(ctx: Any, record: bool = True) -> Governor:
-    return build_governor(
+    backend = ctx.services.backend(ctx.config)
+    if record:  # keep the readings for the status page's hardware trend (gov status --html)
+        backend = RecordingBackend(backend, HardwareHistory(history_path(ctx.config.state_dir), clock=ctx.services.clock))
+    governor = build_governor(
         ctx.config,
-        backend=ctx.services.backend(ctx.config),
+        backend=backend,
         clock=ctx.services.clock,
         queue=ctx.queue,
         run=ctx.services.pueue_run or subprocess.run,
         record=record,
     )
+    governor.commit_percent = ctx.services.commit_percent  # the idle check reads the same danger lines as the alert
+    return governor
 
 
 @_problems
@@ -176,6 +196,8 @@ def _gov_loop(ctx: Any) -> int:
     failed = False
     count = 0
     next_report = None
+    watch = (danger.DangerWatch(report_settings.danger, ctx.config.state_dir / danger.STATE_FILE)
+             if report_settings.danger.enabled else None)
     if not governor.settings.groups:
         ctx.complain("trefoil: no governed groups: map queue groups to lanes in [governor.groups]")
         return EXIT_USAGE
@@ -202,6 +224,8 @@ def _gov_loop(ctx: Any) -> int:
                     if not delivery.ok:
                         failed = True
                         _log(ctx, f"error: {delivery.note}")
+            if watch is not None:
+                failed = not _memory_alert(ctx, governor, result, watch, report_settings) or failed
             count += 1
             if report_settings.every_minutes > 0:
                 now = ctx.services.clock()
@@ -220,6 +244,43 @@ def _gov_loop(ctx: Any) -> int:
         _log(ctx, f"gov {mode} stopped after {count} tick(s)")
         return EXIT_OK
     return EXIT_PROBLEMS if failed else EXIT_OK
+
+
+def _memory_alert(ctx: Any, governor: Governor, result: TickResult, watch: danger.DangerWatch,
+                  report_settings: report.ReportSettings) -> bool:
+    """After a tick: write a memory alert when a danger line is crossed (at most once per
+    cool-down). It only reads the process table; nothing is stopped or signalled. False when
+    the alert could not be written."""
+    snapshot = governor.last_snapshot
+    if snapshot is None:
+        return True
+    commit = (ctx.services.commit_percent or danger.commit_percent)()
+    memory = danger.memory_from(snapshot.hardware, commit)
+    tasks = []
+    for task in snapshot.tasks:
+        if task.id not in snapshot.running:
+            continue
+        match = re.search(governor.settings.folder_pattern, task.original_command or task.command or "")
+        folder = next((group for group in match.groups() if group), "") if match else ""
+        tasks.append(danger.TaskRef(task.id, task.command or task.original_command, folder, task.label or ""))
+    locks = [danger.LockRef(name, state.pid, state.owner) for name, state in snapshot.locks.items() if state.held]
+    held = sum(any(agreement.reason_group([reason])[0] == agreement.HARDWARE for reason in decision.reasons)
+               for decision in result.decisions)
+    processes = ctx.services.processes or danger.read_processes
+    alert = watch.check(memory, result.at, processes, tasks, locks, held)
+    if alert is None:
+        return True
+    path = danger.alert_path(ctx.config.root / report_settings.dir, result.at)
+    try:
+        delivery = report.deliver(report.Report(alert.markdown, alert.data), list(report_settings.hook) or None,
+                                  path=path, timeout_s=report_settings.hook_timeout_s)
+    except OSError as exc:
+        _log(ctx, f"error: the memory alert could not be written: {exc}")
+        return False
+    _log(ctx, f"memory alert written to {delivery.path}: {'; '.join(alert.crossed)}")
+    if delivery.note:
+        _log(ctx, f"trefoil: {delivery.note}")
+    return True
 
 
 def _print_tick(ctx: Any, result: TickResult, shown: dict[int, tuple[Any, ...]]) -> None:
@@ -263,32 +324,42 @@ def _print_tick(ctx: Any, result: TickResult, shown: dict[int, tuple[Any, ...]])
 
 @_problems
 def _gov_status(ctx: Any) -> int:
+    if ctx.args.html:
+        from trefoil.cli_status import write_status_page
+
+        return write_status_page(ctx, _last_report(ctx))
     rows = read_decision_log(ctx.config.state_dir / LOG_FILE)
     latest: dict[str, dict[str, Any]] = {}
+    caps: dict[str, dict[str, Any]] = {}  # lane -> its last [lanes.X.scale] change
     last_tick = None
     for row in rows:
         if row.get("at"):
             last_tick = row
         if row.get("task") is not None:
             latest[str(row["task"])] = row
+        elif row.get("event") == "scale" and isinstance(row.get("lane"), str):
+            caps[row["lane"]] = row
     ordered = sorted(latest.values(), key=lambda row: str(row.get("at", "")), reverse=True)[: max(ctx.args.limit, 0)]
     power = FullPower(ctx.config.state_dir, load_rules(ctx.config.root), ctx.services.clock).status()
     holds = ctx.queue.holds() if ctx.config.db_path.exists() else {}
     if ctx.args.json:
         ctx.say(json.dumps({"power": power.to_dict() if power else None,
                             "holds": {lane: to_iso(until) for lane, until in holds.items()},
-                            "last": last_tick, "tasks": ordered}, indent=2, ensure_ascii=False))
+                            "lane_caps": caps, "last": last_tick, "tasks": ordered}, indent=2, ensure_ascii=False))
         return EXIT_OK
     ctx.say(power.describe() if power else "full power is off")
     for lane, until in sorted(holds.items()):
         ctx.say(f"lane {lane} holds new starts until {to_iso(until)}")
+    for lane, row in sorted(caps.items()):
+        ctx.say(f"lane {lane} cap {row.get('cap')} of max_parallel {row.get('max_parallel')} since "
+                f"{str(row.get('at', ''))[:19]} ({row.get('mode', '?')}): {row.get('why', '')}")
     if not rows:
         ctx.say("No governor decisions yet. Try: trefoil gov shadow --once")
         return EXIT_OK
     ctx.say(f"last record: {last_tick.get('at')} ({last_tick.get('mode', '?')} mode)")
     table = [("TASK", "DECISION", "LANE", "STATUS", "AT", "WHY")]
     for row in ordered:
-        why = "; ".join(row.get("reasons") or []) or "; ".join(row.get("notes") or []) or row.get("evidence") or ""
+        why = "; ".join(_texts(row.get("reasons"))) or "; ".join(_texts(row.get("notes"))) or str(row.get("evidence") or "")
         decision = str(row.get("decision") or row.get("event") or "")
         if row.get("event") == "outcome" and row.get("class"):
             decision = f"{decision}:{row['class']}"
@@ -300,6 +371,42 @@ def _gov_status(ctx: Any) -> int:
     for item in table:
         ctx.say("  ".join(cell.ljust(width) for cell, width in zip(item[:5], widths, strict=True)) + "  " + item[5])
     return EXIT_OK
+
+
+@_problems
+def _gov_agreement(ctx: Any) -> int:
+    args = ctx.args
+    now = ctx.services.clock()
+    since = None
+    if args.since:
+        try:
+            since = _since(args.since, now)
+        except ValueError as exc:
+            ctx.complain(f"trefoil: --since: {exc}")
+            return EXIT_USAGE
+    if args.window_min is None or args.window_min <= 0 or (args.tick_s is not None and args.tick_s <= 0):
+        ctx.complain("trefoil: --window-min and --tick-s must be more than 0")
+        return EXIT_USAGE
+    settings = load_governor_settings(ctx.config)
+    client = make_client(ctx.config, settings, run=ctx.services.pueue_run or subprocess.run)
+    tasks = client.status()  # a PueueError is printed by @_problems
+    rows = read_decision_log(ctx.config.state_dir / LOG_FILE)
+    result = agreement.compare(rows, tasks, settings.groups, now, since=since, window_minutes=args.window_min,
+                               tick_seconds=args.tick_s, threshold=settings.takeover_agreement_min)
+    if args.json:
+        ctx.say(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        ctx.say(agreement.render(result))
+    return EXIT_OK if result.ready else EXIT_PROBLEMS
+
+
+def _since(text: str, now: datetime) -> datetime:
+    """An ISO time with an offset, or a span back from now: 90m, 24h, 7d."""
+    value = text.strip().lower()
+    units = {"m": 1, "h": 60, "d": 1440}
+    if value[-1:] in units and value[:-1].replace(".", "", 1).isdigit():
+        return now - timedelta(minutes=float(value[:-1]) * units[value[-1]])
+    return from_iso(text)
 
 
 @_problems
@@ -327,6 +434,8 @@ def _gov_explain(ctx: Any) -> int:
     if governor.model_for is not None and task_profile.effort:
         ctx.say(f"model: {governor.model_for(lane, task_profile.effort)}")
     ctx.say(f"resources: {', '.join(task_profile.resources) or 'none'}; estimate {task_profile.estimate_minutes:g} min")
+    if task_profile.after:
+        ctx.say(f"after: {', '.join(task_profile.after)} (released only once each of these succeeded)")
     for note in task_profile.notes:
         ctx.say(f"profile note: {note}")
     decision = result.decision(task.id)
@@ -699,6 +808,16 @@ def _value(text: str) -> Any:
 
 def _minutes(value: float) -> timedelta:
     return timedelta(minutes=value)
+
+
+def _texts(value: object) -> list[str]:
+    """A log row's reasons or notes as text: a hand-edited or merged log may hold a string,
+    numbers or nothing there."""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value if item is not None and str(item)]
+    return []
 
 
 def _clip(text: str, width: int) -> str:
