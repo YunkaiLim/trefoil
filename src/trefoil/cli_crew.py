@@ -1,11 +1,13 @@
 """Commands for the v1.2 owner requirements (CREW.md): ``version`` and ``reclaim`` (release
 storage), ``channel`` (the crew channel and its phone page). Kept out of ``cli.py`` and
-``cli_gov.py`` to keep them readable. None of these commands talks to the external queue or
+``cli_gov.py`` to keep them readable. ``score`` (evidence, scores and points) and ``feedback``
+(reports between lanes and their verdicts) are here too. None of these commands talks to the external queue or
 touches a process."""
 
 from __future__ import annotations
 
 import functools
+import html
 import json
 import os
 import secrets
@@ -14,10 +16,10 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from trefoil import channel, reclaim
+from trefoil import channel, crewhooks, feedback, reclaim, scoring
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 
-_ERRORS = (reclaim.ReclaimError, channel.ChannelError)
+_ERRORS = (reclaim.ReclaimError, channel.ChannelError, scoring.ScoreError, feedback.FeedbackError)
 TOKEN_ENV = "TREFOIL_CHANNEL_TOKEN"
 
 
@@ -105,6 +107,74 @@ def _register_channel(commands: Any) -> None:
     serve.add_argument("--port", type=int, help="default: [channel] port")
     serve.add_argument("--requests", type=int, metavar="N", help="stop after N requests")
     serve.set_defaults(handler=_channel_serve)
+    _register_score(commands)
+    _register_feedback(commands)
+
+
+def _register_score(commands: Any) -> None:
+    score = commands.add_parser("score", help="scores and points per lane and model, from recorded evidence")
+    actions = score.add_subparsers(dest="score_command", required=True, metavar="ACTION")
+    show = actions.add_parser("board", help="every lane and model: overall score, points, each dimension")
+    show.add_argument("--json", action="store_true")
+    show.set_defaults(handler=_score_board)
+    why = actions.add_parser("why", help="the evidence behind a subject's score, newest first, each with its reason")
+    why.add_argument("subject", metavar="SUBJECT", help="a lane, or lane/model as the board shows it")
+    why.add_argument("--dimension", help="one dimension only")
+    why.add_argument("--limit", type=int, default=20, metavar="N")
+    why.set_defaults(handler=_score_why)
+    rate = actions.add_parser("rate", help="the owner rates a lane's work on one dimension, 0 to 10")
+    rate.add_argument("dimension", metavar="DIMENSION", help="for example creativity, companionship, commanding")
+    rate.add_argument("rating", metavar="RATING", type=float, help="0 (worst) to 10 (best)")
+    rate.add_argument("--lane", required=True)
+    rate.add_argument("--model", default="")
+    rate.add_argument("--task", default="")
+    rate.add_argument("--why", required=True, help="the reason, kept with the rating")
+    rate.set_defaults(handler=_score_rate)
+    usage = actions.add_parser("usage", help="record the tokens a task used, as the lane's own CLI reported them")
+    usage.add_argument("--lane", required=True)
+    usage.add_argument("--tokens", required=True, type=int)
+    usage.add_argument("--model", default="")
+    usage.add_argument("--task", default="")
+    usage.add_argument("--category", default="")
+    kept = usage.add_mutually_exclusive_group()
+    kept.add_argument("--kept", dest="good", action="store_const", const=True, help="the work was kept")
+    kept.add_argument("--not-kept", dest="good", action="store_const", const=False, help="the work was thrown away")
+    usage.set_defaults(handler=_score_usage, good=None)
+
+
+def _register_feedback(commands: Any) -> None:
+    fb = commands.add_parser("feedback", help="reports between lanes about serious mistakes, their verdicts and the counts")
+    actions = fb.add_subparsers(dest="feedback_command", required=True, metavar="ACTION")
+    report = actions.add_parser("report", help="one lane reports a mistake in another lane's work")
+    report.add_argument("claim", metavar="CLAIM", nargs="+", help="what went wrong")
+    report.add_argument("--from", dest="reporter", required=True, metavar="LANE", help="the lane that reports")
+    report.add_argument("--about", dest="subject", required=True, metavar="LANE", help="the lane whose work it is")
+    report.add_argument("--kind", required=True, choices=feedback.KINDS)
+    report.add_argument("--severity", default="major", choices=feedback.SEVERITIES)
+    report.add_argument("--task", default="", help="the task it is about (the queue's id where there is one)")
+    report.add_argument("--model", default="", help="the subject's model, when known")
+    report.add_argument("--evidence", default="", help="where to look: a file, a test, a log line")
+    report.add_argument("--fix", default="", help="what should be done instead")
+    report.set_defaults(handler=_feedback_report)
+    listing = actions.add_parser("list", help="the reports and where each stands")
+    listing.add_argument("--open", action="store_true", help="only those not settled")
+    listing.add_argument("--json", action="store_true")
+    listing.set_defaults(handler=_feedback_list)
+    judge = actions.add_parser("judge", help="give a verdict on a report (a third lane, or the owner)")
+    judge.add_argument("id", metavar="ID")
+    judge.add_argument("verdict", choices=feedback.VERDICTS)
+    judge.add_argument("--by", required=True, metavar="LANE", help="who judges: a lane, or `owner`")
+    judge.add_argument("--why", default="")
+    judge.set_defaults(handler=_feedback_judge)
+    inbox = actions.add_parser("inbox", help="only the reports the owner has to look at, each with the reason")
+    inbox.set_defaults(handler=_feedback_inbox)
+    numbers = actions.add_parser("stats", help="right and wrong reports per reporter, confirmed mistakes per lane")
+    numbers.add_argument("--json", action="store_true")
+    numbers.set_defaults(handler=_feedback_stats)
+    lessons = actions.add_parser("digest", help="a lane's confirmed mistakes with their corrections, for its next brief")
+    lessons.add_argument("lane", metavar="LANE")
+    lessons.add_argument("--limit", type=int, default=10, metavar="N")
+    lessons.set_defaults(handler=_feedback_digest)
 
 
 # -- version ---------------------------------------------------------------------------------------
@@ -247,6 +317,8 @@ def _remove(ctx: Any, settings: reclaim.ReclaimSettings, found: reclaim.Plan, ac
 def _channel_post(ctx: Any) -> int:
     args = ctx.args
     kind = args.kind or ("status" if args.state else "note")
+    if args.lane == channel.OWNER and not _owner_present(ctx, "a post from the owner"):
+        return EXIT_USAGE
     made = channel.post(ctx.config.state_dir, at=ctx.services.clock(), lane=args.lane, kind=kind, state=args.state or "",
                         task=args.task, progress=args.progress, text=" ".join(args.text), to=args.to, re=args.re,
                         by=channel.OWNER if args.lane == channel.OWNER else "")
@@ -283,8 +355,16 @@ def _channel_board(ctx: Any) -> int:
 
 
 def _page(ctx: Any, settings: channel.ChannelSettings) -> str:
-    found = channel.build(ctx.config, ctx.services.clock(), settings)
-    return channel.render_html(found, settings=settings, project=ctx.config.root.name)
+    now = ctx.services.clock()
+    found = channel.build(ctx.config, now, settings)
+    scores = scoring.load_settings(ctx.config)
+    waiting = feedback.needs_owner(feedback.load(ctx.config.state_dir), now, feedback.load_settings(ctx.config))
+    extra = [scoring.render_html_section(crewhooks.score_board(ctx.config, now, scores), scores)]
+    if waiting:
+        extra.append("<h2>Feedback that needs the owner</h2><ul>" + "".join(
+            f"<li>{html.escape(item.claim)}<small>{html.escape(item.reporter)} about {html.escape(item.subject)}, "
+            f"{html.escape(item.severity)}: {html.escape(reason)}</small></li>" for item, reason in waiting) + "</ul>")
+    return channel.render_html(found, settings=settings, project=ctx.config.root.name, extra=extra)
 
 
 @_problems
@@ -359,4 +439,164 @@ def _channel_serve(ctx: Any) -> int:
         pass
     finally:
         server.server_close()
+    return EXIT_OK
+
+
+def _owner_present(ctx: Any, what: str) -> bool:
+    """The owner's voice (a rating, a final verdict, a post as the owner) is taken only from an
+    interactive terminal. It keeps a script or an agent's non-interactive shell from speaking
+    as the owner; it is a speed bump, not a proof of identity."""
+    if ctx.interactive():
+        return True
+    ctx.complain(f"trefoil: {what} is taken only at an interactive terminal")
+    return False
+
+
+# -- score -----------------------------------------------------------------------------------------
+
+
+@_problems
+def _score_board(ctx: Any) -> int:
+    settings = scoring.load_settings(ctx.config)
+    board = crewhooks.score_board(ctx.config, ctx.services.clock(), settings)
+    ctx.say(json.dumps(board.to_dict(), indent=2) if ctx.args.json else scoring.render_text(board, settings))
+    return EXIT_OK
+
+
+@_problems
+def _score_why(ctx: Any) -> int:
+    args = ctx.args
+    settings = scoring.load_settings(ctx.config)
+    evidence, _ = crewhooks.gather(ctx.config, settings)
+    mine = [item for item in evidence if args.subject in (item.subject, item.lane)
+            and (not args.dimension or item.dimension == args.dimension)]
+    if not mine:
+        ctx.say(f"No evidence about {args.subject}" + (f" on {args.dimension}" if args.dimension else "") + " yet.")
+        return EXIT_OK
+    for item in sorted(mine, key=lambda entry: entry.at, reverse=True)[:max(1, args.limit)]:
+        ctx.say(f"{item.at.isoformat(timespec='minutes')} {settings.label(item.dimension)} {item.value * 100:.0f} "
+                f"(weight {item.weight:g}, {item.source or 'unknown source'}): {item.why}")
+    return EXIT_OK
+
+
+@_problems
+def _score_rate(ctx: Any) -> int:
+    args = ctx.args
+    if not 0 <= args.rating <= 10:
+        raise scoring.ScoreError("a rating is a number from 0 to 10")
+    if not _owner_present(ctx, "the owner's rating"):
+        return EXIT_USAGE
+    settings = scoring.load_settings(ctx.config)
+    made = scoring.record(ctx.config.state_dir, at=ctx.services.clock(), lane=args.lane, model=args.model,
+                          dimension=args.dimension, value=args.rating / 10, weight=settings.owner_weight,
+                          source=scoring.OWNER, why=args.why, task=args.task)
+    ctx.say(f"rated {made.subject} {args.rating:g}/10 on {settings.label(made.dimension)}")
+    return EXIT_OK
+
+
+@_problems
+def _score_usage(ctx: Any) -> int:
+    args = ctx.args
+    made = scoring.record_usage(ctx.config.state_dir, at=ctx.services.clock(), lane=args.lane, tokens=args.tokens,
+                                model=args.model, task=args.task, category=args.category, good=args.good)
+    ctx.say(f"recorded {made.tokens} tokens for {made.lane}")
+    return EXIT_OK
+
+
+# -- feedback --------------------------------------------------------------------------------------
+
+
+@_problems
+def _feedback_report(ctx: Any) -> int:
+    args = ctx.args
+    made = feedback.report(ctx.config.state_dir, at=ctx.services.clock(), reporter=args.reporter, subject=args.subject,
+                           kind=args.kind, severity=args.severity, claim=" ".join(args.claim), evidence=args.evidence,
+                           correction=args.fix, task=args.task, subject_model=args.model)
+    ctx.say(f"report {made.id} filed; a lane other than {made.reporter} and {made.subject}, or the owner, judges it: "
+            f"trefoil feedback judge {made.id} valid|invalid|unclear --by LANE --why \"...\"")
+    return EXIT_OK
+
+
+def _report_line(item: feedback.Report) -> str:
+    settled = f" by the {item.settled_by}" if item.settled_by else ""
+    task = f" task {item.task}" if item.task else ""
+    return (f"[{item.id}] {item.status}{settled}: {item.reporter} about {item.subject}{task}, "
+            f"{item.severity} {item.kind.replace('_', ' ')}: {item.claim}")
+
+
+@_problems
+def _feedback_list(ctx: Any) -> int:
+    book = feedback.load(ctx.config.state_dir)
+    reports = [item for item in book.reports if not ctx.args.open or item.status not in ("valid", "invalid")]
+    if ctx.args.json:
+        ctx.say(json.dumps({"reports": [item.to_dict() for item in reports], "unreadable": book.unreadable}, indent=2))
+        return EXIT_OK
+    if not reports:
+        ctx.say("No report" + (" is open." if ctx.args.open else " has been filed."))
+    for item in reports:
+        ctx.say(_report_line(item))
+        for verdict in item.verdicts:
+            ctx.say(f"    {verdict.verdict} by {verdict.by}" + (f": {verdict.why}" if verdict.why else ""))
+    if book.unreadable:
+        ctx.complain(f"trefoil: {book.unreadable} line(s) of {feedback.FEEDBACK_FILE} could not be read and were skipped")
+    return EXIT_OK
+
+
+@_problems
+def _feedback_judge(ctx: Any) -> int:
+    args = ctx.args
+    if args.by == feedback.RECORD:
+        raise feedback.FeedbackError("only the governor's own record gives a verdict as `record`")
+    if args.by == feedback.OWNER and not _owner_present(ctx, "the owner's verdict"):
+        return EXIT_USAGE
+    found = feedback.judge(ctx.config.state_dir, args.id, args.verdict, at=ctx.services.clock(), by=args.by, why=args.why)
+    ctx.say(_report_line(found))
+    return EXIT_OK
+
+
+@_problems
+def _feedback_inbox(ctx: Any) -> int:
+    book = feedback.load(ctx.config.state_dir)
+    waiting = feedback.needs_owner(book, ctx.services.clock(), feedback.load_settings(ctx.config))
+    numbers = feedback.stats(book)
+    if not waiting:
+        ctx.say("Nothing needs you." + (f" {numbers.settled_without_owner} report(s) were settled without you."
+                                        if numbers.settled_without_owner else ""))
+        return EXIT_OK
+    for item, reason in waiting:
+        ctx.say(_report_line(item))
+        ctx.say(f"    why you: {reason}")
+        if item.evidence:
+            ctx.say(f"    look at: {item.evidence}")
+    ctx.say(f"{len(waiting)} report(s) need you; {numbers.settled_without_owner} were settled without you.")
+    return EXIT_OK
+
+
+@_problems
+def _feedback_stats(ctx: Any) -> int:
+    numbers = feedback.stats(feedback.load(ctx.config.state_dir))
+    if ctx.args.json:
+        ctx.say(json.dumps(numbers.to_dict(), indent=2))
+        return EXIT_OK
+    ctx.say(f"{numbers.total} report(s): {numbers.settled_without_owner} settled without the owner, "
+            f"{numbers.settled_by_owner} by the owner, {numbers.open} not settled")
+    for entry in numbers.reporters:
+        reliable = f", reliability {entry.reliability * 100:.0f}%" if entry.reliability is not None else ""
+        ctx.say(f"reporter {entry.lane}: {entry.valid} right, {entry.invalid} wrong, {entry.pending} pending{reliable}")
+    for entry in numbers.subjects:
+        kinds = ", ".join(f"{count} {kind.replace('_', ' ')}" for kind, count in sorted((entry.by_kind or {}).items()))
+        ctx.say(f"about {entry.lane}: {entry.confirmed} confirmed" + (f" ({kinds})" if kinds else "")
+                + f", {entry.cleared} cleared")
+    for entry in numbers.judges:
+        ctx.say(f"judge {entry.lane}: {entry.upheld} upheld, {entry.overturned} overturned")
+    return EXIT_OK
+
+
+@_problems
+def _feedback_digest(ctx: Any) -> int:
+    lines = feedback.digest(feedback.load(ctx.config.state_dir), ctx.args.lane, max(1, ctx.args.limit))
+    if not lines:
+        ctx.say(f"No confirmed mistake is recorded for {ctx.args.lane}.")
+    for line in lines:
+        ctx.say(f"- {line}")
     return EXIT_OK

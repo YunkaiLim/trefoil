@@ -239,3 +239,24 @@ The owner asked for a channel between the AIs and a phone view, to see who is bu
 - **A file, not a service.** Posts are lines in the state directory, written by `trefoil channel post`. No daemon, no account, no third-party chat. Alternative: a real-time bus or a hosted chat room (rejected: a new dependency and a place for data to leave the machine).
 - **The phone page is static and read-only.** Either a file the owner syncs, or a small read-only server that listens on loopback unless told otherwise and then needs a token. Alternatives: a write path from the phone (rejected for now: an unauthenticated write over plain HTTP could put words in the owner's mouth), TLS inside Trefoil (rejected: certificates on a home network are the owner's setup).
 - **The governor posts only finishes.** Releases are read from the decision log, so the tick is unchanged.
+
+## D54. Scores come from recorded evidence and the crew's own baseline, and steer nothing
+
+The owner asked for a points system over dimensions he listed as examples, and required that the algorithm not be rigid but rest on data from real use ([CREW.md](CREW.md) section 3).
+
+- **An evidence ledger with reasons, scored at read time.** Scores are never stored; they are computed from observations each time, so a changed setting or a corrected verdict changes them without a migration. Alternative: keep a running score per lane (rejected: it cannot be explained or recomputed, and "why" was part of the request).
+- **No constant decides a score.** The baseline is the crew's measured average; token cost is relative to this project's median for the same category; old evidence fades; little evidence is pulled toward the baseline; below `min_samples` nothing is shown. Alternative: a fixed rubric of weights and thresholds (rejected: it is what the owner called rigid; it would rank models before any of them had worked).
+- **Dimensions are names in data.** The owner's list ends in "and so on".
+- **Creativity and companionship have no automatic source.** Only the owner's rating feeds them. Having a model grade another model's creativity was rejected as the default: it would produce a number with no production fact behind it.
+- **Scores are shown, not obeyed.** Routing does not read them. Letting scores choose the lane is a behaviour change the owner did not ask for in words; it is P26.
+- **The owner's voice needs a terminal.** A rating, a final feedback verdict and a channel post as `owner` are taken only from an interactive terminal: a speed bump against a lane's non-interactive shell, not a proof of identity.
+
+## D55. Feedback is judged before it counts, and both sides are counted
+
+The owner asked that other models report a model's serious mistakes, that valid and wrong judgments be quantified, and that this reduce unneeded questions to him ([CREW.md](CREW.md) section 4).
+
+- **A report is a claim.** It counts against its subject only after a verdict from the record, a third lane or the owner. Alternative: count every report (rejected: one lane could sink another by reporting, and the owner asked for wrong judgments to be measured too).
+- **The record settles what it can see.** A failure the governor recorded confirms `wrong_result` and `false_claim` reports about that task. A pass confirms nothing and clears nothing.
+- **The owner is the last judge, not the first.** He is asked for disputes, unclear verdicts, the severities he lists, and reports nobody judged in time. The rest is settled in the crew and counted as such.
+- **Reliability, not a raw ratio.** A reporter's precision is shown with a Wilson lower bound so a short record does not read as certainty.
+- **A report never touches a task.** Holding work because of an unjudged report would let one lane stop another.

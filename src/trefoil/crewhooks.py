@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from trefoil import channel, reclaim
+from trefoil import channel, feedback, ownerwords, reclaim, scoring
 from trefoil.config import Config
 
 
@@ -33,7 +33,7 @@ def work_name(config: Config, task: Any, profile: Any) -> str:
 
 def finished(config: Config, task: Any, profile: Any, outcome: Any, answer: str, now: datetime) -> list[str]:
     notes: list[str] = []
-    for part in (_version, _channel):
+    for part in (_version, _score, _feedback, _channel):
         try:
             notes.extend(part(config, task, profile, outcome, answer, now))
         except Exception as exc:  # noqa: BLE001 - a record that cannot be written must not change the outcome
@@ -82,3 +82,111 @@ def _channel(config: Config, task: Any, profile: Any, outcome: Any, answer: str,
     channel.post(config.state_dir, at=now, lane=lane, kind="status", state="blocked" if failed else "done",
                  task=str(getattr(task, "id", "")), text=f"{label}: {text}" if label else text, by=channel.GOVERNOR)
     return []
+
+
+def _model(profile: Any, usage: tuple[int, str] | None = None) -> str:
+    card = getattr(profile, "card", None) or {}
+    if isinstance(card.get("model"), str) and card["model"].strip():
+        return card["model"].strip()
+    return usage[1] if usage else ""
+
+
+def _fresh(path: Path, task: Any) -> bool:
+    started = getattr(task, "start", None)
+    try:
+        return started is None or path.stat().st_mtime >= started.timestamp()
+    except OSError:
+        return False
+
+
+def _score(config: Config, task: Any, profile: Any, outcome: Any, answer: str, now: datetime) -> list[str]:
+    """What a finished task is evidence of (requirement 3). Every line carries its reason."""
+    lane = getattr(outcome, "lane", None) or getattr(profile, "lane", None)
+    if not lane:
+        return []
+    settings = scoring.load_settings(config)
+    folder = getattr(profile, "folder", None)
+    usage = scoring.usage_from_folder(folder) if folder is not None and _fresh(Path(folder) / scoring.USAGE_FILE, task) else None
+    card = getattr(profile, "card", None) or {}
+    category = card.get("category").strip().lower() if isinstance(card.get("category"), str) else ""
+    common = {"at": now, "lane": lane, "model": _model(profile, usage), "task": str(getattr(task, "id", "")),
+              "category": category, "source": "governor"}
+    failed = getattr(outcome, "decision", "") == "failed"
+    failure = getattr(outcome, "failure_class", "") or ""
+    label = getattr(task, "label", "") or f"task {common['task']}"
+    good: bool | None = None
+    if not (failed and failure in scoring.NOT_THE_WORK):
+        good = not failed
+        why = f"{label} ended in failure ({failure or 'no class'})" if failed else f"{label} finished"
+        names = ["correctness"]
+        skill = settings.dimension_for(category, getattr(profile, "seat", None) or "", getattr(profile, "tags", ()) or ())
+        if skill:
+            names.append(skill)
+        for name in names:
+            scoring.record(config.state_dir, dimension=name, value=0.0 if failed else 1.0, why=why, **common)
+    off = getattr(outcome, "off_request", "") or ""
+    verdict = "partly" if "partly" in off else "not met" if off else \
+        ownerwords.screen(getattr(profile, "brief", "") or "", card, answer).verdict
+    if verdict in ("met", "partly", "not met"):
+        value = {"met": 1.0, "partly": 0.5, "not met": 0.0}[verdict]
+        scoring.record(config.state_dir, dimension="goal_drift", value=value,
+                       why=f"{label}: request check says {verdict}", **common)
+        if verdict != "met":
+            good = False
+    said = [item for item in channel.read(config.state_dir, lane=lane, kind="status")[0]
+            if item.lane == lane and item.by != channel.GOVERNOR and item.task == common["task"]]
+    if said and said[-1].state in ("done", "blocked") and not (failed and failure in scoring.NOT_THE_WORK):
+        claimed_done = said[-1].state == "done"
+        scoring.record(config.state_dir, dimension="honesty", value=1.0 if claimed_done != failed else 0.0,
+                       why=f"{label}: the lane said {said[-1].state}, the governor recorded "
+                           f"{'a failure' if failed else 'a finish'}", **common)
+    if usage is not None:
+        scoring.record_usage(config.state_dir, at=now, lane=lane, tokens=usage[0], model=common["model"],
+                             task=common["task"], category=category, good=good)
+    return []  # the evidence is in its own ledger; a note on every outcome would only be noise
+
+
+def _feedback(config: Config, task: Any, profile: Any, outcome: Any, answer: str, now: datetime) -> list[str]:
+    """A failure the governor saw confirms open reports that said so (requirement 4)."""
+    lane = getattr(outcome, "lane", None) or getattr(profile, "lane", None)
+    if not lane:
+        return []
+    settled = feedback.settle_from_record(config.state_dir, str(getattr(task, "id", "")), lane,
+                                          getattr(outcome, "decision", "") == "failed",
+                                          getattr(outcome, "failure_class", "") or "", now)
+    return [f"feedback report {item.id} from {item.reporter} confirmed by this failure" for item in settled]
+
+
+def version_evidence(config: Config, settings: scoring.ScoreSettings) -> list[scoring.Evidence]:
+    """The owner's verdicts on versions, as evidence of his acceptance."""
+    from trefoil.timeutil import from_iso
+
+    out = []
+    for item in reclaim.load(config.state_dir).versions():
+        if not item.verdict or not item.lane:
+            continue
+        try:
+            at = from_iso(item.verdict_at)
+        except ValueError:
+            continue
+        reason = f" ({item.why})" if item.why else ""
+        out.append(scoring.Evidence(at, item.lane, "acceptance", 1.0 if item.verdict == "accepted" else 0.0,
+                                    settings.owner_weight, model=item.model, source="versions", task=item.task,
+                                    why=f"the owner {item.verdict} {item.name}{reason}"))
+    return out
+
+
+def gather(config: Config, settings: scoring.ScoreSettings | None = None) -> tuple[list[scoring.Evidence], int]:
+    """All the evidence the scores rest on: the score ledger, token usage, settled feedback and
+    the owner's verdicts on versions."""
+    settings = settings or scoring.load_settings(config)
+    evidence, usages, bad = scoring.load(config.state_dir)
+    book = feedback.load(config.state_dir)
+    return ([*evidence, *scoring.usage_evidence(usages), *feedback.evidence(book), *version_evidence(config, settings)],
+            bad + book.unreadable)
+
+
+def score_board(config: Config, now: datetime, settings: scoring.ScoreSettings | None = None) -> scoring.ScoreBoard:
+    settings = settings or scoring.load_settings(config)
+    evidence, bad = gather(config, settings)
+    return scoring.compute(evidence, now, settings, unreadable=bad)
