@@ -186,3 +186,19 @@ Running every lane at its top tier is allowed only after the owner confirms it o
 ## D41. One opt-in copy after quota exhaustion
 
 On 2026-12-15 the owner requested automatic continuation after a vendor reset. Each lane defaults to `requeue_on_quota = false`. With opt-in, run mode records the finished task before adding one new `-rq` copy. It waits for the hold to expire unless a configured fallback is available. Copies cannot create another copy. Shadow only records the plan. D35 still holds because the governor adds a new queue entry without modifying the finished original or any running task. If an add times out, inspect the queue before retrying manually to avoid duplicate work.
+
+## D42. The order file owns its rule and fails closed
+
+Three lead decisions on the release order file (GOVERNOR.md 8.9).
+
+- **`unlisted` stays in the order file, next to `order`.** The alternative was a `[governor]` key in `trefoil.toml`. Whoever edits the list owns the rule for what the list leaves out, and the file is read again on every tick while the configuration is not.
+- **A file that exists but cannot be used holds every new release.** The alternative, used before, was a tick note and the usual order. A lead who wrote a list meant to restrict releases; a typo in it must not lift the restriction. One note per episode, not per tick. A missing file still means "no order file": removing the file is how the owner lifts the order. Resumes of paused tasks go on, since the order file never governed them (D35 and section 8.1: they were admitted before).
+- **`unlisted = "hold"` with nothing listed in the queue holds everything.** That is the rule as written; the hold reason says that the file lists nothing that is queued, so the owner sees why nothing moves.
+
+## D43. Where two governor features meet, the safer reading wins
+
+Chosen when the order file, `after` lists, scaled lane caps and danger alerts were merged with quota copies (D41) and idle reports.
+
+- **A quota copy is stashed, not delayed, when an order file is set or the task has an `after` list.** A delayed copy is enqueued by the queue itself at expiry and would start past the order file and the `after` list. Stashed, it waits for the lane hold and is then admitted by the governor like any task. Alternative: keep the delay everywhere and document the gap; rejected because an order file states that the order matters. Cost: the copy starts only while a governor is running, and with `unlisted = "hold"` only once its `-rq` label is listed.
+- **No lane is reported idle while a memory danger line is crossed, or when its scaled cap is reached.** An idle report asks for more work; a danger alert in the same minute says memory is short. Alternative: send both and let the owner weigh them; rejected because the idle report can feed an automatic refill hook. The idle episode starts over when the danger has passed.
+- **A resumed paused task still goes before the order file's first entry.** It was admitted before it was paused (section 8.1), so neither the order nor `unlisted` is asked again.

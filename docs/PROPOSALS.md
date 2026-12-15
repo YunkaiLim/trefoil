@@ -197,7 +197,7 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **Observed.**
 
 - The warm-up projection adds only declared amounts (`ram_mb`, `vram_mb`, or the `gpu-heavy` estimate for a GPU task with none). A task that declares nothing adds nothing while it warms.
-- A pueue task in the `Stashed` state with an `enqueue_at` time is started by pueue itself at that time, so it skips every check. The governor never stashes with a delay, so such a task is the owner's or another tool's.
+- A pueue task in the `Stashed` state with an `enqueue_at` time is started by pueue itself at that time, so it skips every check. The governor adds such a task only as an opt-in quota copy (D41), and not where an order file or an `after` list applies (D43); any other is the owner's or another tool's.
 - A copied hard-limits marker block keeps its bullet lines exempt from the hard-limit search (the fix in this pass only exempts a block whose lines are the generated sentences and bullets). A forged bullet that is itself a limit's text is still read as the block.
 - The governor does not count a paused task against its group's parallel setting. Whether pueue does was not checked; the integration tests could check it against a real daemon.
 
