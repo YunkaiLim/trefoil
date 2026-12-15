@@ -228,6 +228,10 @@ danger_commit_percent = 85          # alert when the commit charge reaches this 
 danger_vram_free_mb = 0             # alert when the GPU with the least free VRAM is below this
 danger_cooldown_minutes = 30        # at most one alert this often while the danger lasts
 danger_top = 5                      # processes listed, largest working set first
+# Acceptance debt (GOVERNOR.md 8.4): finished tasks nobody reviewed. 0 = off.
+debt_minutes = 0                    # a finished task unreviewed for longer than this is listed and reported once
+debt_markers = ["REVIEWED*.md"]     # a file matching one of these in the task folder means "reviewed"
+debt_repos = []                     # ["owner/name"]: their open pull requests go into the owner report (read with gh)
 
 [quick]
 time_box_minutes = 120

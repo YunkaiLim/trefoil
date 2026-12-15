@@ -202,3 +202,14 @@ Chosen when the order file, `after` lists, scaled lane caps and danger alerts we
 - **A quota copy is stashed, not delayed, when an order file is set or the task has an `after` list.** A delayed copy is enqueued by the queue itself at expiry and would start past the order file and the `after` list. Stashed, it waits for the lane hold and is then admitted by the governor like any task. Alternative: keep the delay everywhere and document the gap; rejected because an order file states that the order matters. Cost: the copy starts only while a governor is running, and with `unlisted = "hold"` only once its `-rq` label is listed.
 - **No lane is reported idle while a memory danger line is crossed, or when its scaled cap is reached.** An idle report asks for more work; a danger alert in the same minute says memory is short. Alternative: send both and let the owner weigh them; rejected because the idle report can feed an automatic refill hook. The idle episode starts over when the danger has passed.
 - **A resumed paused task still goes before the order file's first entry.** It was admitted before it was paused (section 8.1), so neither the order nor `unlisted` is asked again.
+
+## D45. Acceptance debt is one row per task, and a marker file is the acceptance
+
+Chosen for issue 26, after finished tasks and open pull requests waited hours for a review while the queue looked healthy.
+
+- **A review marker in the task folder accepts a task; an outcome row can too.** The marker is a file anyone can write without a tool (`REVIEWED*.md` by default, configurable). The row is `event = "outcome"` with `accepted = true` for tools that review. Alternative: a command that records the acceptance. Not built: the issue names the marker and the row, and a command can be added without changing either.
+- **A marker older than the run does not count.** Task folders are used again for rework rounds, and a marker from round 1 must not accept round 2.
+- **One `debt` row per task per episode, and one short hook report per tick.** The issue asks for "one row per episode". Read as one row for the whole backlog, seven tasks that finish one after another would be reported as one task. Read per task, each is reported once, and tasks that cross the line in the same tick share one hook report, as idle lanes do.
+- **Failed tasks count.** A failure nobody read is the same debt as a success nobody read.
+- **Open pull requests are read with `gh`, only for the owner report.** No token is read or stored by Trefoil and no API is called directly; when `gh` cannot answer, the report says so in one line. They stay out of the tick so that a slow network never delays a release by more than the report itself does.
+- **The idle message names the empty queue.** A lane qualifies as idle only when nothing is queued, stashed or paused for it, so the event already meant "refill"; the text now says so (`queue empty, refill needed` instead of `backlog empty`).
