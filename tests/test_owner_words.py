@@ -29,7 +29,7 @@ def pueue(clock):
 
 def brief(words=REQUEST, front="", extra="", goal="Retry uploads."):
     head = f"---\n{front}---\n" if front else ""
-    return f"{head}# Upload retry\n\nOwner's request, verbatim: {words}\n\n## Goal\n{goal}\n{TIME_BOX}\n{extra}"
+    return f"{head}Owner's request, verbatim: {words}\n\n# Upload retry\n\n## Goal\n{goal}\n{TIME_BOX}\n{extra}"
 
 
 def sealed(root, clock, words=REQUEST):
@@ -153,9 +153,9 @@ def test_invalid_routing_settings(table, problem):
     assert any(problem in item for item in caught.value.problems)
 
 
-def test_routing_defaults_keep_the_suggestion():
+def test_routing_defaults_copy_to_the_next_lane():
     policy = routing.policy_from_tables({})
-    assert (policy.reroute, policy.reroute_on, policy.max_reroutes) == ("suggest", ("declined", "punted"), 2)
+    assert (policy.reroute, policy.reroute_on, policy.max_reroutes) == ("copy", ("declined", "punted"), 2)
 
 
 # -- at every release ------------------------------------------------------------------------------
@@ -363,5 +363,9 @@ def test_seal_and_lint_commands(root, clock, tmp_path):
     changed.write_text(brief("Make the upload retry three times, then show the error to the user."), encoding="utf-8")
     code, out, _ = cli("lint", str(changed))
     assert "OW01" in out and "drift" in out
+    late = root / "late.md"
+    late.write_text(f"# Upload retry\n\nOwner's request, verbatim: {REQUEST}\n", encoding="utf-8")
+    code, out, _ = cli("lint", str(late))
+    assert "OW02" in out and "late" in out
     code, _, err = cli("seal")
     assert code != 0 and "--list" in err
