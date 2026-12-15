@@ -147,8 +147,9 @@ Each finished task of a governed group is handled once per mode; `.trefoil/gover
 | Class | What the governor does |
 | --- | --- |
 | `quota` | hold new releases until the vendor reset or local deadline. Run mode persists the hold and can submit one opt-in copy (D41) |
-| `declined`, `punted` | the outcome is recorded for routing and a reroute suggestion (`routing.next_lane`, among lanes a governed group runs) is logged; a hard limit blocks the card in every lane |
-| `limit` | recorded for routing as `limit` (the lane is not asked again for the card) and a note to check the evidence |
+| `declined`, `punted` | the outcome is recorded for routing and a reroute suggestion (`routing.next_lane`, among lanes a governed group runs, never the lane that declined) is logged; with `[routing] reroute = "copy"` one stashed copy goes to that lane (8.12, D50); a hard limit blocks the card in every lane |
+| `limit` | recorded for routing as `limit` (the lane is not asked again for the card) and a note to check the evidence; rerouted like a decline only when `[routing] reroute_on` lists `limit` |
+| `off-request` | a clean run whose result does not meet the owner's request (8.12, D49): recorded for routing as `failed`, and tasks that wait for it stay held |
 | `blocked` | a note for the commander; not recorded for routing (the brief lacked something, not the lane) |
 | `unknown` | counted; the second sighting writes a guard proposal (`trefoil guards proposals`, `trefoil guards accept NAME`) |
 | `lock-timeout`, `transient`, `build-broken`, `time-box`, `content-filter`, `cancelled` | a note saying what to do; dependents of a broken build stay held by their dependency |
@@ -224,9 +225,9 @@ In run mode a configured `[report] hook` receives one short Markdown report for 
 
 - The built-in worker (`trefoil submit` / `trefoil run`) shares reset arithmetic with the governor. Its exhaustion detection still uses lane patterns. Effort, guards, lint, routing and general outcome classification remain outside the worker. It does honour a card's declared slots and locks (`resources`; declared RAM and VRAM amounts are left to the resource-class estimates), puts `owner_authorization` on the first line of the prompt and attaches the `[policy] hard_limits` block.
 - `trefoil gov submit` (adding governed work stashed through `PueueClient.add_stashed`) has no command yet.
-- Rerouting is a suggestion in the log and the report; nothing resubmits a declined task automatically.
+- Rerouting is a suggestion in the log and the report unless `[routing] reroute = "copy"` (8.12); even then only a card declined before any work is copied.
 - The governor does not check quota windows at admission; quota comes in through lane holds after an exhausted run, through the planner's tier and through the candidate order (lanes under less quota pressure first).
-- The governor does not lint briefs at admission; `trefoil quick` lints what it writes and `trefoil lint` checks any brief. The card-level effort check (`effort.fallback_check`) is separate from D41's lane-level quota settings and remains unwired.
+- The governor does not run the full brief lint at admission; `trefoil quick` lints what it writes and `trefoil lint` checks any brief. The owner's words check (8.12), which covers TF04, does run at every new release. The built-in worker does not run it. The card-level effort check (`effort.fallback_check`) is separate from D41's lane-level quota settings and remains unwired.
 
 ### 8.8 Taking over: shadow-versus-actual agreement
 
@@ -350,3 +351,40 @@ After each tick of `gov shadow` or `gov run`, a crossed line writes `alert-<time
 There is at most one alert per `danger_cooldown_minutes` (at most 10080, one week) while the danger lasts, and a new crossing inside that time does not alert again. The time of the last alert is kept in `.trefoil/danger_state.json`, so a restart does not repeat it. The process table is read only when an alert is due.
 
 Commit charge: on Linux `Committed_AS` of `CommitLimit` in `/proc/meminfo`; elsewhere RAM in use plus page file in use, of RAM plus page file, from psutil (close to the Windows commit charge). When it cannot be read, that line is not checked.
+
+### 8.12 The owner's words: sealed, compared at every release, screened at the finish (D49, D50)
+
+A brief handed from one seat or lane to the next carries the owner's request on an `Owner's request, verbatim:` line. Three checks keep those words the owner's, and one setting lets a declined card move on by itself. Code: `trefoil.ownerwords`, `wiring.owner_words_checks`, `FinishedTasks.screen` and `FinishedTasks.reroute`.
+
+**Seal.** `trefoil seal "<the request>"` (or a file) keeps the owner's words in `.trefoil/owner-words.jsonl` with a fingerprint: `sha256:` and 16 hex digits of the text with its whitespace collapsed. Case, punctuation and every word count. `trefoil seal --list` shows them. A seal whose fingerprint does not fit its words is ignored. A brief rendered from a template with `owner_request` names the fingerprint in its front matter (`owner_words: sha256:...`). Sealing is the owner's act: the commander template tells seats to copy the line word for word and never to run `trefoil seal`.
+
+**Compare, at every release.** For each new release (not a resume: a paused task was admitted before) the governor reads the brief's verbatim line, which may run over several lines up to a blank line or a heading, and finds it among the seals:
+
+| Status | When | `[governor] owner_words = "hold"` (default) |
+| --- | --- | --- |
+| `ok` | the line is, word for word, a sealed request (the one the front matter names, when it names one) | released as usual |
+| `drift` | the line differs from the words the front matter names, or from the closest seal (similarity 0.6 or more); the reason quotes the first change | held |
+| `unknown` | the front matter names a fingerprint the owner never sealed | held |
+| `unsealed` | the line matches no seal and none is close; also when nothing is sealed yet | held |
+| `missing` | `origin: owner` (TF04) or an `owner_words` fingerprint, but no verbatim line | held |
+
+A brief with no verbatim line and no owner origin is not checked. `owner_words = "note"` turns a hold into a note and `"off"` skips the check. A held task is released at the next tick after the brief carries the sealed words. `trefoil lint` reports the same result as `OW01`.
+
+**Screen, at the finish.** Every seat template asks for a line `Request check: met`, `partly` or `not met` in the report, with one sentence comparing the result with the owner's words, when the brief carries them. A `REQUEST_CHECK.md` written in the task folder after the run started (a review by another seat) wins over the seat's own line. For a clean run of such a brief, `[governor] request_screen`:
+
+- `hold` (default): `partly` and `not met` make the outcome `failed` with class `off-request`, routing records `failed`, and every task that waits for it (queue dependencies and `after` lists, also once the queue cleaned it away) is held with the verdict as the reason. A report with no verdict is a note.
+- `strict`: a report with no verdict is held too.
+- `note`: the verdict is a note only. `off`: no screen.
+
+The marks are kept in `.trefoil/governor_off_request.json` (run mode). A `REQUEST_CHECK.md` written after the mark that says `Request check: met` lifts it at the next tick; a reused task id lifts it too. The screen reads words a seat or a reviewer wrote. It cannot judge the work itself; `done_when` and the review still do that.
+
+**Reroute a declined card (D50).** `[routing] reroute` is `"suggest"` by default: a decline or punt is recorded and the next lane is named in the outcome note. With `"copy"`, run mode adds one stashed copy of the finished task to a running governed group of that lane, labelled `-rr` (then `-rr2` ...), with the same command and working directory, so the same task folder and brief. It is admitted like any task: guards, the owner's words, the order file (list the `-rr` label there; with `unlisted = "hold"` an unlisted copy stays held). The copy is made only when all of these hold, and otherwise the note says which failed and keeps the suggestion:
+
+- the result is in `[routing] reroute_on` (default `["declined", "punted"]`; `"limit"` may be added);
+- `routing.next_lane` found a lane other than the one that declined: a hard-limit decline is never routed (D39), and lanes that declined, punted or reported a limit on the card before are left out;
+- the decline is not `rule-conflict` (the brief needs the commander, not another lane);
+- the card has fewer than `[routing] max_reroutes` copies (default 2, at most 10), counted from the label;
+- the run changed no file in the task folder other than its answer files, `PREFLIGHT.md`, `DONE.txt`, `EFFORT.txt`, `EFFORT_REASON.txt`, `REQUEST_CHECK.md` and `NEEDS_LEAD.md`: the lane declined before doing any work, so the copy does not start from half-done work.
+
+As with D41, the finished original and every running task are left alone (D35), the seen list is saved before the add, and shadow mode only logs `would reroute`. Changing groups does not rewrite a vendor-specific launcher: turn copies on only where the same command works in the target group.
+
