@@ -63,6 +63,8 @@ The project root is the directory given by `--project`, else `TREFOIL_PROJECT`, 
 | `trefoil.hardware` | M1 | `HardwareBackend` interface; `system` (psutil, `/proc` fallback on Linux), `nvml` (nvidia-ml-py), `nvsmi`, `rocmsmi`, `select` (probe choice), `fake`. See [HARDWARE.md](HARDWARE.md). |
 | `trefoil.adapters` | M1 | `AgentAdapter` interface; CLI adapters for Claude Code, Codex CLI, Gemini CLI; `fake`. |
 | `trefoil.gate` | M1 | Acceptance gate: runs `done_when` checks and returns evidence. |
+| `trefoil.gatebaseline` | v1.1 | The known-failure baseline of the `test_report` check: reads the TOML file, sorts a report's cases against it, renders a starter file. |
+| `trefoil.cli_gate` | v1.1 | The `gate baseline` command. |
 | `trefoil.runner` | M1 | Worker loop: claim, build prompt, run adapter, run gate, record outcome. |
 | `trefoil.outcomes` | M1 | Outcome records per lane, role and task type. |
 | `trefoil.doctor` | M1 | Environment report: hardware readings, agent CLIs found, config and state health. |
