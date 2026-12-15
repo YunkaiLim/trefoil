@@ -17,7 +17,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from trefoil import agreement, brieflint, danger, guards, methods, planner, quick, report, routing, skills
+from trefoil import agreement, brieflint, danger, guards, methods, ownerwords, planner, quick, report, routing, skills
+from trefoil.config import ConfigError
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
@@ -25,8 +26,8 @@ from trefoil.governor import LOG_FILE, RELEASE, SHADOW, Governor, TickResult, lo
 from trefoil.governor import profile as profile_task
 from trefoil.hardware.history import HardwareHistory, RecordingBackend, history_path
 from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError, load_max_hours, parse_until
-from trefoil.seats import SeatError
-from trefoil.timeutil import from_iso, to_iso
+from trefoil.seats import SeatError, split_front_matter
+from trefoil.timeutil import from_iso, to_iso, utcnow
 from trefoil.wiring import build_governor, compose_report, effort_chooser, read_decision_log
 
 REPORT_STATE = "report_state.json"  # when the last report was made, in the state directory
@@ -114,6 +115,12 @@ def register(commands: Any) -> None:
     lint.add_argument("--task-type", help="the task type (default: its front matter)")
     lint.add_argument("--json", action="store_true", help="machine-readable output")
     lint.set_defaults(handler=_lint)
+
+    seal = commands.add_parser("seal", help="seal the owner's request word for word, so every release can check it (D49)")
+    seal.add_argument("request", metavar="REQUEST", nargs="?", help="the owner's words, or a file that holds them")
+    seal.add_argument("--note", default="", help="a short note kept with the seal (where the request came from)")
+    seal.add_argument("--list", action="store_true", help="list the sealed requests")
+    seal.set_defaults(handler=_seal)
 
     owner_report = commands.add_parser("report", help="a short report: finished, held, failed, idle lanes, quota, suggestions")
     owner_report.add_argument("--since", metavar="TIME", help="ISO time with an offset (default: the last report; "
@@ -558,11 +565,64 @@ def _lint(ctx: Any) -> int:
     folder = Path(ctx.args.folder) if ctx.args.folder else ctx.config.root
     issues = brieflint.lint(text, brieflint.listing(folder), ctx.config, seat=ctx.args.seat,
                             task_type=ctx.args.task_type, root=ctx.config.root)
+    issues = [*issues, *_owner_words_issues(text, ctx.config.state_dir), *_handoff_order_issues(text, ctx.config)]
     if ctx.args.json:
         ctx.say(json.dumps([issue.to_dict() for issue in issues], indent=2, ensure_ascii=False))
     else:
         ctx.say(brieflint.render_issues(issues))
     return EXIT_PROBLEMS if brieflint.has_errors(issues) else EXIT_OK
+
+
+def _owner_words_issues(text: str, state_dir: Path) -> list[brieflint.LintIssue]:
+    """OW01: the brief's verbatim owner request against the sealed words, as the governor
+    checks it at every release (D49)."""
+    front, _, _ = split_front_matter(text)
+    seals, problems = ownerwords.load_seals(state_dir)
+    found = ownerwords.check(text, front or {}, seals)
+    issues = [brieflint.LintIssue("OW01", "error", f"{found.status}: {found.reason}")] if found.problem else []
+    issues.extend(brieflint.LintIssue("OW01", "warn", f"seal store: {problem}") for problem in problems)
+    return issues
+
+
+def _handoff_order_issues(text: str, config: Any) -> list[brieflint.LintIssue]:
+    """OW02: the owner's words first, then each ``[governor] analysis_from`` lane's section (D51)."""
+    try:
+        settings = load_governor_settings(config)
+    except ConfigError:
+        settings = None
+    if settings is not None and settings.handoff_order == "off":
+        return []
+    front, _, _ = split_front_matter(text)
+    seat = str((front or {}).get("seat") or "")
+    analysts = settings.analysis_from if settings is not None and seat not in settings.analysis_exempt_seats else ()
+    found = ownerwords.order(text, front or {}, analysts)
+    return [brieflint.LintIssue("OW02", "error", f"{found.status}: {found.reason}")] if found.problem else []
+
+
+@_problems
+def _seal(ctx: Any) -> int:
+    state_dir = ctx.config.state_dir
+    if ctx.args.list:
+        seals, problems = ownerwords.load_seals(state_dir)
+        if not seals:
+            ctx.say("No owner request is sealed yet.")
+        for item in seals:
+            note = f" ({item.note})" if item.note else ""
+            ctx.say(f"{item.id}  {item.at}{note}\n  {ownerwords.normalize(item.text)}")
+        for problem in problems:
+            ctx.complain(f"trefoil: {problem}")
+        return EXIT_PROBLEMS if problems else EXIT_OK
+    if not ctx.args.request:
+        ctx.complain("trefoil: give the owner's request (or a file that holds it), or --list")
+        return EXIT_USAGE
+    try:
+        sealed, added = ownerwords.seal(state_dir, _text_or_file(ctx.args.request), at=utcnow(), note=ctx.args.note)
+    except ValueError as exc:
+        ctx.complain(f"trefoil: {exc}")
+        return EXIT_USAGE
+    ctx.say(f"{'sealed' if added else 'already sealed'} {sealed.id}")
+    ctx.say(f"put it on the brief as: Owner's request, verbatim: {ownerwords.normalize(sealed.text)}")
+    return EXIT_OK
 
 
 # -- report ------------------------------------------------------------------------------------

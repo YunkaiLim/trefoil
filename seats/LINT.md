@@ -58,6 +58,8 @@ Rules whose id starts with BL follow the prompting research cited below. Rules w
 | TF05 | warn | Reference images are tagged as inspiration or as spec to copy. | References meant as inspiration were copied as a specification. |
 | TF06 | warn | Conditional skips and fallbacks ("if X, skip Y") cite the decision they come from. It uses the same detection as the `unsourced-conditional-rules` guard. | Skip rules nobody had decided were used to skip required steps. |
 | TF07 | error | No `{placeholder}` is left unfilled. | A template field that was never filled reaches the model as literal braces. |
+| OW01 | error | The brief's `Owner's request, verbatim:` line matches, word for word, a request the owner sealed with `trefoil seal` (and the one its `owner_words` front matter names). `trefoil lint` reports it; the governor runs the same check before every release (GOVERNOR.md 8.12). | TF04 only shows that the line is there; a reworded line looked just as verbatim. |
+| OW02 | error | The `Owner's request, verbatim:` line is the first thing in the brief (only the owner's `Owner authorization:` line may stand above it), followed right away by one `## Analysis from <lane>` section, with text, for each lane in `[governor] analysis_from`. The governor checks the same at every release (GOVERNOR.md 8.13). | A lane that reads the owner's words below someone else's summary, or without the agreed breakdown, does not produce the same result as the next lane. |
 
 ## Rules left to review
 
