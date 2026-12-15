@@ -45,7 +45,7 @@ def test_a_quota_copy_is_stashed_not_delayed_while_an_order_file_is_in_use(root,
     # the copy waits for the lane hold like any task, then goes at its place in the file
     queue.add(3, label="job-rq", folder=name, root=root)
     held = gov.tick("run")
-    assert held.released == () and any("is held until" in reason for reason in held.decision(3).reasons)
+    assert held.released == () and any("is out of quota until" in reason for reason in held.decision(3).reasons)
     clock.advance(minutes=38)
     assert gov.tick("run").released == (3,)
 
