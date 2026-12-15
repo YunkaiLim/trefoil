@@ -13,10 +13,11 @@ import subprocess
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from trefoil import procs
+from trefoil import gatebaseline, procs
 from trefoil.cards import Check
 from trefoil.gitutil import changed_paths
 
@@ -36,6 +37,7 @@ class GateContext:
     root: Path  # relative paths in checks resolve against this
     start_commit: str | None = None  # git HEAD when the job started
     state_dir: Path | None = None
+    today: date | None = None  # for the age of baseline entries; None: the current UTC date
 
 
 @dataclass(frozen=True)
@@ -138,19 +140,29 @@ def _test_report(spec: dict[str, Any], ctx: GateContext) -> tuple[bool, str]:
         root = ElementTree.parse(path).getroot()
     except ElementTree.ParseError as exc:
         return False, f"not a readable JUnit XML report: {exc}"
-    passed = failed = skipped = 0
-    for case in root.iter("testcase"):
-        outcomes = {child.tag for child in case}
-        if outcomes & {"failure", "error"}:
-            failed += 1
-        elif "skipped" in outcomes:
-            skipped += 1
-        else:
-            passed += 1
-    detail = f"{passed} passed, {failed} failed, {skipped} skipped"
-    if failed:
+    found = gatebaseline.cases(root)
+    if not found:
+        return False, "the report has no test cases"  # an empty report is never evidence, with or without a baseline
+    if not spec.get("baseline"):
+        passed = sum(case.outcome == gatebaseline.PASSED for case in found)
+        skipped = sum(case.outcome == gatebaseline.SKIPPED for case in found)
+        failed = len(found) - passed - skipped
+        detail = f"{passed} passed, {failed} failed, {skipped} skipped"
+        if failed:
+            return False, detail
+        if passed < spec["min_passed"]:
+            return False, f"{detail}; needs at least {spec['min_passed']} passed"
+        return True, detail
+    today = ctx.today or datetime.now(timezone.utc).date()
+    try:
+        known = gatebaseline.load(_resolve(spec["baseline"], ctx), today)
+    except gatebaseline.BaselineError as exc:  # a baseline that cannot be read covers nothing
+        return False, f"baseline {spec['baseline']} cannot be used: " + "; ".join(exc.problems)
+    result = gatebaseline.compare(found, known, today, spec.get("stale_days", gatebaseline.DEFAULT_STALE_DAYS))
+    detail = result.detail()
+    if not result.ok:
         return False, detail
-    if passed < spec["min_passed"]:
+    if result.passed < spec["min_passed"]:
         return False, f"{detail}; needs at least {spec['min_passed']} passed"
     return True, detail
 
