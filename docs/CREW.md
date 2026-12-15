@@ -51,3 +51,46 @@ trash_days = 7
 6. One failed removal (a file in use) is reported and the rest goes on; the exit code is 1.
 
 **Not built.** No removal by age or size alone; no automatic verdict (the request screen of section 8.12 of [GOVERNOR.md](GOVERNOR.md) informs the owner, it does not accept for him); nothing outside the machine (cloud copies, remote caches).
+
+## 2. The crew channel and the phone page
+
+**What the owner asked.** A channel where the AIs talk, and a phone view, so that what each AI is busy with and how far it is can be seen, and so that they can supervise each other.
+
+**Posts.** `.trefoil/channel.jsonl`, one post per line: `id`, `at`, `lane`, `kind` (`status`, `note`, `ask`, `answer`, `flag`), and for a status a `state` (`busy`, `idle`, `blocked`, `waiting`, `done`), an optional `task` and `progress` (0 to 100). An ask, an answer or a flag can name the lane it is `to` and the post it is about (`re`). Text is one line of at most 500 characters, and anything that looks like a secret is redacted before it is written, because the channel is read on other screens.
+
+**Who posts.**
+
+- A lane, from its own shell: `trefoil channel post --lane codex --state busy --task 12 --progress 40 "building the importer"`. To make this a habit, add one line to a seat's rules, for example: "Post your status with `trefoil channel post` when you start, when you are blocked, and when you finish."
+- The governor, on its own: when a governed task ends it posts what it saw (`by: governor`, state `done` or `blocked`). `[channel] auto_post = false` turns that off.
+- The owner: `trefoil channel post --lane owner --kind answer --re ID "..."`.
+
+**Mutual supervision: the board.** `trefoil channel board` sets, lane by lane, what the lane said next to what the governor's decision log recorded (tasks released to it, how they ended), and prints a `CHECK` line wherever the two differ:
+
+- the lane says a task is done, the governor recorded it as failed, or the queue has not ended it;
+- the lane says it is busy on a task that already ended;
+- the lane says it is idle while a task released to it has no recorded end;
+- a busy lane has said nothing for longer than `stale_minutes`, or a running lane never posted.
+
+A lane's own claim never overwrites the record, and the record never overwrites the claim: both are shown. Any lane can raise a `flag` about another lane's post; flags and asks stay on the board until a post answers them (`--re ID`). A flag is a quick marker; the feedback reports of section 4 are the record that is judged and counted.
+
+**The phone page.** One self-contained HTML page: no script, nothing fetched, one column, light and dark, every value escaped. It shows each lane's state, task, progress bar and checks, the open asks, and the recent posts. It reloads itself every `refresh_seconds` (0 turns that off). Two ways to get it onto a phone, both built:
+
+| Route | Command | What it needs |
+| --- | --- | --- |
+| A file | `trefoil channel html FILE [--watch S]` | a folder the owner already syncs to the phone; no listener on the machine |
+| A local server | `trefoil channel serve [--host H] [--port P]` | the phone on the same network |
+
+`serve` answers `GET /` (the page) and `GET /board.json`, and nothing else: no writes, no files. By default it listens on `127.0.0.1` only. With another `--host` it needs a token of 16 characters or more in the address (`?t=...`); one is generated at start and printed on the owner's terminal, or taken from `TREFOIL_CHANNEL_TOKEN`. The page is plain HTTP, so that route belongs on a network the owner trusts. Reaching it from outside the home network (a tunnel, a VPN) is the owner's setup, not Trefoil's.
+
+**Settings.**
+
+```toml
+[channel]
+stale_minutes = 30
+page_posts = 40
+refresh_seconds = 30
+auto_post = true
+port = 8737
+```
+
+**Not built.** Push notifications; a native app; posting from the phone (the page is read-only); a post when the governor releases a task (the board reads releases from the decision log instead, so nothing in the tick changed); MCP tools for the channel.

@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from trefoil import reclaim
+from trefoil import channel, reclaim
 from trefoil.config import Config
 
 
@@ -33,7 +33,7 @@ def work_name(config: Config, task: Any, profile: Any) -> str:
 
 def finished(config: Config, task: Any, profile: Any, outcome: Any, answer: str, now: datetime) -> list[str]:
     notes: list[str] = []
-    for part in (_version,):
+    for part in (_version, _channel):
         try:
             notes.extend(part(config, task, profile, outcome, answer, now))
         except Exception as exc:  # noqa: BLE001 - a record that cannot be written must not change the outcome
@@ -67,3 +67,18 @@ def _version(config: Config, task: Any, profile: Any, outcome: Any, answer: str,
         return [f"{reclaim.OUTPUTS_FILE} not recorded as a version: {exc.problems[0]}"]
     return [f"recorded as {version.name} ({len(version.paths)} path{'s' if len(version.paths) != 1 else ''}); "
             f"the owner accepts or rejects it with `trefoil version accept|reject`"]
+
+
+def _channel(config: Config, task: Any, profile: Any, outcome: Any, answer: str, now: datetime) -> list[str]:
+    """The governor says on the channel what it saw end, next to whatever the lane said itself
+    (requirement 2). Its posts are marked ``by: governor``."""
+    lane = getattr(outcome, "lane", None) or getattr(profile, "lane", None)
+    if not lane or not channel.load_settings(config).auto_post:
+        return []
+    failed = getattr(outcome, "decision", "") == "failed"
+    failure = getattr(outcome, "failure_class", "") or ""
+    label = getattr(task, "label", "") or ""
+    text = (f"failed ({failure})" if failure else "failed") if failed else "finished"
+    channel.post(config.state_dir, at=now, lane=lane, kind="status", state="blocked" if failed else "done",
+                 task=str(getattr(task, "id", "")), text=f"{label}: {text}" if label else text, by=channel.GOVERNOR)
+    return []

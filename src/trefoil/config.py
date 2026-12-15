@@ -286,7 +286,7 @@ _EXTENSION_TABLES = {
     "hygiene", "map", "crystallizer", "canary",
     "governor", "resources", "effort", "guards", "seats", "policy", "routing", "report", "methods", "skills", "quick",
     "power",
-    "reclaim",  # the v1.2 owner requirements (CREW.md)
+    "reclaim", "channel",  # the v1.2 owner requirements (CREW.md)
 }
 
 
