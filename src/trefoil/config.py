@@ -108,6 +108,7 @@ class Lane:
     requeue_on_quota: bool = False
     fallback_lanes: tuple[str, ...] = ()
     scale: LaneScale | None = None  # [lanes.X.scale]: caps that follow free memory (trefoil.scale)
+    gpu_lock: str = ""  # the file a task of this lane keeps while it uses the GPU (governor mode, GOVERNOR.md 8.13)
 
 
 @dataclass(frozen=True)
@@ -338,7 +339,7 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
     for key in raw:
         if key not in {"adapter", "role", "model", "command", "quota", "permission_mode", "sandbox", "extra_args", "exhaustion_patterns", "cooldown_minutes",
                         "max_parallel", "enabled", "requires_approval", "account", "cost_weight",
-                        "requeue_on_quota", "fallback_lanes", "scale"}:
+                        "requeue_on_quota", "fallback_lanes", "scale", "gpu_lock"}:
             problems.append(f"{where} unknown key {key!r}")
     adapter = raw.get("adapter", name if name in BUILTIN_LANES else None)
     if adapter not in ADAPTER_KINDS:
@@ -382,6 +383,10 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
         for arg in [*command, *extra]:
             if arg.split("=")[0] in ("--model", "-m", "--max-turns"):
                 problems.append(f"{where} set model on the lane and max_turns on the card instead of {arg}")
+    gpu_lock = raw.get("gpu_lock", "")
+    if not isinstance(gpu_lock, str) or ("gpu_lock" in raw and not gpu_lock.strip()):
+        problems.append(f"{where} gpu_lock must be a path")
+        gpu_lock = ""
     quota = None
     if "quota" in raw:
         quota = _quota_from(raw["quota"], f"[lanes.{name}.quota]", problems)
@@ -395,7 +400,7 @@ def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane |
                 extra_args=tuple(extra), exhaustion_patterns=tuple(patterns), cooldown_minutes=cooldown,
                 requeue_on_quota=raw.get("requeue_on_quota", False), fallback_lanes=tuple(fallbacks),
                 account=account, cost_weight=weight, max_parallel=cap, enabled=raw.get("enabled", True), requires_approval=raw.get("requires_approval", False),
-                scale=scale)
+                scale=scale, gpu_lock=gpu_lock.strip())
 
 
 def _quota_from(raw: Any, where: str, problems: list[str]) -> QuotaWindow | None:

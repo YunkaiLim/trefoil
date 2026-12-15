@@ -33,7 +33,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from trefoil import failures, planner, preflight, routing
+from trefoil import diskwatch, failures, planner, preflight, routing
 from trefoil.config import Config
 from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask
@@ -794,10 +794,13 @@ def compose_report(
     power: FullPower | None = None,
     lane_holds: Mapping[str, datetime] | None = None,
     notes: Iterable[str] = (),
+    drives: Sequence[diskwatch.Drive] = (),
 ) -> Report:
-    """``report.build_report`` over the governor's records, plus a "Modes" section: full
-    power, dated effort caps with their end, and lane holds. Pure apart from reading the
-    full power state."""
+    """``report.build_report`` over the governor's records, plus a "Disk" section (free space
+    per drive in ``drives``, and the task folders that grew, from the ``event: disk`` rows)
+    and a "Modes" section: full power, dated effort caps with their end, and lane holds.
+    Pure apart from reading the full power state."""
+    rows = list(rows)
     settings = settings or load_governor_settings(config)
     report_settings = report_settings or ReportSettings()
     rules = rules or EffortRules()
@@ -819,11 +822,19 @@ def compose_report(
         if until > now:
             modes.append(f"lane {lane} holds new starts until {to_iso(until)}")
     extra = [note for note in notes if note]
-    lines = [base.markdown.rstrip("\n"), "", "## Modes", "", *(f"- {item}" for item in modes)]
+    running = {task.id: to_iso(task.start) if task.start else "" for task in tasks if task.status == RUNNING}
+    growers = diskwatch.growth(diskwatch.samples_from_rows(rows), running, now,
+                               diskwatch.window_minutes(settings.disk.sample_minutes))
+    lines = [base.markdown.rstrip("\n")]
+    disk_lines = diskwatch.render(drives, growers, settings.disk.warn_gb_per_hour)
+    if disk_lines:
+        lines += ["", *disk_lines]
+    lines += ["", "## Modes", "", *(f"- {item}" for item in modes)]
     if extra:
         lines += ["", "## Notes", "", *(f"- {item}" for item in extra)]
     data = dict(base.data)
     data["modes"] = modes
+    data["disk"] = {"drives": [drive.to_dict() for drive in drives], "growers": [item.to_dict() for item in growers]}
     data["notes"] = list(data.get("notes", [])) + extra
     return Report("\n".join(lines) + "\n", MappingProxyType(data))
 
