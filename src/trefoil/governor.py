@@ -30,7 +30,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from trefoil import danger, ordering, ownerwords, report, routing
+from trefoil import danger, ordering, ownerwords, report, research, routing
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
 from trefoil.config import STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
@@ -123,6 +123,10 @@ class GovernorSettings:
     order_file: str = ""  # TOML or JSON list of task ids or card ids released first, relative to the project root
     owner_words: str = "hold"  # hold | note | off: the brief's verbatim owner request against the seals (D49)
     request_screen: str = "hold"  # strict | hold | note | off: a result's "Request check" against the request (D49)
+    handoff_order: str = "hold"  # hold | note | off: the owner's words first, then each analyst's section (D51)
+    analysis_from: tuple[str, ...] = ()  # lanes whose "## Analysis from <lane>" must follow the owner's words
+    analysis_exempt_seats: tuple[str, ...] = ("commander",)  # seats that write the analysis, so need none yet
+    research: research.ResearchSettings = field(default_factory=research.ResearchSettings)  # [governor.research]
 
 
 def governor_settings_from_table(
@@ -161,7 +165,7 @@ def governor_settings_from_table(
     problems: list[str] = []
     known = {"groups", "folder_pattern", "brief_files", "infer", "warmup_seconds", "stash_held_queued", "paused_by_governor",
              "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel",
-             "owner_words", "request_screen",
+             "owner_words", "request_screen", "handoff_order", "analysis_from", "analysis_exempt_seats", "research",
              "takeover_agreement_min", "order_file"}
     for key in table:
         if key not in known:
@@ -257,6 +261,23 @@ def governor_settings_from_table(
     if request_screen not in ownerwords.SCREEN_MODES:
         problems.append(f"[governor] request_screen must be one of: {', '.join(ownerwords.SCREEN_MODES)}")
         request_screen = "hold"
+    handoff_order = table.get("handoff_order", "hold")
+    if handoff_order not in ownerwords.CHECK_MODES:
+        problems.append(f"[governor] handoff_order must be one of: {', '.join(ownerwords.CHECK_MODES)}")
+        handoff_order = "hold"
+    analysis_from = table.get("analysis_from", [])
+    if not isinstance(analysis_from, list) or not all(isinstance(item, str) and item.strip() for item in analysis_from):
+        problems.append("[governor] analysis_from must be a list of lane names")
+        analysis_from = []
+    for lane in analysis_from:
+        if config.lane(lane.strip()) is None:
+            problems.append(f"[governor] analysis_from names an unknown lane {lane!r}")
+    exempt = table.get("analysis_exempt_seats", ["commander"])
+    if not isinstance(exempt, list) or not all(isinstance(item, str) and item.strip() in SEATS for item in exempt):
+        problems.append(f"[governor] analysis_exempt_seats must be a list of seats ({', '.join(SEATS)})")
+        exempt = ["commander"]
+    research_settings = research.research_from_table(table.get("research"), tuple(config.lanes), groups, config.root,
+                                                     problems)
 
     if problems:
         raise ConfigError(problems)
@@ -279,6 +300,10 @@ def governor_settings_from_table(
         order_file=order_file.strip(),
         owner_words=owner_words,
         request_screen=request_screen,
+        handoff_order=handoff_order,
+        analysis_from=tuple(dict.fromkeys(item.strip() for item in analysis_from)),
+        analysis_exempt_seats=tuple(dict.fromkeys(item.strip() for item in exempt)),
+        research=research_settings,
     )
 
 
@@ -862,6 +887,8 @@ class Governor:
         self._succeeded: dict[str, str] | None = None  # task id -> end time of tasks seen ending with success
         self.off_request_path = self.log_path.parent / OFF_REQUEST_FILE
         self._off_request: dict[str, dict[str, str]] | None = None  # task id -> {end, why, at}
+        self.research_path = self.log_path.parent / research.STATE_FILE
+        self._research_state: dict[str, dict[str, Any]] | None = None  # task folder -> its research record (D51)
         self.scale_path = self.log_path.parent / SCALE_FILE
         self._scale_caps: dict[str, dict[str, int]] | None = None  # mode -> lane -> current scaled cap
         self._memory: deque[dict[str, Any]] = deque(maxlen=config.hardware.cpu_samples)  # with "at": the time read
@@ -989,6 +1016,7 @@ class Governor:
         for task in candidates:
             if task.status == PAUSED:
                 tick.waiting_resume.setdefault(profiles[task.id].lane or "", []).append(task.id)
+        tick.research = self._research(candidates, profiles, by_id, groups, mode, now, actions, errors, notes)
         decisions: list[Decision] = []
         taken: dict[int, bool] = {}
         for task in candidates:
@@ -1176,8 +1204,16 @@ class Governor:
                                        else f"needs {needed or 'an approval file'} in the task folder: {reason}")
             else:
                 guard_holds.append(f"a guard returned the unknown action {action!r}: {reason}")
+        research_hit = tick.research.get(task.id) if not paused else None
+        if research_hit is not None and research_hit[0] == "hold":
+            # it waits for its research first; the guards run again on the brief that carries it,
+            # so a refusal stands then (a running research task in the same folder is one, too)
+            notes.extend(f"after the research: {reason}" for reason in refusals)
+            return replace(base, action=HOLD, reasons=(research_hit[1], *guard_holds), notes=tuple(notes))
         if refusals:
             return replace(base, reasons=tuple(refusals), notes=tuple(notes))
+        if research_hit is not None:
+            notes.append(research_hit[1])
 
         reasons: list[str] = []
         slot_counts: list[str] = []  # the reasons a free lane or group slot would clear
@@ -1565,6 +1601,166 @@ class Governor:
         actions.append(f"add {new_id} in {group} for task {task.id}")
         self._submitted_lanes.add(lane_name)
         return f"rerouted {plan} (new task {new_id})"
+
+    # -- research before a run (D51) ---------------------------------------------------------
+
+    def _load_research(self) -> dict[str, dict[str, Any]]:
+        if self._research_state is None:
+            data = _read_json(self.research_path)
+            raw = data.get("research") if isinstance(data, Mapping) else None
+            self._research_state = ({str(k): dict(v) for k, v in raw.items() if isinstance(v, Mapping)}
+                                    if isinstance(raw, Mapping) else {})
+        return self._research_state
+
+    def _research(self, candidates: Sequence[ExternalTask], profiles: Mapping[int, TaskProfile],
+                  by_id: Mapping[int, ExternalTask], groups: Mapping[str, GroupState], mode: str, now: datetime,
+                  actions: list[str], errors: list[str], notes: list[str]) -> dict[int, tuple[str, str]]:
+        """``task id -> (hold | note, why)`` for the research step of ``[governor.research]``.
+
+        Each new task in a governed group waits until a research task has run for its brief:
+        the governor adds one, stashed, in a group of the research lane (run mode), and once
+        it has written ``RESEARCH.md`` puts that report into the brief (``attach``) and holds
+        the task for one more tick, so every admission check reads the brief as it now
+        stands. A changed brief is researched again; the research block itself does not count
+        as a change. Paused tasks and research tasks themselves (``-rs``) are left out.
+        Nothing running is touched: a research task is a new queue entry."""
+        settings = self.settings.research
+        if not settings.enabled:
+            return {}
+        state = self._load_research()
+        out: dict[int, tuple[str, str]] = {}
+        changed = False
+        kind = "hold" if settings.mode == "hold" else "note"
+        for task in candidates:
+            if task.status == PAUSED or research.is_research_label(task.label):
+                continue
+            profile = profiles.get(task.id)
+            if profile is None or profile.lane is None:
+                continue
+            if profile.folder is None or not profile.brief_file:
+                out[task.id] = ("note", "research skipped: the task has no folder with a brief to research for")
+                continue
+            brief_path = profile.folder / profile.brief_file
+            try:
+                text = brief_path.read_text(encoding="utf-8")
+            except OSError as exc:
+                out[task.id] = (kind, f"research: cannot read {profile.brief_file}: {exc}")
+                continue
+            key = str(profile.folder)
+            fp = research.brief_fingerprint(text)
+            record = state.get(key)
+            same = record is not None and record.get("fp") == fp
+            if same and record.get("status") == "done":
+                continue
+            if same and record.get("status") in ("pending", "failed"):
+                found, why = self._research_outcome(record, by_id, profile.folder)
+                if found == "running":
+                    out[task.id] = (kind, f"waiting for research task {record.get('task')} ({settings.lane}) to look "
+                                          f"for reusable work and missed points before this task runs")
+                    continue
+                if found == "done":
+                    if mode != RUN:
+                        out[task.id] = (kind, f"research task {record.get('task')} wrote {research.REPORT_FILE}; "
+                                              f"shadow mode: it is not put into the brief")
+                        continue
+                    note = self._attach_research(brief_path, text, profile.folder, errors)
+                    record.update(status="done", done=to_iso(now))
+                    changed = True
+                    out[task.id] = (kind, f"research from {settings.lane} {note}; the task is released at the next "
+                                          f"tick, once every check has read the brief as it now stands")
+                    continue
+                if record.get("status") != "failed" or record.get("why") != why:
+                    record.update(status="failed", why=why)
+                    changed = True
+            attempts = int(record.get("attempts", 0)) if same else 0
+            if same and record.get("status") == "failed" and attempts >= settings.attempts:
+                why = f"research failed {attempts} time{'s' if attempts != 1 else ''} ({record.get('why')})"
+                if settings.on_failure == "hold":
+                    out[task.id] = (kind, f"{why}; write {research.REPORT_FILE} in the task folder by hand to go on, "
+                                          f"or set [governor.research] on_failure = \"release\"")
+                else:
+                    out[task.id] = ("note", f"{why}; released without it ([governor.research] on_failure = \"release\")")
+                continue
+            action, why, new_id, label = self._submit_research(task, profile.folder, brief_path, text, groups, mode,
+                                                                actions, errors)
+            if new_id is not None:
+                state[key] = {"fp": fp, "task": new_id, "label": label, "status": "pending", "attempts": attempts + 1,
+                              "at": to_iso(now)}
+                changed = True
+            out[task.id] = (kind if action == "hold" else "note", why)
+        if changed and mode == RUN and self.record:
+            if not self._save_json(self.research_path, {"research": state}):
+                errors.append(f"cannot save {research.STATE_FILE}; a research task may be added again")
+        return out
+
+    def _research_outcome(self, record: Mapping[str, Any], by_id: Mapping[int, ExternalTask],
+                          folder: Path) -> tuple[str, str]:
+        """``("running" | "done" | "failed", why)`` for a research record: done once a
+        ``RESEARCH.md`` newer than the request is in the folder, whoever wrote it."""
+        since = from_iso(str(record.get("at") or ""))
+        report_path = folder / research.REPORT_FILE
+        try:
+            fresh = report_path.is_file() and (since is None or report_path.stat().st_mtime >= since.timestamp() - 1)
+        except OSError:
+            fresh = False
+        task = by_id.get(int(record.get("task") or -1)) if str(record.get("task") or "").isdigit() else None
+        label = str(record.get("label") or "")
+        copies = [item for item in by_id.values() if label and item.label and item.label.startswith(label)
+                  and research.is_research_label(item.label) and item.status != DONE]
+        if (task is not None and task.status != DONE) or copies:
+            return "running", ""
+        if fresh:
+            return "done", ""
+        if task is None:
+            return "failed", f"task {record.get('task')} left the queue without writing {research.REPORT_FILE}"
+        if task.succeeded:
+            return "failed", f"task {task.id} ended without writing {research.REPORT_FILE}"
+        return "failed", f"task {task.id} ended {task.result or 'unsuccessfully'}"
+
+    def _attach_research(self, brief_path: Path, text: str, folder: Path, errors: list[str]) -> str:
+        settings = self.settings.research
+        if not settings.attach:
+            return f"is in {research.REPORT_FILE} ([governor.research] attach = false)"
+        try:
+            found = (folder / research.REPORT_FILE).read_text(encoding="utf-8")
+            brief_path.write_text(research.attach(text, settings.lane, found, settings.max_chars), encoding="utf-8")
+        except OSError as exc:
+            errors.append(f"cannot put {research.REPORT_FILE} into {brief_path.name}: {exc}")
+            return f"is in {research.REPORT_FILE} (it could not be put into the brief: {exc})"
+        return f"was put into {brief_path.name}, after the owner's words and the analysis"
+
+    def _submit_research(self, task: ExternalTask, folder: Path, brief_path: Path, text: str,
+                         groups: Mapping[str, GroupState], mode: str, actions: list[str],
+                         errors: list[str]) -> tuple[str, str, int | None, str]:
+        """``(hold | note, why, new task id, label)``; the id is ``None`` when nothing was added."""
+        settings = self.settings.research
+        names = [settings.group] if settings.group else [name for name, lane in self.settings.groups.items()
+                                                          if lane == settings.lane]
+        group = next((name for name in names if name in groups and groups[name].status == RUNNING), None)
+        if group is None:
+            return "hold", f"research: no running queue group of lane {settings.lane} to add the research task to", None, ""
+        label = research.research_label(task.label or str(task.id))
+        request_path = folder / research.REQUEST_FILE
+        report_path = folder / research.REPORT_FILE
+        command = research.fill_command(settings.command, {
+            "task_dir": str(folder), "brief": str(brief_path), "request": str(request_path),
+            "report": str(report_path), "log_dirs": list(settings.log_dirs)})
+        plan = f"{label} in group {group} (lane {settings.lane})"
+        if mode != RUN:
+            return "hold", f"waiting for research: would add {plan} to read the owner's log folders first", None, label
+        try:
+            request_path.write_text(research.request_text(ownerwords.quoted_request(text), brief_path,
+                                                          settings.log_dirs, report_path, settings.lane),
+                                    encoding="utf-8")
+            new_id = self.client.add_stashed(command, group, label, working_directory=task.path or str(folder),
+                                             delay_seconds=None)
+        except Exception as exc:  # noqa: BLE001 - the task waits; the owner reads why
+            errors.append(f"cannot add the research task for task {task.id}: {exc}")
+            return "hold", f"research: the research task could not be added ({exc})", None, label
+        actions.append(f"add {new_id} in {group} to research for task {task.id}")
+        self._submitted_lanes.add(settings.lane)
+        return "hold", (f"waiting for research: added task {new_id} ({plan}), which reads the owner's log folders for "
+                        f"reusable work and missed points before this task runs"), new_id, label
 
     def _load_off_request(self) -> dict[str, dict[str, str]]:
         if self._off_request is None:
@@ -2068,6 +2264,7 @@ class _TickState:
         self.scale_caps: Mapping[str, int] = {}  # lane -> cap its [lanes.X.scale] bands set this tick
         self.started_ids: list[int] = []  # released in this pass (both modes)
         self.waiting_resume: dict[str, list[int]] = {}  # lane -> paused tasks to resume before any new release
+        self.research: dict[int, tuple[str, str]] = {}  # task id -> ("hold" | "note", why), the research step (D51)
         self._occupying: dict[int, Demands] = {}  # slots and locks in use, with the memory still to come
         self._warming: dict[int, Demands] = {}
         self._views: dict[int, JobView] = {}  # governed running and starting tasks, for the lane caps
