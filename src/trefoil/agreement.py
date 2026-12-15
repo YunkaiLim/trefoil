@@ -21,6 +21,10 @@ ended yet. Every governor tick writes at least one line to the decision log, so 
 stretch with ticks still counts as covered; older logs without those lines show quiet
 stretches as gaps, which only makes the report more careful.
 
+The report also lists, apart from the comparison, every task of a governed group that
+started while the governor was in run mode without a governor release (``unreleased``): a
+task added without ``--stashed`` is started by the queue itself, past every check.
+
 The module only reads. It never touches the queue.
 """
 
@@ -34,6 +38,7 @@ from datetime import datetime, timedelta
 from itertools import pairwise
 from typing import Any
 
+from trefoil import unreleased
 from trefoil.executors.pueue import ExternalTask
 from trefoil.timeutil import from_iso, to_iso
 
@@ -129,6 +134,7 @@ class AgreementReport:
     gaps: tuple[Gap, ...] = ()
     shadow_ticks: int = 0
     notes: tuple[str, ...] = field(default_factory=tuple)
+    started_without_release: tuple[unreleased.Unreleased, ...] = ()  # run-mode time only; not part of the percentage
 
     @property
     def judged(self) -> list[Item]:
@@ -192,6 +198,7 @@ class AgreementReport:
             "items": [item.to_dict() for item in self.items],
             "gaps": [{"start": to_iso(gap.start), "end": to_iso(gap.end) if gap.end else None} for gap in self.gaps],
             "notes": list(self.notes),
+            "started_without_release": [item.to_dict() for item in self.started_without_release],
         }
 
 
@@ -227,6 +234,8 @@ def compare(
 
     ``groups`` maps governed queue groups to lanes (``[governor.groups]``); tasks of other
     groups are left out. ``records`` are decision-log rows; rows of other modes are ignored."""
+    records = list(records)
+    tasks = list(tasks)
     notes: list[str] = []
     ticks: set[datetime] = set()
     decisions: dict[int, list[tuple[datetime, str, tuple[str, ...], str]]] = {}
@@ -287,6 +296,7 @@ def compare(
     return AgreementReport(
         since=since, now=now, window_minutes=window_minutes, tick_seconds=tick, tick_source=source,
         threshold=threshold, items=tuple(items), gaps=tuple(gaps), shadow_ticks=len(tick_times), notes=tuple(notes),
+        started_without_release=unreleased.started_without_release(records, tasks, groups, since=since),
     )
 
 
@@ -316,6 +326,9 @@ def render(report: AgreementReport) -> str:
         for (verdict, group), members in sorted(by_group.items(), key=lambda entry: (-len(entry[1]), entry[0])):
             lines.append(f"  {verdict}, {group} ({len(members)}):")
             lines.extend(f"    - {_item_line(item)}" for item in members)
+    if report.started_without_release:
+        lines.append("")
+        lines.extend(unreleased.render(report.started_without_release))
     if report.unjudged:
         lines.append("")
         lines.append("Not judged:")

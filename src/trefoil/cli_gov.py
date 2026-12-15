@@ -21,13 +21,14 @@ from trefoil import agreement, brieflint, danger, guards, methods, planner, quic
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
+from trefoil.doctor import GovernedQueue
 from trefoil.governor import LOG_FILE, RELEASE, SHADOW, Governor, TickResult, load_governor_settings, make_client
 from trefoil.governor import profile as profile_task
 from trefoil.hardware.history import HardwareHistory, RecordingBackend, history_path
 from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError, load_max_hours, parse_until
 from trefoil.seats import SeatError
 from trefoil.timeutil import from_iso, to_iso
-from trefoil.wiring import build_governor, compose_report, effort_chooser, read_decision_log
+from trefoil.wiring import ALLOWED_WRITES_FILE, build_governor, compose_report, effort_chooser, read_decision_log
 
 REPORT_STATE = "report_state.json"  # when the last report was made, in the state directory
 _ERRORS = (guards.GuardError, quick.QuickError, PowerError, methods.MethodsError, skills.SkillsError,
@@ -163,6 +164,23 @@ def register(commands: Any) -> None:
 
 
 # -- gov -------------------------------------------------------------------------------------
+
+
+def governed_queue(ctx: Any) -> GovernedQueue | None:
+    """For ``trefoil doctor``: the governed groups, the external queue's tasks and the decision
+    log. ``None`` when no group is governed (doctor then never calls the queue). Doctor must
+    work with a broken setup, so every problem becomes the report's error line."""
+    try:
+        settings = load_governor_settings(ctx.config)
+    except Exception:  # noqa: BLE001 - the configuration problems are printed by doctor itself
+        return None
+    if not settings.groups:
+        return None
+    try:
+        tasks = make_client(ctx.config, settings, run=ctx.services.pueue_run or subprocess.run).status()
+    except Exception as exc:  # noqa: BLE001 - pueue missing, not running, or an unreadable status
+        return GovernedQueue(settings.groups, error=str(exc))
+    return GovernedQueue(settings.groups, tasks, read_decision_log(ctx.config.state_dir / LOG_FILE))
 
 
 def _governor(ctx: Any, record: bool = True) -> Governor:
@@ -547,6 +565,22 @@ def _guards_accept(ctx: Any) -> int:
 # -- lint --------------------------------------------------------------------------------------
 
 
+def _write_list_beside(brief: Path, root: Path) -> tuple[list[str] | None, str]:
+    """The write list in ``ALLOWED_WRITES.txt`` next to the brief (``None``: no such file) and
+    the brief's folder relative to the project root (empty when it is outside the root)."""
+    folder = brief.resolve().parent
+    try:
+        shown = folder.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        shown = ""
+    try:
+        lines = (folder / ALLOWED_WRITES_FILE).read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return None, "" if shown == "." else shown
+    allowed = [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
+    return allowed, "" if shown == "." else shown
+
+
 @_problems
 def _lint(ctx: Any) -> int:
     path = Path(ctx.args.file)
@@ -556,8 +590,10 @@ def _lint(ctx: Any) -> int:
         ctx.complain(f"trefoil: cannot read {path}: {exc}")
         return EXIT_USAGE
     folder = Path(ctx.args.folder) if ctx.args.folder else ctx.config.root
+    allowed, task_folder = _write_list_beside(path, ctx.config.root)
     issues = brieflint.lint(text, brieflint.listing(folder), ctx.config, seat=ctx.args.seat,
-                            task_type=ctx.args.task_type, root=ctx.config.root)
+                            task_type=ctx.args.task_type, root=ctx.config.root,
+                            allowed_writes=allowed, task_folder=task_folder)
     if ctx.args.json:
         ctx.say(json.dumps([issue.to_dict() for issue in issues], indent=2, ensure_ascii=False))
     else:

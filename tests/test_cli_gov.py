@@ -474,6 +474,27 @@ def test_quick_refuses_a_brief_with_lint_errors_unless_forced(cli):
     assert code == EXIT_OK and "lint error TF07" in err and (cli.root / "work" / "ph" / "TASK.md").is_file()
 
 
+def test_lint_reads_the_write_list_next_to_the_brief(cli):
+    (cli.root / "trefoil.toml").write_text(CONFIG + '\n[seats]\nexecutor = "codex"\n', encoding="utf-8")
+    code, _, err = cli("quick", "Tidy the install page.", "--area", "docs", "--lane", "codex", "--dir", "work/tidy",
+                       "--why", "New users stop at step 3 (issue 12).")
+    assert code == EXIT_OK, err
+    task = cli.root / "work" / "tidy" / "TASK.md"
+    (cli.root / "reports").mkdir()
+    (cli.root / "reports" / "old.md").write_text("old\n", encoding="utf-8")
+    task.write_text(task.read_text(encoding="utf-8").replace(
+        "## Done when\n\n", "## Done when\n\n- Proof: `reports/install-check.md` lists every step that was tried\n"), encoding="utf-8")
+    code, out, _ = cli("lint", str(task), "--seat", "executor")
+    assert code == EXIT_PROBLEMS and "TF08" in out and "the brief writes reports/install-check.md" in out
+    allowed = cli.root / "work" / "tidy" / "ALLOWED_WRITES.txt"
+    allowed.write_text(allowed.read_text(encoding="utf-8") + "# proof files\nreports/**\n", encoding="utf-8")
+    code, out, _ = cli("lint", str(task), "--seat", "executor")
+    assert code == EXIT_OK and "TF08" not in out
+    allowed.unlink()  # no write list: nothing to compare
+    code, out, _ = cli("lint", str(task), "--seat", "executor")
+    assert code == EXIT_OK and "TF08" not in out
+
+
 def test_gov_output_survives_a_narrow_console_encoding(root):
     import io
 

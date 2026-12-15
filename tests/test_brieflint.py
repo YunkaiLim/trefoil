@@ -406,3 +406,79 @@ def test_issue_helpers():
     assert "1 error(s), 1 warning(s)" in text and "warn BL08 (line 4): no partial" in text
     assert render_issues([]) == "brief lint: no issues"
     assert issues[1].to_dict() == {"id": "BL08", "severity": "warn", "message": "no partial", "line": 4}
+
+
+# -- the brief's file list against the write list (TF08, TF09) --------------------------------
+
+WRITES = replace("- `docs/upload.md` mentions the retry",
+                 "- `docs/upload.md` mentions the retry\n- Proof: `proof/upload/retry.log` holds the three attempts")
+
+
+def test_a_done_criterion_outside_the_write_list_is_an_error_with_the_path():
+    assert ("TF08", "error") not in found(WRITES)  # no write list known: nothing to compare
+    assert ("TF08", "error") not in found(WRITES, allowed_writes=["src/upload/**", "docs/**", "proof/**"])
+    issues = [issue for issue in lint(WRITES, LISTING, allowed_writes=["src/upload/**", "docs/**"]) if issue.id == "TF08"]
+    (issue,) = issues
+    assert "the brief writes proof/upload/retry.log, which no write-list entry covers (src/upload/**, docs/**)" in issue.message
+    assert issue.line and "proof/upload/retry.log" in WRITES.split("\n")[issue.line - 1]
+    # the task's own folder is always writable, and a bare file name is a file in it
+    assert ("TF08", "error") not in found(WRITES, allowed_writes=["src/upload/**", "docs/**"], task_folder="proof/upload")
+
+
+def test_a_relative_path_is_read_from_the_task_folder_unless_its_folder_is_a_project_folder():
+    allowed = ["src/upload/**", "docs/**"]
+    # nothing named proof/ in the project: the job makes it in its own folder, as the admission guard reads it
+    assert ("TF08", "error") not in found(WRITES, allowed_writes=allowed, task_folder="work/t1")
+    assert ("TF08", "error") not in found(WRITES, (*LISTING, "work/t1/proof/old.log", "proof/a.log"),
+                                          allowed_writes=allowed, task_folder="work/t1")
+    # proof/ is a folder of the project and the task folder has none: the write list left it out
+    (issue,) = [issue for issue in lint(WRITES, (*LISTING, "proof/a.log"), allowed_writes=allowed, task_folder="work/t1")
+                if issue.id == "TF08"]
+    assert "proof/ is a folder of the project, so the path is read from the project root" in issue.message
+    assert ("TF08", "error") not in found(WRITES, (*LISTING, "proof/a.log"), allowed_writes=[*allowed, "proof/**"],
+                                          task_folder="work/t1")
+
+
+def test_done_when_checks_in_the_front_matter_count_as_files_the_job_must_write():
+    card = replace("time_box_minutes: 45\n", "time_box_minutes: 45\ndone_when:\n  - test_report: {path: build/junit.xml, min_passed: 3}\n"
+                                             "  - file_matches: {path: docs/facts.md, sha256: abc}\n  - command: uv run pytest -q\n")
+    messages = [issue.message for issue in lint(card, LISTING, allowed_writes=["docs/**"]) if issue.id == "TF08"]
+    assert len(messages) == 1 and messages[0].startswith("a done_when check needs build/junit.xml, which no write-list entry covers")
+    assert ("TF08", "error") not in found(card, allowed_writes=["docs/**", "build/**"])
+    # the gate resolves a done_when path against the project root, so the task folder does not cover it
+    assert ("TF08", "error") in found(card, allowed_writes=["docs/**"], task_folder="work/t1")
+    assert ("TF08", "error") not in found(card.replace("build/junit.xml", "work/t1/junit.xml"), allowed_writes=["docs/**"],
+                                          task_folder="work/t1")
+
+
+def test_a_write_list_in_the_front_matter_wins_over_the_one_passed_in():
+    card = replace("time_box_minutes: 45\n", "time_box_minutes: 45\nallowed_writes: [\"docs/**\", \"proof/**\"]\n", WRITES)
+    assert ("TF08", "error") not in found(card, allowed_writes=["src/**"])
+    narrow = replace("time_box_minutes: 45\n", "time_box_minutes: 45\nallowed_writes: [\"docs/**\"]\n", WRITES)
+    assert ("TF08", "error") in found(narrow, allowed_writes=["docs/**", "proof/**"])
+
+
+WIDE_LISTING = (*LISTING, *(f"src/pkg{n // 10}/module{n}.py" for n in range(60)), *(f"work/t1/note{n}.txt" for n in range(40)))
+
+
+def test_a_write_list_much_wider_than_the_briefs_files_is_a_warning():
+    allowed = ["docs/**", "proof/**"]
+    assert ("TF09", "warn") not in found(WRITES, WIDE_LISTING, allowed_writes=allowed)  # the write list covers the 3 files under docs/, the brief names 2
+    wide = ["docs/**", "proof/**", "src/**"]
+    (issue,) = [issue for issue in lint(WRITES, WIDE_LISTING, allowed_writes=wide) if issue.id == "TF09"]
+    assert issue.severity == "warn" and "covers 63 files in the folder, the brief names 2 (more than 20 times as many)" in issue.message
+    # the job's own folder is not counted, however much is in it
+    assert ("TF09", "warn") not in found(WRITES, WIDE_LISTING, allowed_writes=[*allowed, "work/t1/**"], task_folder="work/t1")
+    # no folder listing or no single file named: nothing to compare
+    assert ("TF09", "warn") not in found(WRITES, None, allowed_writes=wide)
+    assert ("TF09", "warn") not in found(GOOD.replace("- `docs/upload.md` mentions the retry\n", ""), WIDE_LISTING, allowed_writes=wide)
+
+
+def test_the_width_that_warns_is_configurable_and_zero_turns_it_off():
+    wide = ["docs/**", "proof/**", "src/**"]
+    for width, expected in ((40, False), (0, False), (5, True), (31.5, False), (31, True)):
+        config = seats_from_tables({"lint": {"allowlist_width": width}})
+        assert (("TF09", "warn") in found(WRITES, WIDE_LISTING, config, allowed_writes=wide)) is expected, width
+    with pytest.raises(Exception) as caught:
+        seats_from_tables({"lint": {"allowlist_width": -1}})
+    assert "allowlist_width must be a number, 0 or more" in "\n".join(caught.value.problems)

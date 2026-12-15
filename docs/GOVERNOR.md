@@ -122,7 +122,7 @@ The modules above are wired together in `trefoil.wiring` (`build_governor`) and 
 
 A task that wants a GPU is held when there is no GPU reading (the probe failed or timed out) while a VRAM limit applies to it; only `[hardware] gpu_probe = "none"` turns that into a note. Each decision notes the model its tier becomes on the lane (`model: ...`); `gov explain` shows it too.
 
-Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome | idle | scale | tick | reading` lines). A decision that has not changed since the last tick is not written again; a tick that writes nothing else writes one `event: tick` line (`at, mode, candidates`), so a reader can tell a quiet governor from one that was not running. Each tick also writes the hardware reading it decided on as one `event: reading` line (`ram_free_mb, ram_total_mb, cpu_percent, cpu_avg_percent`, `gpus` with `index, vram_used_mb, vram_total_mb` each, and `probe_errors` when a probe failed or noted a problem; `missing: true` when there was no reading). The line is skipped while the reading stays within a small step of the last one written (256 MB of free RAM, 5 points of CPU, 256 MB of VRAM on any GPU; any change in probe errors, totals or the set of GPUs counts), so the log stays small and the last `reading` line is the reading in force.
+Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome | idle | scale | tick | reading | unreleased` lines). A decision that has not changed since the last tick is not written again; a tick that writes nothing else writes one `event: tick` line (`at, mode, candidates`), so a reader can tell a quiet governor from one that was not running. Each tick also writes the hardware reading it decided on as one `event: reading` line (`ram_free_mb, ram_total_mb, cpu_percent, cpu_avg_percent`, `gpus` with `index, vram_used_mb, vram_total_mb` each, and `probe_errors` when a probe failed or noted a problem; `missing: true` when there was no reading). The line is skipped while the reading stays within a small step of the last one written (256 MB of free RAM, 5 points of CPU, 256 MB of VRAM on any GPU; any change in probe errors, totals or the set of GPUs counts), so the log stays small and the last `reading` line is the reading in force.
 
 ### 8.2 Effort in governor mode
 
@@ -137,6 +137,7 @@ A task of a governed group without `EFFORT.txt` or an `effort` in its card gets 
 - a card whose goal or brief matches a `[policy] hard_limits` pattern, or that a lane declined under a hard limit (`routing.jsonl`), is refused in every lane (`hard-limit [name]: ...`, D39);
 - a stated effort (`EFFORT.txt` or the card's `effort`) above the owner's lane cap or the task type's ceiling, or one the lane does not accept, is refused (`effort-cap: ...`); it is not clamped, because the task's launcher reads the stated tier;
 - a tier that becomes a premium model on the lane (`[effort.lanes.<lane>] premium_from`, `premium_models`) holds the task until the lane's approval file is in its folder.
+- a card whose `done_when` checks need a file outside the task's write list is refused by `brief-scope-vs-allowed-writes` with the path (`the done criteria need proof/run.xml, outside the write list (...)`). The paths of `file_exists`, `file_matches` (not one pinned with `sha256`), `test_report` and `screenshot` are read from the project root, as the gate reads them. Brief lint reports the same before submission (TF08 in `seats/LINT.md`).
 
 The goal used by `duplicate-goal-running` and `restart-same-goal` is the card's `goal`, else the first line under `## Goal`, else the `# ` title, else the front matter's `subject` or `brief`, else the first line that is not the owner's authorization or the verbatim request. The release streak survives a restart because it is read from the decision log. `[effort] streak_limit` and `streak_window_minutes` set the `effort-streak` guard when `[guards] effort_streak` and `effort_streak_minutes` are not set; setting both tables differently is a configuration error.
 
@@ -350,3 +351,34 @@ After each tick of `gov shadow` or `gov run`, a crossed line writes `alert-<time
 There is at most one alert per `danger_cooldown_minutes` (at most 10080, one week) while the danger lasts, and a new crossing inside that time does not alert again. The time of the last alert is kept in `.trefoil/danger_state.json`, so a restart does not repeat it. The process table is read only when an alert is due.
 
 Commit charge: on Linux `Committed_AS` of `CommitLimit` in `/proc/meminfo`; elsewhere RAM in use plus page file in use, of RAM plus page file, from psutil (close to the Windows commit charge). When it cannot be read, that line is not checked.
+
+### 8.12 Tasks that start without a release (issue 28)
+
+The governor only decides for tasks that wait. A task added to a governed group without `--stashed` is `Queued` at once, and the queue's own scheduler starts it the moment the group has a free slot, before any tick sees it. No guard, lock, order file or resource check is asked. On a machine with one engine this put three engine-heavy jobs next to each other.
+
+**Rule for every submit helper: an add into a governed group is stashed, or delayed.**
+
+```
+pueue add --stashed --group agents --label upload-retry -- <command>   # waits until the governor releases it
+pueue add --delay 3h --group agents -- <command>                       # stashed for three hours; the queue then enqueues it itself
+pueue stash 12                                                           # a task that was added queued and has not started
+```
+
+Use `--stashed` for everything the governor should check. A delayed add is checked while its delay runs, but at the end of the delay the queue enqueues it by itself and may start it in a free slot before the next tick, so it is right only where that is acceptable (the opt-in quota copy of D41 is such a case). `PueueClient.add_stashed` does the first form from Python.
+
+**What the governor does about a start it did not release (D44).** It reads the start times in `pueue status --json` and its own decision log. A task of a governed group "started without release" when all of these hold:
+
+- its start is later than the first run-mode line in the decision log (before that, the governor was not in charge, and a task that was already running when `gov run` began is never named);
+- the log has no run-mode `release` for the task that was carried out (`taken`) at or before the start, and this process did not release it.
+
+A resumed paused task was released before it was paused, so it is not named. A restart in place by the owner (`pueue restart --in-place`) keeps the earlier release and is not detected.
+
+| Where | What it shows |
+|---|---|
+| `gov run` | one tick note per task, once: `task 7 (label) in group agents (lane codex) started at ... without a governor release: <why>`, and one `event: unreleased` line in the decision log (`task, group, lane, start, why, label`). A restarted governor reads the log and does not repeat it. |
+| `trefoil gov agreement` | a "Started without release" section listing the same tasks. It is not part of the agreement percentage or the verdict. |
+| `trefoil doctor` | under "Governor": `started without release: none`, or a WARNING with the list. Without governed groups the section is absent; when the external queue cannot be read, it says so. |
+
+`<why>` is one of: the governor never saw the task waiting (added without `--stashed`); a delayed add that the queue enqueued by itself; or the last reasons the governor held or skipped it for, when it had said no and the task started anyway.
+
+The governor does nothing else about such a task. It does not pause, stop, stash or signal it (D35): the owner decides. A running task still counts for the lane cap, the resource classes and the locks of later releases, as every running task does.

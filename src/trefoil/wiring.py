@@ -34,6 +34,7 @@ from types import MappingProxyType
 from typing import Any
 
 from trefoil import failures, planner, preflight, routing
+from trefoil.cards import done_paths
 from trefoil.config import Config
 from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask
@@ -236,6 +237,7 @@ def guard_profile(
         "failover_from": _text(card.get("failover_from")),
         "allowed_writes": [str(item) for item in allowed] if isinstance(allowed, list) else None,
         "project_root": _absolute(config.root) if isinstance(allowed, list) else None,
+        "done_paths": done_paths(card.get("done_when")) or None,
         "output_mb": _number(card.get("output_mb")),
         "resources": list(profile.resources),
         "same_effort_reason": _text(card.get("same_effort_reason")),

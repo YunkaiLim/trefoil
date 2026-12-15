@@ -435,6 +435,30 @@ def _parse_quota(raw: Any, problems: list[str]) -> Quota:
     )
 
 
+OUTPUT_CHECKS = ("file_exists", "file_matches", "test_report", "screenshot")
+
+
+def done_paths(raw: Any) -> list[str]:
+    """The files a raw ``done_when`` list asks the job to produce: the paths of its
+    ``file_exists``, ``file_matches`` (pattern or contains), ``test_report`` and ``screenshot``
+    entries. A ``file_matches`` entry with a ``sha256`` pins a file as it is, so it is not an
+    output. Entries in any other shape are skipped; ``parse_card`` reports those."""
+    paths: list[str] = []
+    for item in raw if isinstance(raw, list) else ():
+        if not isinstance(item, Mapping) or len(item) != 1:
+            continue
+        (kind, value), = item.items()
+        if kind not in OUTPUT_CHECKS:
+            continue
+        if isinstance(value, Mapping):
+            if kind == "file_matches" and "sha256" in value:
+                continue
+            value = value.get("path")
+        if isinstance(value, str) and value.strip():
+            paths.append(value.strip())
+    return list(dict.fromkeys(paths))
+
+
 def _parse_checks(raw: Any, problems: list[str]) -> list[Check]:
     if not isinstance(raw, list) or not raw:
         problems.append("done_when is required and needs at least one evidence check")
