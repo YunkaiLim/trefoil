@@ -169,7 +169,7 @@ def _governor(ctx: Any, record: bool = True) -> Governor:
     backend = ctx.services.backend(ctx.config)
     if record:  # keep the readings for the status page's hardware trend (gov status --html)
         backend = RecordingBackend(backend, HardwareHistory(history_path(ctx.config.state_dir), clock=ctx.services.clock))
-    return build_governor(
+    governor = build_governor(
         ctx.config,
         backend=backend,
         clock=ctx.services.clock,
@@ -177,6 +177,8 @@ def _governor(ctx: Any, record: bool = True) -> Governor:
         run=ctx.services.pueue_run or subprocess.run,
         record=record,
     )
+    governor.commit_percent = ctx.services.commit_percent  # the idle check reads the same danger lines as the alert
+    return governor
 
 
 @_problems

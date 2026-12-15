@@ -1001,15 +1001,29 @@ class Governor:
             taken[task.id] = done
         errors.extend(self._state_errors)
         self._state_errors.clear()
-        idle = self._idle_events(tick, mode) if self.record else ()
+        idle = self._idle_events(tick, mode, reading, notes) if self.record else ()
         result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes),
                             idle=idle, reading=reading, scale_changes=tuple(scale_changes))
         self._log_tick(result, taken, by_id)
         return result
 
-    def _idle_events(self, tick: _TickState, mode: str) -> tuple[report.IdleEvent, ...]:
-        """Time continuous spare capacity, including a free slot on a partly busy lane."""
+    def _idle_events(self, tick: _TickState, mode: str, reading: HardwareReading | None = None,
+                     notes: list[str] | None = None) -> tuple[report.IdleEvent, ...]:
+        """Time continuous spare capacity, including a free slot on a partly busy lane.
+
+        A lane at its scaled cap (``[lanes.X.scale]``) has no free slot. While a memory danger
+        line of ``[report]`` is crossed no lane counts as idle: an idle report asks the owner to
+        refill the queue, and the danger alert says memory is short, so the alert wins and the
+        idle episode starts over once the danger has passed."""
         mapping = self.settings.groups
+        crossed = self._danger_lines(reading)
+        if crossed:
+            self._watchdogs[mode].check([], tick.now)  # every idle episode ends here
+            if notes is not None and not self._danger_noted:  # said once per danger episode
+                notes.append(f"no lane is reported idle while a memory danger line is crossed ({crossed[0]})")
+            self._danger_noted = True
+            return ()
+        self._danger_noted = False
         waiting = {mapping[t.group] for t in tick.by_id.values()
                    if t.group in mapping and t.status not in (RUNNING, DONE)}
         available = {lane for group, lane in mapping.items()
@@ -1024,6 +1038,9 @@ class Governor:
                 continue
             if self._hold_reason(name, tick.now):
                 continue
+            scaled = tick.scale_caps.get(name)
+            if scaled is not None and tick.lane_counts().get(name, 0) >= scaled:
+                continue  # the lane's scaled cap is reached: no free slot to refill
             window = quota.get(name)
             if window and window.remaining_minutes <= 0:
                 continue
@@ -1032,6 +1049,20 @@ class Governor:
             # only when we first observe all idle conditions together.
             candidates.append(report.IdleLane(name, None, None, left, 0))
         return self._watchdogs[mode].check(candidates, tick.now)
+
+    def _danger_lines(self, reading: HardwareReading | None) -> list[str]:
+        """The ``[report]`` memory danger lines the reading crosses (``trefoil.danger``); the
+        commit charge is read only when its line is set."""
+        settings = self.report_settings.danger
+        if not settings.enabled:
+            return []
+        commit = None
+        if settings.commit_percent:
+            try:
+                commit = (self.commit_percent or danger.commit_percent)()
+            except Exception:  # noqa: BLE001 - an unreadable commit charge is "not checked", as in the alert
+                commit = None
+        return danger.crossed(settings, danger.memory_from(reading, commit))
 
     def _ordered(self, candidates: list[ExternalTask], profiles: Mapping[int, TaskProfile], now: datetime,
                  notes: list[str], positions: Mapping[int, int] | None = None) -> list[ExternalTask]:
@@ -1454,7 +1485,15 @@ class Governor:
                 group, until = match, now
                 break
         label = f"{task.label or task.id}-rq"
-        when = f"after {to_iso(until)}" if until > now else "without delay"
+        # A delayed copy is enqueued by the queue itself at expiry, past the order file and the
+        # task's `after` list. Where either applies, the copy is stashed without a delay instead:
+        # the lane hold keeps it back until the reset and the governor admits it like any task.
+        ordered = bool(self.settings.order_file) or bool(self._safe_profile(task).after)
+        if until > now and ordered:
+            when = f"stashed until the governor admits it after {to_iso(until)} (an order file or an after list applies)"
+            until = now
+        else:
+            when = f"after {to_iso(until)}" if until > now else "without delay"
         plan = f"task {task.id} as {label} in group {group} {when}"
         if mode == SHADOW:
             return f"would re-queue {plan}"
