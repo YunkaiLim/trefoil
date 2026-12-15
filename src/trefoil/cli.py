@@ -462,7 +462,8 @@ def _run(ctx: _Context) -> int:
 
 
 def _doctor(ctx: _Context) -> int:
-    report = doctor.collect(ctx.config, ctx.services.backend(ctx.config), ctx.services.adapters(ctx.config), ctx.queue)
+    report = doctor.collect(ctx.config, ctx.services.backend(ctx.config), ctx.services.adapters(ctx.config), ctx.queue,
+                            cli_gov.governed_queue(ctx))
     if ctx.args.json:
         ctx.say(json.dumps({**report.to_dict(), "config_errors": ctx.config_problems}, indent=2))
     else:

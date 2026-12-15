@@ -21,6 +21,7 @@ from trefoil import agreement, brieflint, danger, guards, methods, planner, quic
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
+from trefoil.doctor import GovernedQueue
 from trefoil.governor import LOG_FILE, RELEASE, SHADOW, Governor, TickResult, load_governor_settings, make_client
 from trefoil.governor import profile as profile_task
 from trefoil.hardware.history import HardwareHistory, RecordingBackend, history_path
@@ -163,6 +164,23 @@ def register(commands: Any) -> None:
 
 
 # -- gov -------------------------------------------------------------------------------------
+
+
+def governed_queue(ctx: Any) -> GovernedQueue | None:
+    """For ``trefoil doctor``: the governed groups, the external queue's tasks and the decision
+    log. ``None`` when no group is governed (doctor then never calls the queue). Doctor must
+    work with a broken setup, so every problem becomes the report's error line."""
+    try:
+        settings = load_governor_settings(ctx.config)
+    except Exception:  # noqa: BLE001 - the configuration problems are printed by doctor itself
+        return None
+    if not settings.groups:
+        return None
+    try:
+        tasks = make_client(ctx.config, settings, run=ctx.services.pueue_run or subprocess.run).status()
+    except Exception as exc:  # noqa: BLE001 - pueue missing, not running, or an unreadable status
+        return GovernedQueue(settings.groups, error=str(exc))
+    return GovernedQueue(settings.groups, tasks, read_decision_log(ctx.config.state_dir / LOG_FILE))
 
 
 def _governor(ctx: Any, record: bool = True) -> Governor:

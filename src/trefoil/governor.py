@@ -30,7 +30,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from trefoil import danger, ordering, report
+from trefoil import danger, ordering, report, unreleased
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
 from trefoil.config import STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
@@ -724,6 +724,7 @@ class TickResult:
     idle: tuple[report.IdleEvent, ...] = ()
     reading: HardwareReading | None = None  # the hardware reading this tick decided on
     scale_changes: tuple[ScaleChange, ...] = ()  # lane caps that [lanes.X.scale] changed this tick
+    started_unreleased: tuple[unreleased.Unreleased, ...] = ()  # run mode: tasks first seen started without a governor release
 
     @property
     def released(self) -> tuple[int, ...]:
@@ -857,6 +858,9 @@ class Governor:
         self.commit_percent: Callable[[], float | None] | None = None  # for the danger lines; None: read the machine
         self._order_problem: str | None = None  # the order-file note of the current episode (said once)
         self._danger_noted = False  # the idle-versus-danger note of the current danger episode was written
+        self._release_log: unreleased.ReleaseLog | None = None  # run-mode releases in the decision log, read once
+        self._released_ever: set[int] = set()  # tasks this governor released (run mode), kept after they start
+        self._unreleased_noted: set[int] = set()  # tasks already named as started without a release
         self.tasks: tuple[ExternalTask, ...] = ()  # what the last tick read
         self.last_snapshot: GovernorSnapshot | None = None
         self.last_profiles: Mapping[int, TaskProfile] = MappingProxyType({})
@@ -927,6 +931,8 @@ class Governor:
             self._apply_scale(scale_caps, groups, actions, errors, notes)
         locks = read_locks(self.lock_specs, now, self._pid_alive, self._local_tz)
         self._restore_holds(mode, now, errors)
+        started_unreleased = self._started_unreleased(tasks, now) if mode == RUN and self.record else ()
+        notes.extend(item.describe() for item in started_unreleased)
 
         by_id = {task.id: task for task in tasks}
         profiles = {task.id: self._safe_profile(task) for task in tasks if task.status not in (DONE,)}
@@ -985,6 +991,7 @@ class Governor:
                     done = self._call(decision.via, task.id, actions, errors)
                     if done:
                         self._released[task.id] = now
+                        self._released_ever.add(task.id)
                         if task.status == PAUSED:
                             self._mark_resumed(task)
                     else:
@@ -1003,9 +1010,33 @@ class Governor:
         self._state_errors.clear()
         idle = self._idle_events(tick, mode, reading, notes) if self.record else ()
         result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes),
-                            idle=idle, reading=reading, scale_changes=tuple(scale_changes))
+                            idle=idle, reading=reading, scale_changes=tuple(scale_changes),
+                            started_unreleased=tuple(started_unreleased))
         self._log_tick(result, taken, by_id)
         return result
+
+    def _started_unreleased(self, tasks: Sequence[ExternalTask], now: datetime) -> list[unreleased.Unreleased]:
+        """Run mode: tasks of governed groups that started since the governor first ran in run
+        mode and that it never released (added without ``--stashed``, or started by hand). Each
+        is named once, also across restarts: the decision log keeps an ``unreleased`` row. The
+        governor only says so. It never stops, pauses or stashes a task that runs."""
+        if self._release_log is None:
+            log = unreleased.read_release_log(_tail_records(self.log_path, HOLDS_READ_LIMIT))
+            # no run-mode row yet: governing starts now, and what already runs was never ours to release
+            self._release_log = log if log.since is not None else replace(log, since=now)
+            self._unreleased_noted.update(log.noted)
+        found = []
+        for task in tasks:
+            lane = self.settings.groups.get(task.group)
+            if not lane or task.start is None or task.id in self._unreleased_noted:
+                continue
+            logged = self._last_logged.get(task.id)
+            last = (logged[1], logged[2]) if logged and logged[0] == RUN and logged[1] != RELEASE else None
+            item = unreleased.judge(task, lane, self._release_log, released=self._released_ever, last=last)
+            if item is not None:
+                self._unreleased_noted.add(task.id)
+                found.append(item)
+        return found
 
     def _idle_events(self, tick: _TickState, mode: str, reading: HardwareReading | None = None,
                      notes: list[str] | None = None) -> tuple[report.IdleEvent, ...]:
@@ -1840,6 +1871,8 @@ class Governor:
             records.append({"at": at, "mode": result.mode, "event": "error", "detail": error})
         for event in result.idle:
             records.append({**event.to_dict(), "at": at, "mode": result.mode, "event": "idle"})
+        for item in result.started_unreleased:
+            records.append({"at": at, "mode": result.mode, "event": unreleased.EVENT, **item.to_dict()})
         for outcome in result.outcomes:
             task = (by_id or {}).get(outcome.task_id)
             record = {"at": at, "mode": result.mode, "event": "outcome", **outcome.to_dict(), "taken": True}
