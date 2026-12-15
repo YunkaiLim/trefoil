@@ -16,7 +16,8 @@ Configuration::
 
     [routing]
     recent = 20                       # outcomes per lane and category that count
-    reroute = "suggest"               # or "copy": the governor adds one stashed copy on the next lane (D50)
+    reroute = "copy"                  # the governor adds one stashed copy on the next lane (D50); "suggest" only names it
+    reroute_scope = "all"             # also lanes outside the category's list, local models included; or "category"
     reroute_on = ["declined", "punted"]   # results that reroute; "limit" may be added
     max_reroutes = 2                  # copies of one card, so a chain of declines ends
     [routing.categories]              # candidate lanes per category, in order of preference
@@ -49,7 +50,7 @@ from trefoil.seats import (
 from trefoil.timeutil import from_iso, to_iso
 
 __all__ = [
-    "DECLINE_CLASSES", "DEFAULT_MAX_REROUTES", "DEFAULT_RECENT", "DEFAULT_REROUTE_ON", "REROUTABLE", "REROUTE_MODES",
+    "DECLINE_CLASSES", "DEFAULT_MAX_REROUTES", "DEFAULT_RECENT", "DEFAULT_REROUTE_ON", "REROUTABLE", "REROUTE_MODES", "REROUTE_SCOPES",
     "RESULTS", "ROUTING_LOG", "Classified", "Decline", "History", "LaneScore",
     "RouteDecision", "RouteOutcome", "Routed", "RoutingPolicy", "blocking_limit", "candidates_for", "classify_result",
     "inject_authorization", "load_history", "load_policy", "next_lane", "outcome_from_run", "parse_decline",
@@ -58,6 +59,7 @@ __all__ = [
 
 RESULTS = ("passed", "failed", "declined", "punted", "limit")
 REROUTE_MODES = ("suggest", "copy")
+REROUTE_SCOPES = ("all", "category")
 REROUTABLE = ("declined", "punted", "limit")
 DEFAULT_REROUTE_ON = ("declined", "punted")
 DEFAULT_MAX_REROUTES = 2
@@ -84,7 +86,8 @@ class RoutingPolicy:
     hard_limits: tuple[HardLimit, ...] = ()
     recent: int = DEFAULT_RECENT
     categories: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: MappingProxyType({}))
-    reroute: str = "suggest"  # suggest | copy (D50)
+    reroute: str = "copy"  # copy | suggest (D50, D51)
+    reroute_scope: str = "all"  # all: every enabled lane a governed group runs; category: the category's lanes only
     reroute_on: tuple[str, ...] = DEFAULT_REROUTE_ON
     max_reroutes: int = DEFAULT_MAX_REROUTES
 
@@ -106,7 +109,7 @@ def policy_from_tables(
     if not isinstance(routing_table, Mapping):
         raise ConfigError([*problems, "[routing] must be a table"])
     for key in routing_table:
-        if key not in {"recent", "categories", "reroute", "reroute_on", "max_reroutes"}:
+        if key not in {"recent", "categories", "reroute", "reroute_scope", "reroute_on", "max_reroutes"}:
             problems.append(f"[routing] unknown key {key!r}")
     recent = routing_table.get("recent", DEFAULT_RECENT)
     if isinstance(recent, bool) or not isinstance(recent, int) or recent < 1:
@@ -132,10 +135,14 @@ def policy_from_tables(
         if unknown:
             problems.append(f"{where} names unknown lanes: {', '.join(unknown)}")
         categories[str(category)] = tuple(dict.fromkeys(names))
-    reroute = routing_table.get("reroute", "suggest")
+    reroute = routing_table.get("reroute", "copy")
     if reroute not in REROUTE_MODES:
         problems.append(f"[routing] reroute must be one of: {', '.join(REROUTE_MODES)}")
-        reroute = "suggest"
+        reroute = "copy"
+    reroute_scope = routing_table.get("reroute_scope", "all")
+    if reroute_scope not in REROUTE_SCOPES:
+        problems.append(f"[routing] reroute_scope must be one of: {', '.join(REROUTE_SCOPES)}")
+        reroute_scope = "all"
     reroute_on = routing_table.get("reroute_on", list(DEFAULT_REROUTE_ON))
     if isinstance(reroute_on, str):
         reroute_on = [reroute_on]
@@ -149,7 +156,7 @@ def policy_from_tables(
     if problems:
         raise ConfigError(problems)
     return RoutingPolicy(hard_limits=limits, recent=recent, categories=MappingProxyType(categories),
-                         reroute=reroute, reroute_on=tuple(dict.fromkeys(reroute_on)), max_reroutes=max_reroutes)
+                         reroute=reroute, reroute_scope=reroute_scope, reroute_on=tuple(dict.fromkeys(reroute_on)), max_reroutes=max_reroutes)
 
 
 def load_policy(config: Config) -> RoutingPolicy:
