@@ -2,22 +2,23 @@
 
 Eight branches, seven draft pull requests. Nothing here is merged; the lead merges.
 
-## Latest: the owner's words and reroute copies (`duet/owner-words-1215`)
+## Latest: the owner's words, handoffs and research (#35, `duet/owner-words-1215`)
 
-The owner asked that every handoff to another model check that the instructions and the request were not changed, that work a model refuses go to another model, and that only results that fit the request go forward. Four gaps were found and are closed on `duet/owner-words-1215`, based on `duet/integration-1215`, in its own draft pull request ([D49](DECISIONS.md), [D50](DECISIONS.md), GOVERNOR.md 8.12):
+The owner asked that every handoff to another model keep the owner's words unchanged, that work one model refuses go to whichever model can do it (local models included), that every handed-on brief carry the owner's words first and then the judgment, analysis and breakdown of two named lanes, that one lane research the owner's logs before each task runs, and that only results that fit the request go forward. Draft #35, based on `duet/integration-1215` ([D49](DECISIONS.md), [D50](DECISIONS.md), [D51](DECISIONS.md), GOVERNOR.md 8.12 and 8.13):
 
-| Gap | Before | Now |
+| Ask | Before | Now |
 |---|---|---|
-| Words compared | TF04 only checked that an `Owner's request, verbatim:` line exists | `trefoil seal` keeps the owner's words with a fingerprint; the line must match a seal word for word; `trefoil lint` reports `OW01` |
-| Every release | brief lint ran only in `trefoil quick` and `trefoil lint` | the governor compares the line before every new release and holds a changed, unknown or lost line (`[governor] owner_words`, default `"hold"`) |
-| Refused work | a decline or punt only logged a reroute suggestion | `[routing] reroute = "copy"` (opt-in) adds one stashed copy to the next lane, only when the run changed nothing in the task folder; never touches the original or running work |
-| Results screened | a clean run passed whatever it did | seats write `Request check: met / partly / not met`; `REQUEST_CHECK.md` from a reviewer wins; `partly` and `not met` fail as `off-request` and hold the tasks that wait for it (`[governor] request_screen`, default `"hold"`) |
+| Words unchanged | TF04 only checked that an `Owner's request, verbatim:` line exists | `trefoil seal` keeps the owner's words with a fingerprint; the governor compares the line at every new release and holds a changed, unknown or lost line (`[governor] owner_words`); `trefoil lint` reports `OW01` |
+| Refused work moves on | a decline or punt only logged a suggestion | by default one stashed copy goes to the best other lane, from the category's list and then every enabled governed lane, local models included (`[routing] reroute = "copy"`, `reroute_scope = "all"`); only a card declined before any work |
+| Owner's words first, then the analysis | no layout rule | the verbatim line comes first and each `[governor] analysis_from` lane's `## Analysis from <lane>` follows it, or the brief is held (`handoff_order`); `OW02`; the seat templates and `seats.render(analyses=...)` write it that way |
+| Research before each run | none | `[governor.research]`: a `-rs` task in the research lane reads the owner's listed `log_dirs` for reusable work and missed points, writes `RESEARCH.md`, and the governor puts it into the brief before the release |
+| Results screened | a clean run passed whatever it did | `Request check: met / partly / not met`, or a reviewer's `REQUEST_CHECK.md`; `partly` and `not met` fail as `off-request` and hold the work after it (`request_screen`) |
 
-Evidence: `tests/test_owner_words.py`, 40 offline tests with the fake queue, pass locally; the full suite shows no new failure against the base on the authoring machine (its 59 failures there come from missing optional packages and are the same before and after); CI results are in the pull request.
+Evidence: `tests/test_owner_words.py` and `tests/test_handoff_research.py`, offline with the fake queue and synthetic folders; CI results are in #35.
 
-Needs lead (also in the pull request): both new checks hold by default, so queues with an unsealed verbatim line are held after the upgrade until `trefoil seal` runs or `owner_words = "note"`; copying stays off by default; a copy reuses the same command in another group (D41's caveat); the seal store is a file an agent with a shell could write; `trefoil run` and `trefoil quick` do not seal or check.
+Needs lead (also in #35): the checks hold by default, so after an upgrade a brief with an unsealed or late verbatim line is held until it is sealed and laid out, or the setting is `"note"`; rerouting now copies by default, which changes D50's opt-in; `analysis_from` and `[governor.research]` are empty by default because lane names are the owner's; the `Owner authorization:` line may stay above the owner's words; the governor edits a brief only inside the research block; `trefoil run` and `trefoil quick` check none of this.
 
-Merge it after #29. It touches `governor.py`, `wiring.py`, `cli_gov.py` and `docs/DECISIONS.md`, so it conflicts with #30 to #34 the same way they conflict with each other: two additions at the same place, keep both.
+Merge #35 after #29. It touches `governor.py`, `wiring.py`, `cli_gov.py` and `docs/DECISIONS.md`, so it conflicts with #30 to #34 the same way they conflict with each other: two additions at the same place, keep both.
 
 ## Done
 
@@ -60,7 +61,7 @@ Nothing in step 2 stops, pauses or signals a running task, and no existing guard
 
 1. **#29** `duet/integration-1215` into `lead/production-1`. Then close #14, #15, #16, #17, #20, #23, #24, #19, #21 and #22.
 2. **#30** (#28), 3. **#31** (#26), 4. **#32** (#25), 5. **#33** (#27), 6. **#34** (#18). Each targets `duet/integration-1215`; retarget to `lead/production-1` once #29 is merged.
-7. The owner's words pull request (`duet/owner-words-1215`), same target. It is not in `duet/hardening-combined-1215`.
+7. **#35** (`duet/owner-words-1215`), the owner's words, handoffs and research; same target. It is not in `duet/hardening-combined-1215`.
 
 The five hardening branches were cut from the same commit, so from the second one on they conflict with what was merged before. Every conflict is two additions at the same place; keep both:
 

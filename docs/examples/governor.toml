@@ -80,11 +80,19 @@ answer_files = ["REPORT.md", "NEEDS_LEAD.md"]   # where a finished task's final 
 log_lines = 200                     # lines of `pueue log` read to classify a finished task (0 = none)
 owner_words = "hold"                # the brief's verbatim owner line must match `trefoil seal` (8.12): hold | note | off
 request_screen = "hold"             # a result whose "Request check:" is partly / not met holds its dependents: strict | hold | note | off
+handoff_order = "hold"              # the owner's words first, then each analysis_from lane's section (8.13): hold | note | off
+analysis_from = ["gemini", "claude"]   # lanes whose "## Analysis from <lane>" must follow the owner's words
 
 [governor.groups]                   # queue group -> lane; other groups are not touched
 agents = "codex"
 writers = "claude"
 research = "gemini"
+
+[governor.research]                 # optional: before every task runs, one lane looks for reusable work (8.13)
+lane = "gemini"
+command = "research-cli --task-dir {task_dir} --prompt-file {request} --out {report} {log_dirs}"
+log_dirs = ["logs"]                 # the only folders it may read, relative to this file
+on_failure = "hold"                 # once every attempt failed: hold | release
 
 [[governor.infer]]                  # resources for tasks whose folder has no RESOURCES.txt; every matching
                                     # rule adds its own, and an amount two rules give takes the larger value
@@ -205,7 +213,8 @@ hard_limits = [
 
 [routing]
 recent = 20
-reroute = "suggest"                 # "copy": run mode copies a card declined before any work to the next lane (8.12)
+reroute = "copy"                    # run mode copies a card declined before any work to the next lane (8.12); or "suggest"
+reroute_scope = "all"               # any enabled lane a governed group runs, local models included; or "category"
 reroute_on = ["declined", "punted"] # add "limit" to also copy a card a lane reported a limit on
 max_reroutes = 2                    # copies per card at most (labels -rr, -rr2)
 

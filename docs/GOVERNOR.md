@@ -147,7 +147,7 @@ Each finished task of a governed group is handled once per mode; `.trefoil/gover
 | Class | What the governor does |
 | --- | --- |
 | `quota` | hold new releases until the vendor reset or local deadline. Run mode persists the hold and can submit one opt-in copy (D41) |
-| `declined`, `punted` | the outcome is recorded for routing and a reroute suggestion (`routing.next_lane`, among lanes a governed group runs, never the lane that declined) is logged; with `[routing] reroute = "copy"` one stashed copy goes to that lane (8.12, D50); a hard limit blocks the card in every lane |
+| `declined`, `punted` | the outcome is recorded for routing and a reroute suggestion (`routing.next_lane`, among lanes a governed group runs, never the lane that declined) is logged; with `[routing] reroute = "copy"` (the default) one stashed copy goes to that lane, chosen among every governed lane, local models included (8.12, D50, D51); a hard limit blocks the card in every lane |
 | `limit` | recorded for routing as `limit` (the lane is not asked again for the card) and a note to check the evidence; rerouted like a decline only when `[routing] reroute_on` lists `limit` |
 | `off-request` | a clean run whose result does not meet the owner's request (8.12, D49): recorded for routing as `failed`, and tasks that wait for it stay held |
 | `blocked` | a note for the commander; not recorded for routing (the brief lacked something, not the lane) |
@@ -225,7 +225,7 @@ In run mode a configured `[report] hook` receives one short Markdown report for 
 
 - The built-in worker (`trefoil submit` / `trefoil run`) shares reset arithmetic with the governor. Its exhaustion detection still uses lane patterns. Effort, guards, lint, routing and general outcome classification remain outside the worker. It does honour a card's declared slots and locks (`resources`; declared RAM and VRAM amounts are left to the resource-class estimates), puts `owner_authorization` on the first line of the prompt and attaches the `[policy] hard_limits` block.
 - `trefoil gov submit` (adding governed work stashed through `PueueClient.add_stashed`) has no command yet.
-- Rerouting is a suggestion in the log and the report unless `[routing] reroute = "copy"` (8.12); even then only a card declined before any work is copied.
+- Rerouting copies only a card declined before any work (8.12); every other decline stays a suggestion in the log and the report, as does every decline with `[routing] reroute = "suggest"`.
 - The governor does not check quota windows at admission; quota comes in through lane holds after an exhausted run, through the planner's tier and through the candidate order (lanes under less quota pressure first).
 - The governor does not run the full brief lint at admission; `trefoil quick` lints what it writes and `trefoil lint` checks any brief. The owner's words check (8.12), which covers TF04, does run at every new release. The built-in worker does not run it. The card-level effort check (`effort.fallback_check`) is separate from D41's lane-level quota settings and remains unwired.
 
@@ -378,7 +378,7 @@ A brief with no verbatim line and no owner origin is not checked. `owner_words =
 
 The marks are kept in `.trefoil/governor_off_request.json` (run mode). A `REQUEST_CHECK.md` written after the mark that says `Request check: met` lifts it at the next tick; a reused task id lifts it too. The screen reads words a seat or a reviewer wrote. It cannot judge the work itself; `done_when` and the review still do that.
 
-**Reroute a declined card (D50).** `[routing] reroute` is `"suggest"` by default: a decline or punt is recorded and the next lane is named in the outcome note. With `"copy"`, run mode adds one stashed copy of the finished task to a running governed group of that lane, labelled `-rr` (then `-rr2` ...), with the same command and working directory, so the same task folder and brief. It is admitted like any task: guards, the owner's words, the order file (list the `-rr` label there; with `unlisted = "hold"` an unlisted copy stays held). The copy is made only when all of these hold, and otherwise the note says which failed and keeps the suggestion:
+**Reroute a declined card (D50, D51).** `[routing] reroute` is `"copy"` by default (`"suggest"` only names the next lane in the outcome note). The next lane is chosen by `routing.next_lane` among the category's lanes and, with `[routing] reroute_scope = "all"` (the default), every other enabled lane that a governed group runs, local models included: the category's lanes come first, in their order, then the rest in config order, and the best recent pass rate wins. `"category"` keeps to the category's list. A local model is a lane like any other: a `[lanes.X]` entry (with the `adapter` whose CLI runs it) and a `[governor.groups]` group whose commands start that CLI. Run mode adds one stashed copy of the finished task to a running governed group of that lane, labelled `-rr` (then `-rr2` ...), with the same command and working directory, so the same task folder and brief. It is admitted like any task: guards, the owner's words, the order file (list the `-rr` label there; with `unlisted = "hold"` an unlisted copy stays held). The copy is made only when all of these hold, and otherwise the note says which failed and keeps the suggestion:
 
 - the result is in `[routing] reroute_on` (default `["declined", "punted"]`; `"limit"` may be added);
 - `routing.next_lane` found a lane other than the one that declined: a hard-limit decline is never routed (D39), and lanes that declined, punted or reported a limit on the card before are left out;
@@ -386,5 +386,33 @@ The marks are kept in `.trefoil/governor_off_request.json` (run mode). A `REQUES
 - the card has fewer than `[routing] max_reroutes` copies (default 2, at most 10), counted from the label;
 - the run changed no file in the task folder other than its answer files, `PREFLIGHT.md`, `DONE.txt`, `EFFORT.txt`, `EFFORT_REASON.txt`, `REQUEST_CHECK.md` and `NEEDS_LEAD.md`: the lane declined before doing any work, so the copy does not start from half-done work.
 
-As with D41, the finished original and every running task are left alone (D35), the seen list is saved before the add, and shadow mode only logs `would reroute`. Changing groups does not rewrite a vendor-specific launcher: turn copies on only where the same command works in the target group.
+As with D41, the finished original and every running task are left alone (D35), the seen list is saved before the add, and shadow mode only logs `would reroute`. Changing groups does not rewrite a vendor-specific launcher: keep `reroute = "suggest"` where the same command does not work in the target group.
+
+### 8.13 The handoff order and research before the run (D51)
+
+**Owner's words first, then the analysis.** Every brief that carries the owner's words is checked at every new release for its layout (`[governor] handoff_order`, `hold` by default, or `note`, `off`):
+
+1. the `Owner's request, verbatim:` line is the first thing in the brief (after the front matter; blank lines, HTML comments and the owner's own `Owner authorization:` line may stand above it);
+2. right after it, before any other section, one `## Analysis from <lane>` section, with text, for each lane in `[governor] analysis_from` (empty by default; for example `["gemini", "claude"]`): that lane's judgment, analysis and breakdown of the request.
+
+So every lane that receives the brief, a sub-agent included, starts from the same words and the same breakdown in the same order. The seats in `analysis_exempt_seats` (default `["commander"]`) write that analysis and need none yet, and a research task (below) only reads. `seats.render(..., {"analyses": {"gemini": "...", "claude": "..."}})` writes the sections in place; the seat templates put the owner's words first. `trefoil lint` reports the same result as `OW02`.
+
+**Research before the run.** With `[governor.research]`, every new task in a governed group waits until one lane has looked for work it can reuse and for points the analysis missed:
+
+```toml
+[governor.research]
+lane = "gemini"
+command = "research-cli --task-dir {task_dir} --prompt-file {request} --out {report} {log_dirs}"
+log_dirs = ["logs", "/srv/agent-logs"]   # the folders it may read; nothing else is passed to it
+group = ""            # a governed group of that lane; empty: the first running one
+mode = "hold"         # hold: the task waits; note: it does not
+on_failure = "hold"   # hold | release, once every attempt failed
+attempts = 2
+attach = true         # put RESEARCH.md into the brief
+max_chars = 8000
+```
+
+For a stashed or queued task (not a paused one, not a research task), run mode writes `RESEARCH_REQUEST.md` in the task folder (the owner's words first, the brief, the listed folders, what to look for and what to write) and adds one stashed task to the research lane's group, labelled `-rs`, with `command` filled in (`{task_dir}`, `{brief}`, `{request}`, `{report}`, `{log_dirs}`, each quoted). The research task is admitted like any task. Once a `RESEARCH.md` newer than the request is in the folder, whoever wrote it, the governor puts it into the brief inside a marked block (`<!-- trefoil:research begin -->`), right after the owner's words and the analysts' sections, and holds the task for one more tick, so every check reads the brief as it now stands. Then it is released as usual. A research task that ends without the report is tried again up to `attempts` times; after that the task stays held (`on_failure = "hold"`, write `RESEARCH.md` by hand to go on) or is released without it (`"release"`). A changed brief is researched again; the research block itself is not a change. The records are kept in `.trefoil/governor_research.json` (run mode); shadow mode only says what it would add.
+
+While its research task runs in the same folder, the duplicate-goal guard would refuse the task; the research hold is shown instead, with the refusal as a note, and every guard runs again before the release. Trefoil reads no log itself: the folders go to the research lane's command, so what that lane may read is the owner's list in `trefoil.toml`.
 
