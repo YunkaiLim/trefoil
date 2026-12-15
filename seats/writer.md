@@ -49,6 +49,7 @@ Persona: {persona?}
 
 ## Done when
 {acceptance}
+- If this brief quotes the owner's request above, your report has a line `Request check: met`, `partly` or `not met`, followed by one sentence on how the result compares with those words. `partly` and `not met` keep work that waits for this task held until a reviewer agrees.
 
 ## Your call
 You decide: {your_call}

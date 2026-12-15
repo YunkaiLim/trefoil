@@ -50,6 +50,7 @@ import yaml
 
 from trefoil.cards import SEATS, TaskCard
 from trefoil.config import Config, ConfigError, load_extension_table
+from trefoil.ownerwords import fingerprint
 
 __all__ = [
     "AUTHORIZATION_LABEL", "END_OF_TEMPLATE", "HARD_LIMITS_HEADING", "LIMITS_MARKER", "METADATA_FIELDS", "SEATS", "WRITER_KINDS",
@@ -626,6 +627,8 @@ def _front_matter(seat: str, values: Mapping[str, Any], settings: SeatsConfig) -
             meta[key] = values[key]
     if values.get("owner_request") or values.get("origin"):
         meta["origin"] = values.get("origin") or "owner"
+    if _filled(values.get("owner_request")):
+        meta["owner_words"] = fingerprint(str(values["owner_request"]))  # checked at every release (D49)
     if _filled(values.get("siblings")):
         siblings = values["siblings"]
         meta["siblings"] = list(siblings) if isinstance(siblings, tuple) else siblings
