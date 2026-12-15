@@ -6,7 +6,10 @@ from importlib import import_module
 
 from trefoil.arena.game import Game
 
-_MODULES = {"duel": "trefoil.arena.games.duel", "skirmish": "trefoil.arena.games.skirmish", "tower": "trefoil.arena.games.tower"}
+_MODULES = {
+    "duel": "trefoil.arena.games.duel", "skirmish": "trefoil.arena.games.skirmish", "tower": "trefoil.arena.games.tower",
+    "raid": "trefoil.arena.games.raid",
+}
 
 
 def names() -> list[str]:
