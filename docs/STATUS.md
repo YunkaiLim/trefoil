@@ -14,7 +14,7 @@ The owner asked that every handoff to another model keep the owner's words uncha
 | Research before each run | none | `[governor.research]`: a `-rs` task in the research lane reads the owner's listed `log_dirs` for reusable work and missed points, writes `RESEARCH.md`, and the governor puts it into the brief before the release |
 | Results screened | a clean run passed whatever it did | `Request check: met / partly / not met`, or a reviewer's `REQUEST_CHECK.md`; `partly` and `not met` fail as `off-request` and hold the work after it (`request_screen`) |
 
-Evidence: `tests/test_owner_words.py` and `tests/test_handoff_research.py`, offline with the fake queue and synthetic folders; CI results are in #35.
+Evidence: `tests/test_owner_words.py` (40) and `tests/test_handoff_research.py` (35), offline with the fake queue and synthetic folders. On 8f7007b all 16 check runs are green: **1399 passed, 6 skipped, 2 xfailed** on each of ubuntu and windows with Python 3.11 and 3.12, and the real-pueue jobs pass.
 
 Needs lead (also in #35): the checks hold by default, so after an upgrade a brief with an unsealed or late verbatim line is held until it is sealed and laid out, or the setting is `"note"`; rerouting now copies by default, which changes D50's opt-in; `analysis_from` and `[governor.research]` are empty by default because lane names are the owner's; the `Owner authorization:` line may stay above the owner's words; the governor edits a brief only inside the research block; `trefoil run` and `trefoil quick` check none of this.
 
