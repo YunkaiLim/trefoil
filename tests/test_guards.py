@@ -532,3 +532,28 @@ def test_go_live_counts_as_public_only_with_a_public_target():
     # strong wording is unchanged, and negation still clears it
     assert flagged("完成后发布到线上。")
     assert not flagged("Do not go live on the website yet.")
+
+
+def test_a_quoted_regex_in_a_done_line_is_not_read_as_a_path():
+    line = "- file out/DONE.txt matches the pattern '(?i)\\\\A\\\\s*(?!partial:)\\\\S'"
+    assert "\\\\A\\\\s" in line
+    assert write_targets(f"## Done when\n\n{line}\n- then save `out/extra.md`\n") == ["out/DONE.txt", "out/extra.md"]
+    double = '- file out/a.txt matches the pattern "\\\\d+/\\\\d+" and write `logs/b.txt`'
+    assert write_targets(f"## Done when\n{double}\n") == ["out/a.txt", "logs/b.txt"]
+
+
+def test_done_criteria_paths_outside_the_write_list_are_refused_with_the_path():
+    brief = "Write the report to `out/report.md`."
+    inside = {"allowed_writes": ["out/**"], "done_paths": ["out/report.md", "work/t1/DONE.txt"]}
+    assert hit_names(ctx(brief=brief, folder="work/t1", profile=inside), SCOPE) == []
+    missing = {"allowed_writes": ["out/**"], "done_paths": ["out/report.md", "proof/run.xml"]}
+    # the gate resolves these against the project root: a task folder elsewhere does not cover them
+    (hit,) = evaluate(ctx(brief=brief, folder="work/t1", profile=missing), SCOPE_GUARD)
+    assert "the done criteria need proof/run.xml, outside the write list (out/**) and the task folder" in hit.evidence
+    assert hit_names(ctx(brief=brief, folder="proof", profile=missing), SCOPE) == []  # the task folder itself
+    rooted = {**missing, "project_root": "/srv/project", "done_paths": ["/srv/project/out/a.md", "/srv/project/proof/run.xml"]}
+    (hit,) = evaluate(ctx(brief=brief, folder="work/t1", profile=rooted), SCOPE_GUARD)
+    assert "the done criteria need /srv/project/proof/run.xml, outside" in hit.evidence
+    both = {"allowed_writes": ["docs/**"], "done_paths": ["out/report.md", "proof/run.xml"]}
+    (hit,) = evaluate(ctx(brief=brief, profile=both), SCOPE_GUARD)
+    assert "the brief writes to out/report.md and the done criteria need proof/run.xml, outside" in hit.evidence

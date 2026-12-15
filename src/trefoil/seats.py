@@ -20,6 +20,7 @@ Configuration::
     [seats.lint]
     disabled = ["BL23"]
     severity = { BL24 = "error" }
+    allowlist_width = 20   # TF09 warns when the write list covers more than this many files per file the brief names
 
     [policy]
     hard_limits = [
@@ -58,6 +59,7 @@ __all__ = [
     "load_template", "placeholders", "render", "seats_from_tables", "split_front_matter", "template_dirs",
 ]  # fmt: skip
 
+DEFAULT_ALLOWLIST_WIDTH = 20.0  # TF09: a write list this many times wider than the brief's file list is worth a look
 WRITER_KINDS = ("copy", "creative", "design", "audit")
 AUTHORIZATION_LABEL = "Owner authorization:"
 HARD_LIMITS_HEADING = "## Hard limits"
@@ -124,6 +126,7 @@ class SeatsConfig:
     hard_limits: tuple[HardLimit, ...] = ()
     lint_disabled: frozenset[str] = frozenset()
     lint_severity: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))  # rule id -> error | warn
+    lint_allowlist_width: float = DEFAULT_ALLOWLIST_WIDTH  # TF09: write list files per file the brief names; 0 = off
 
     def lane_for(self, seat: str) -> str | None:
         settings = self.seats.get(seat)
@@ -174,7 +177,7 @@ def seats_from_tables(
         templates_dir = ""
 
     context_rules = _context_rules(seats_table.get("context_rules", {}), problems)
-    disabled, severity = _lint_settings(seats_table.get("lint", {}), problems)
+    disabled, severity, allowlist_width = _lint_settings(seats_table.get("lint", {}), problems)
     hard_limits = _hard_limits(policy_table, problems)
 
     if problems:
@@ -187,6 +190,7 @@ def seats_from_tables(
         hard_limits=hard_limits,
         lint_disabled=frozenset(disabled),
         lint_severity=MappingProxyType(severity),
+        lint_allowlist_width=allowlist_width,
     )
 
 
@@ -248,16 +252,20 @@ def _context_rules(raw: Any, problems: list[str]) -> dict[str, tuple[str, ...]]:
     return rules
 
 
-def _lint_settings(raw: Any, problems: list[str]) -> tuple[set[str], dict[str, str]]:
+def _lint_settings(raw: Any, problems: list[str]) -> tuple[set[str], dict[str, str], float]:
     from trefoil.brieflint import RULES  # brieflint imports this module
 
     known = {rule.id for rule in RULES}
     if not isinstance(raw, Mapping):
         problems.append("[seats.lint] must be a table")
-        return set(), {}
+        return set(), {}, DEFAULT_ALLOWLIST_WIDTH
     for key in raw:
-        if key not in {"disabled", "severity"}:
+        if key not in {"disabled", "severity", "allowlist_width"}:
             problems.append(f"[seats.lint] unknown key {key!r}")
+    width = raw.get("allowlist_width", DEFAULT_ALLOWLIST_WIDTH)
+    if isinstance(width, bool) or not isinstance(width, (int, float)) or not math.isfinite(width) or width < 0:
+        problems.append("[seats.lint] allowlist_width must be a number, 0 or more (0 turns TF09 off)")
+        width = DEFAULT_ALLOWLIST_WIDTH
     disabled = raw.get("disabled", [])
     if not isinstance(disabled, list) or not all(isinstance(item, str) for item in disabled):
         problems.append("[seats.lint] disabled must be a list of rule ids")
@@ -277,7 +285,7 @@ def _lint_settings(raw: Any, problems: list[str]) -> tuple[set[str], dict[str, s
             problems.append(f"[seats.lint] severity of {rule_id} must be \"error\" or \"warn\"")
         else:
             result[rule_id] = level
-    return {item for item in disabled if item in known}, result
+    return {item for item in disabled if item in known}, result, float(width)
 
 
 def _hard_limits(policy_table: Any, problems: list[str]) -> tuple[HardLimit, ...]:

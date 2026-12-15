@@ -5,16 +5,18 @@ from __future__ import annotations
 import platform
 import shutil
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from trefoil import __version__
 from trefoil.adapters.base import AgentAdapter
 from trefoil.config import CONFIG_FILE, Config
+from trefoil.executors.pueue import ExternalTask
 from trefoil.hardware.base import HardwareBackend, HardwareReading
 from trefoil.jobqueue import JobQueue
 from trefoil.scheduler import over_threshold
+from trefoil.unreleased import Unreleased, started_without_release
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,16 @@ class CliStatus:
     adapter: str
     command: str
     path: str | None
+
+
+@dataclass(frozen=True)
+class GovernedQueue:
+    """What doctor needs to look at an external queue the governor governs."""
+
+    groups: Mapping[str, str]  # queue group -> lane
+    tasks: Sequence[ExternalTask] = ()
+    records: Sequence[Mapping[str, Any]] = ()  # decision-log rows
+    error: str = ""
 
 
 @dataclass(frozen=True)
@@ -43,6 +55,9 @@ class DoctorReport:
     gpu_probe_reason: str = ""  # why that probe was chosen
     memory_source: str = ""  # where RAM was read, when the backend says (psutil or /proc/meminfo)
     cpu_source: str = ""  # where CPU was read, when the backend says
+    governed_groups: tuple[str, ...] = ()  # [governor.groups]; empty: the governor section is left out
+    started_without_release: tuple[Unreleased, ...] = ()  # governed tasks the queue started past the governor
+    governor_error: str = ""  # why the external queue could not be read
 
     def to_dict(self) -> dict[str, Any]:
         reading = self.hardware
@@ -87,10 +102,19 @@ class DoctorReport:
             ],
             "queue": dict(self.queue_counts),
             "state_error": self.state_error,
+            "governor": {
+                "groups": list(self.governed_groups),
+                "started_without_release": [item.to_dict() for item in self.started_without_release],
+                "error": self.governor_error,
+            },
         }
 
 
-def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, AgentAdapter], queue: JobQueue | None = None) -> DoctorReport:
+def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, AgentAdapter], queue: JobQueue | None = None,
+            governed: GovernedQueue | None = None) -> DoctorReport:
+    """``governed``, when ``[governor.groups]`` is set: the governed groups, the external queue's
+    tasks (or why they could not be read) and the decision-log rows, for the "started without
+    release" check. Doctor only reads them."""
     reading: HardwareReading | None = None
     hardware_error = ""
     try:
@@ -132,6 +156,10 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
         gpu_probe_reason=config.hardware.gpu_probe_reason,
         memory_source=str(getattr(backend, "memory_source", "") or ""),
         cpu_source=str(getattr(backend, "cpu_source", "") or ""),
+        governed_groups=tuple(governed.groups) if governed else (),
+        started_without_release=(started_without_release(governed.records, governed.tasks, governed.groups)
+                                 if governed and not governed.error else ()),
+        governor_error=governed.error if governed else "",
     )
 
 
@@ -180,6 +208,15 @@ def render(report: DoctorReport) -> str:
             lines.append(f"  {cli.lane:<{width}}  found      {cli.path}")
         else:
             lines.append(f"  {cli.lane:<{width}}  not found  (looked for {cli.command!r} on PATH)")
+    if report.governed_groups:
+        lines += ["", f"Governor (governed groups: {', '.join(report.governed_groups)})"]
+        if report.governor_error:
+            lines.append(f"  could not read the external queue: {report.governor_error}")
+        elif report.started_without_release:
+            lines.append("  WARNING: started without release (add into governed groups with `pueue add --stashed`):")
+            lines.extend(f"    - {item.describe()}" for item in report.started_without_release)
+        else:
+            lines.append("  started without release: none")
     lines.extend(["", "Optional Antigravity lane (unverified flags, check your installed CLI)",
                   "[lanes.agy]", 'adapter = "gemini"', 'command = ["agy"]', ""])
     if report.state_error:

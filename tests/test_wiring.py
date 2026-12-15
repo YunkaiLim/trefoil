@@ -641,3 +641,38 @@ def test_a_reroute_suggestion_names_only_a_lane_the_governor_runs(root, clock, p
     assert outcome.failure_class == "declined"
     assert not any("gemini" in note for note in outcome.notes)  # no governed group runs gemini
     assert any(note.startswith("not rerouted:") for note in outcome.notes)
+
+
+# -- the card's done criteria against the write list (issue 28) -----------------------------------
+
+
+def test_done_criteria_outside_the_write_list_are_refused_at_admission_with_the_path(root, clock, pueue):
+    write_config(root)
+    card = ("---\ndone_when:\n  - file_exists: docs/install.md\n  - test_report: {path: proof/run.xml, min_passed: 1}\n---\n"
+            f"Rewrite `docs/install.md` so a new user can follow it.\n{TIME_BOX}\n")
+    for task, name, allowed in ((1, "narrow", "docs/**\n"), (2, "enough", "docs/**\nproof/**\n")):
+        folder = task_folder(root, name, card, "medium")
+        (root / "work" / folder / "ALLOWED_WRITES.txt").write_text(allowed, encoding="utf-8")
+        pueue.add(task, folder=folder, root=root)
+    result = wired(root, clock, pueue).tick("run")
+    assert result.decision(1).action == SKIP
+    reason = result.decision(1).reasons[0]
+    assert reason.startswith("refused by a guard: brief-scope-vs-allowed-writes [refuse]")
+    assert "the done criteria need proof/run.xml, outside the write list (docs/**) and the task folder" in reason
+    assert result.decision(2).action == RELEASE
+    released_and_written_only(pueue)
+
+
+def test_a_quick_folder_with_the_default_done_check_passes_the_scope_guard(root, clock, pueue):
+    from trefoil.quick import build_task_folder
+
+    write_config(root)
+    config = load_config(root)
+    templates = {"areas": {"docs": {"allowed_writes": ["docs/**"], "task_type": "docs"}}}
+    build_task_folder("Rewrite the install page so a new user can follow it (issue 12).", "docs", "codex", "work/quick",
+                      config, lambda brief, task_type, lane: ("medium", ("docs default",)), templates=templates,
+                      why="New users stop at step 3 (issue 12).")
+    assert "matches the pattern" in (root / "work" / "quick" / "TASK.md").read_text(encoding="utf-8")  # a quoted regex
+    pueue.add(1, folder="quick", root=root)
+    result = wired(root, clock, pueue).tick("run")
+    assert result.decision(1).action == RELEASE, result.decision(1).reasons
