@@ -118,6 +118,32 @@ def test_guards_refuse_hold_and_pass_through_the_governor(root, clock, pueue):
     released_and_written_only(pueue)
 
 
+PARKED_RULE = """
+[[guards.rules]]
+name = "parked-by-lead"
+incident = "a task the lead parked for another worker was picked by the scheduler"
+action = "hold"
+when.files_present = ["HELD_*.txt"]
+examples.pass = [{ files = ["TASK.md"] }]
+examples.fail = [{ files = ["TASK.md", "HELD_other-worker.txt"] }]
+"""
+
+
+def test_a_lead_parks_one_task_with_a_held_file_and_a_project_guard(root, clock, pueue):
+    write_config(root, extra=PARKED_RULE)
+    pueue.add(1, folder=task_folder(root, "parked", f"Fix the parser.\n{TIME_BOX}\n", "medium",
+                                    files=["HELD_other-worker.txt"]), root=root)
+    pueue.add(2, folder=task_folder(root, "next", f"Fix the docs.\n{TIME_BOX}\n", "medium"), root=root)
+    gov = wired(root, clock, pueue)
+    first = gov.tick("run")
+    assert first.decision(1).action == HOLD
+    assert any("parked-by-lead" in reason for reason in first.decision(1).reasons)
+    assert first.decision(2).action == RELEASE  # the parked task takes nobody's turn
+    (root / "work" / "parked" / "HELD_other-worker.txt").unlink()
+    clock.advance(seconds=5)
+    assert gov.tick("run").decision(1).action == RELEASE
+
+
 def release_one_per_tick(gov, pueue, clock, ticks):
     released = []
     for _ in range(ticks):

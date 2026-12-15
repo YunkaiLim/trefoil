@@ -1,5 +1,7 @@
 # Trefoil
 
+[![CI](https://github.com/YunkaiLim/trefoil/actions/workflows/ci.yml/badge.svg?branch=lead%2Fproduction-1)](https://github.com/YunkaiLim/trefoil/actions/workflows/ci.yml?query=branch%3Alead%2Fproduction-1)
+
 Trefoil queues Markdown tasks for several AI coding CLIs on one computer. A local worker checks resource limits, runs one lane per task and records the results of independent evidence checks in SQLite. The project also includes handoff packets, a project map, a rule-file linter, transcript mining, MCP tools and a simulation-based canary.
 
 **Current status** — The queue and CLI work with local test adapters on Windows. Real vendor flags, permission settings and usage reporting still need checks against your installed CLI versions. See [the handoff](docs/STATUS.md) for tested paths and remaining gaps.

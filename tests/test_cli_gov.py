@@ -49,6 +49,8 @@ class Cli:
         self.terminal = False  # whether a person is at the terminal
         self.typing = None  # (prompt) -> the line typed in answer
         self.prompts: list[str] = []
+        self.processes: list = []  # the fake process table (danger.ProcessInfo)
+        self.commit = None  # the fake commit charge in percent
 
     def ask(self, prompt):
         self.prompts.append(prompt)
@@ -66,6 +68,8 @@ class Cli:
             sleep=self.sleep,
             ask=self.ask,
             interactive=lambda: self.terminal,
+            processes=lambda: list(self.processes),
+            commit_percent=lambda: self.commit,
         )
         code = main(["--project", str(self.root), *argv], services)
         return code, capture.out.getvalue(), capture.err.getvalue()
@@ -177,6 +181,62 @@ def test_gov_explain_classifies_a_finished_task(cli):
     code, out, _ = cli("gov", "explain", "1")
     assert code == EXIT_OK
     assert "finished: lock-timeout" in out and "handling requeue_later" in out
+
+
+def test_gov_explain_shows_after_waits_and_the_order_position(cli):
+    toml = cli.root / "trefoil.toml"
+    toml.write_text(toml.read_text(encoding="utf-8").replace(
+        "[governor.groups]", '[governor]\norder_file = "release-order.toml"\n\n[governor.groups]'), encoding="utf-8")
+    (cli.root / "release-order.toml").write_text("order = [3, 2]\n", encoding="utf-8")
+    add(cli, 1, "first", f"Build it.\n{TIME_BOX}\n", status="Running", started=cli.clock())
+    add(cli, 2, "second", f"Use the build.\n{TIME_BOX}\n")
+    (cli.root / "work" / "second" / "AFTER.txt").write_text("1\n", encoding="utf-8")
+    add(cli, 3, "third", f"Something else.\n{TIME_BOX}\n")
+    code, out, _ = cli("gov", "explain", "2")
+    assert code == EXIT_OK and "after: 1 (released only once each of these succeeded)" in out
+    assert "decision now: hold" in out and "  - waiting for #1 (Running)" in out
+    code, out, _ = cli("gov", "explain", "3")
+    assert code == EXIT_OK and "  note: order position 1 of 2 (release-order.toml)" in out
+
+
+def test_gov_status_shows_a_scaled_lane_cap(cli):
+    toml = cli.root / "trefoil.toml"
+    toml.write_text(toml.read_text(encoding="utf-8").replace(
+        "[lanes.codex]\nmax_parallel = 2\n",
+        "[lanes.codex]\nmax_parallel = 2\nscale = [{ ram_free_mb_below = 12288, cap = 1 }, "
+        "{ ram_free_mb_at_least = 16384, cap = 2 }]\n"), encoding="utf-8")
+    cli("gov", "shadow", "--once")  # the fake machine has 28000 MB free
+    code, out, _ = cli("gov", "status")
+    assert code == EXIT_OK
+    assert "lane codex cap 2 of max_parallel 2 since" in out and "averaged free RAM 28000 MB is at least 16384 MB" in out
+    code, out, _ = cli("gov", "status", "--json")
+    assert json.loads(out)["lane_caps"]["codex"]["cap"] == 2
+
+
+def test_gov_writes_one_memory_alert_naming_the_owning_task(cli):
+    import sys
+
+    from trefoil.danger import ProcessInfo
+
+    hook = [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1] + '.hooked').write_text('x')", "{path}"]
+    toml = cli.root / "trefoil.toml"
+    toml.write_text(toml.read_text(encoding="utf-8") + f"\n[report]\ndanger_ram_free_mb = 30000\nhook = {json.dumps(hook)}\n",
+                    encoding="utf-8")  # the fake machine has 28000 MB free
+    add(cli, 1, "heavy", f"Bake the lights.\n{TIME_BOX}\n", status="Running", started=cli.clock())
+    command = cli.pueue.tasks[1]["command"]
+    cli.processes = [ProcessInfo(50, 1, "sh", 2, ("sh", "-c", command)),
+                     ProcessInfo(51, 50, "engine", 36000, ("engine", "-headless")),
+                     ProcessInfo(60, 1, "browser", 3000, ("browser",))]
+    code, out, err = cli("gov", "shadow", "--ticks", "3", "--interval", "30")
+    assert code == EXIT_OK
+    reports = cli.root / ".trefoil" / "reports"
+    alerts = sorted(reports.glob("alert-*.md"))
+    assert len(alerts) == 1 and len(list(reports.glob("*.hooked"))) == 1  # once, through the report hook too
+    text = alerts[0].read_text(encoding="utf-8")
+    assert "free RAM 28000 MB is below the danger line of 30000 MB" in text
+    assert "| 51 | engine | 36,000 MB | task #1 |" in text and "| 60 | browser | 3,000 MB | unknown |" in text
+    assert "memory alert written to" in out + err
+    assert not any(call[0] in ("kill", "pause", "remove") for call in cli.pueue.calls)
 
 
 # -- quick, guards, lint ------------------------------------------------------------------------------
@@ -358,6 +418,31 @@ def test_the_offline_guard_refuses_a_real_queue(tmp_path):
         PueueClient(exe=str(tmp_path / "pueue.exe")).status()
     with pytest.raises(AssertionError, match="real queue"):
         subprocess.run(["pueue", "status"], capture_output=True)
+
+
+def test_integration_tests_are_skipped_without_real_pueue(monkeypatch):
+    import conftest
+
+    class Item:
+        def __init__(self, marked):
+            self.marked, self.markers = marked, []
+
+        def get_closest_marker(self, name):
+            return object() if self.marked and name == "integration" else None
+
+        def add_marker(self, marker):
+            self.markers.append(marker)
+
+    monkeypatch.delenv("TREFOIL_PUEUE_DIR", raising=False)
+    plain, integration = Item(False), Item(True)
+    conftest.pytest_collection_modifyitems(None, [plain, integration])
+    assert plain.markers == [] and len(integration.markers) == 1
+    assert "TREFOIL_PUEUE_DIR" in integration.markers[0].kwargs["reason"]
+
+    monkeypatch.setenv("TREFOIL_PUEUE_DIR", "/nowhere")
+    later = Item(True)
+    conftest.pytest_collection_modifyitems(None, [later])
+    assert later.markers == []
 
 
 # -- review fixes -----------------------------------------------------------------------------------

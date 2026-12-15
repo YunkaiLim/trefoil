@@ -275,6 +275,49 @@ def test_no_hardware_reading_holds_everything(root, clock, pueue):
     assert result.errors == ("cannot read the hardware: sensor offline",)
 
 
+def _reading_rows(root):
+    log = root / ".trefoil" / "governor.jsonl"
+    return [row for row in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if row.get("event") == "reading"]
+
+
+def test_each_tick_logs_the_reading_it_used_only_when_it_moved_by_a_step(root, clock, pueue):
+    pueue.add(1, root=root)
+    samples = [reading(ram_used=4000), reading(ram_used=4100), reading(ram_used=4100, vram_used=1200),
+               reading(ram_used=6000), reading(ram_used=6000, cpu=40.0)]
+    gov = governor(root, clock, pueue, readings=samples)
+    for _ in samples:
+        gov.tick("shadow")
+        clock.advance(seconds=30)
+    rows = _reading_rows(root)
+    assert rows[0] == {"at": "2026-01-05T12:00:00.000+00:00", "mode": "shadow", "event": "reading",
+                       "ram_free_mb": 28000, "ram_total_mb": 32000, "cpu_percent": 5.0, "cpu_avg_percent": 5.0,
+                       "gpus": [{"index": 0, "vram_used_mb": 1000, "vram_total_mb": 16000}]}
+    # 100 MB of RAM and 200 MB of VRAM are under the step: no row; 1900 MB of RAM and a CPU jump are over it
+    assert [row["ram_free_mb"] for row in rows] == [28000, 26000, 26000]
+    assert rows[2]["cpu_percent"] == 40.0
+
+
+def test_a_failed_reading_is_logged_with_the_probe_error_once(root, clock, pueue):
+    pueue.add(1, root=root)
+
+    def broken():
+        raise RuntimeError("sensor offline")
+
+    gov = governor(root, clock, pueue, readings=broken)
+    gov.tick("run")
+    gov.tick("run")
+    assert [{k: v for k, v in row.items() if k != "at"} for row in _reading_rows(root)] == [
+        {"mode": "run", "event": "reading", "missing": True, "probe_errors": ["cannot read the hardware: sensor offline"]}]
+
+
+def test_a_gpu_probe_note_is_kept_in_the_reading_row(root, clock, pueue):
+    pueue.add(1, root=root)
+    blind = HardwareReading(5.0, 4000.0, 32000.0, gpus=(), gpu_note="the GPU tool did not answer within 10 s")
+    governor(root, clock, pueue, readings=blind).tick("shadow")
+    (row,) = _reading_rows(root)
+    assert row["gpus"] == [] and row["probe_errors"] == ["the GPU tool did not answer within 10 s"]
+
+
 # -- resources and locks --------------------------------------------------------------
 
 
@@ -506,18 +549,21 @@ def test_decisions_are_appended_to_the_log_once_per_change(root, clock, pueue):
     gov.tick("run")
     log = root / ".trefoil" / "governor.jsonl"
     records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    assert [r.get("event") or r["decision"] for r in records] == ["parallel", "release", "hold", "hold"]
-    assert records[1] == {
+    # the first line is the hardware reading the tick used; the second tick read the same, so none again
+    assert [r.get("event") or r["decision"] for r in records] == ["reading", "parallel", "release", "hold", "hold"]
+    assert records[2] == {
         "at": "2026-01-05T12:00:00.000+00:00", "mode": "run", "task": 1, "decision": "release", "lane": "codex",
         "status": "Stashed", "via": "enqueue", "reasons": [], "notes": ["no task folder in the command"],
         "taken": True, "group": "agents", "label": None,
     }
-    assert records[2]["reasons"] == ["group agents runs 1 of its 1 parallel tasks", "lane codex max_parallel 1 reached",
+    assert records[3]["reasons"] == ["group agents runs 1 of its 1 parallel tasks", "lane codex max_parallel 1 reached",
                                      "lane codex already released task 1 in this pass"]
-    assert records[3]["reasons"] == ["group agents runs 1 of its 1 parallel tasks", "lane codex max_parallel 1 reached"]
+    assert records[4]["reasons"] == ["group agents runs 1 of its 1 parallel tasks", "lane codex max_parallel 1 reached"]
     assert (root / ".trefoil" / ".gitignore").read_text(encoding="utf-8") == "*\n"
-    gov.tick("run")  # nothing changed: nothing new is written
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 4
+    gov.tick("run")  # nothing changed: no decision is written again, only the tick's heartbeat line
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 6 and json.loads(lines[-1]) == {
+        "at": "2026-01-05T12:00:00.000+00:00", "mode": "run", "event": "tick", "candidates": 1}
     assert "synthetic" not in log.read_text(encoding="utf-8")  # task environments never reach the log
 
 
@@ -598,7 +644,7 @@ def test_governor_settings_list_every_problem(root):
         "[governor.groups] other must name a lane",
         "[governor] folder_pattern needs one capture group for the folder",
         "[governor] brief_files must be a list of file names inside the task folder",
-        "[governor] warmup_seconds must be a number of 0 or more",
+        "[governor] warmup_seconds must be a number from 0 to 86400",
         "[governor] stash_held_queued must be true or false",
         "[governor] paused_by_governor must be a list of task ids",
         "[governor.infer] rule 1 pattern is not a valid regular expression: missing ), unterminated subpattern at position 0",

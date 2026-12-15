@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import subprocess
 import textwrap
@@ -32,12 +33,24 @@ class _GuardedPopen(_REAL_POPEN):
         super().__init__(args, *rest, **kwargs)
 
 
+def pytest_collection_modifyitems(config, items):
+    """``integration`` tests need real pueue binaries; they run only when TREFOIL_PUEUE_DIR is set."""
+    if os.environ.get("TREFOIL_PUEUE_DIR"):
+        return
+    skip = pytest.mark.skip(reason="integration: set TREFOIL_PUEUE_DIR to a folder with pueue and pueued")
+    for item in items:
+        if item.get_closest_marker("integration") is not None:
+            item.add_marker(skip)
+
+
 @pytest.fixture(autouse=True)
-def _offline_guard(monkeypatch):
-    """No test may start pueue or open a connection to anything but this machine."""
+def _offline_guard(monkeypatch, request):
+    """No test may start pueue or open a connection to anything but this machine. An
+    ``integration`` test may start the pueue it was given; the network stays closed to it too."""
     import socket
 
-    monkeypatch.setattr(subprocess, "Popen", _GuardedPopen)
+    if request.node.get_closest_marker("integration") is None:
+        monkeypatch.setattr(subprocess, "Popen", _GuardedPopen)
     real_connect = socket.socket.connect
 
     def connect(self, address):

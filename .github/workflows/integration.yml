@@ -1,0 +1,113 @@
+name: Integration
+
+# Governor mode against a real pueue daemon (tests/test_pueue_integration.py).
+# Each job downloads one pinned pueue release, checks its SHA-256, and runs the
+# `integration` tests with the network blocked, as the main CI does.
+# Locally: see "Integration tests" in docs/STATUS.md.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pueue:
+    name: ${{ matrix.os }} / pueue ${{ matrix.pueue }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 3.x writes a paused task's status as a string, 4.x as an object; both must parse
+          - os: ubuntu-latest
+            pueue: v3.4.1
+            client: pueue-linux-x86_64
+            client_sha256: 2396dabbb9c7506ad120e1bce7d92c33917c6e5bb7d0a53e8d762d9d59d6b869
+            daemon: pueued-linux-x86_64
+            daemon_sha256: 5f095cdf8c417def4bc29bf37b713e72a406ea3302d3e91f6a92d0398fe0c70d
+          - os: ubuntu-latest
+            pueue: v4.0.1
+            client: pueue-x86_64-unknown-linux-musl
+            client_sha256: 16aea6654b3915c6495bb2f456184fd7f3d418de3f74afb5eab04ae953cdfedf
+            daemon: pueued-x86_64-unknown-linux-musl
+            daemon_sha256: 8a97b176f55929e37cda49577b28b66ea345151adf766b9d8efa8c9d81525a0b
+          - os: windows-latest
+            pueue: v3.4.1
+            client: pueue-windows-x86_64.exe
+            client_sha256: ead8780f1c9d39df490d0b85a3d3d6f19bd9f351dc6ec65e3a262dcc6a547d28
+            daemon: pueued-windows-x86_64.exe
+            daemon_sha256: 510a45fdfdc86027e7a283ce206618395d424844303bc7861a72af78929c8a85
+          - os: windows-latest
+            pueue: v4.0.1
+            client: pueue-x86_64-pc-windows-msvc.exe
+            client_sha256: 1ac310e87cf2333a5852cecb9519c4b8f07ec0701c81aff3a82638dd0202c65c
+            daemon: pueued-x86_64-pc-windows-msvc.exe
+            daemon_sha256: de1274b4d369f31efa1df0a75eb810954666a87109f6a2594a1b777517740601
+    env:
+      TREFOIL_PUEUE_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install (locked)
+        run: uv sync --locked
+
+      - name: Download pueue ${{ matrix.pueue }} and check its SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/pueue-bin"
+          mkdir -p "$dir"
+          ext=""
+          if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
+          base="https://github.com/Nukesor/pueue/releases/download/${{ matrix.pueue }}"
+          curl -fsSL --retry 3 -o "$dir/pueue$ext" "$base/${{ matrix.client }}"
+          curl -fsSL --retry 3 -o "$dir/pueued$ext" "$base/${{ matrix.daemon }}"
+          echo "${{ matrix.client_sha256 }}  $dir/pueue$ext" | sha256sum -c -
+          echo "${{ matrix.daemon_sha256 }}  $dir/pueued$ext" | sha256sum -c -
+          chmod +x "$dir/pueue$ext" "$dir/pueued$ext"
+          "$dir/pueue$ext" --version
+          echo "TREFOIL_PUEUE_DIR=$dir" >> "$GITHUB_ENV"
+
+      # Linux: a fresh network namespace with only loopback up (pueue talks over a unix socket).
+      - name: Integration tests, network blocked (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo unshare --net -- sh -c '
+            ip link set lo up &&
+            exec sudo -u "$1" env "PATH=$2" "HOME=$3" "UV_CACHE_DIR=$4" "TREFOIL_PUEUE_DIR=$5" TREFOIL_PUEUE_REQUIRED=1 sh -c "
+              uv run --no-sync --offline python -I .github/ci/assert_offline.py &&
+              uv run --no-sync --offline pytest -p no:cacheprovider -m integration -rs tests/test_pueue_integration.py
+            "' sh "$USER" "$PATH" "$HOME" "${UV_CACHE_DIR:-$HOME/.cache/uv}" "$TREFOIL_PUEUE_DIR"
+
+      # Windows: outbound firewall rules for the test interpreter; pueue talks over TCP on loopback.
+      - name: Block outbound traffic for the test interpreter (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = uv run --no-sync python -I -c "import os, sys; print(os.path.realpath(sys.executable)); print(os.path.realpath(getattr(sys, '_base_executable', sys.executable)))"
+          foreach ($p in ($paths | Sort-Object -Unique)) {
+            New-NetFirewallRule -DisplayName "trefoil-ci-offline $p" -Direction Outbound -Program $p -Action Block | Out-Null
+          }
+          Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True
+
+      - name: Integration tests, network blocked (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          uv run --no-sync --offline python -I .github/ci/assert_offline.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --no-sync --offline pytest -p no:cacheprovider -m integration -rs tests/test_pueue_integration.py

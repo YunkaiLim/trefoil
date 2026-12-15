@@ -38,7 +38,7 @@ Rules:
 2. **Held means stashed.** A governed group keeps its parallel setting at the lane cap. New work is submitted stashed. The governor enqueues one task per release. Opt-in delayed quota copies are the exception. At expiry the external scheduler can start a copy between governor checks (section 8.4).
 3. **One source of truth per fact.** Task state comes from the external queue. Admission reasons and history come from Trefoil's decision log. Queue writes consist of release commands, parallel settings for governed groups and the opt-in quota copy in D41.
 4. **Shadow first.** `trefoil gov shadow` computes and logs every decision without acting. `trefoil gov run` acts. Switching needs no restart of the external queue. Both take `--once`, `--interval S` (default 30) and `--ticks N`; `trefoil gov status` shows the last decision per task and `trefoil gov explain TASK_ID` shows why a task is released, held or skipped right now, without writing anything.
-5. **Warm-up.** A task the external queue started less than `warmup_seconds` ago counts as "warming": its expected RAM/VRAM is added to the reading (the load is not visible yet).
+5. **Warm-up.** A task the external queue started less than `warmup_seconds` ago (0 to 86400) counts as "warming": its expected RAM/VRAM is added to the reading (the load is not visible yet).
 
 ### 2.1 Task profile
 
@@ -122,7 +122,7 @@ The modules above are wired together in `trefoil.wiring` (`build_governor`) and 
 
 A task that wants a GPU is held when there is no GPU reading (the probe failed or timed out) while a VRAM limit applies to it; only `[hardware] gpu_probe = "none"` turns that into a note. Each decision notes the model its tier becomes on the lane (`model: ...`); `gov explain` shows it too.
 
-Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome | idle` lines). A decision that has not changed since the last tick is not written again.
+Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome | idle | scale | tick | reading` lines). A decision that has not changed since the last tick is not written again; a tick that writes nothing else writes one `event: tick` line (`at, mode, candidates`), so a reader can tell a quiet governor from one that was not running. Each tick also writes the hardware reading it decided on as one `event: reading` line (`ram_free_mb, ram_total_mb, cpu_percent, cpu_avg_percent`, `gpus` with `index, vram_used_mb, vram_total_mb` each, and `probe_errors` when a probe failed or noted a problem; `missing: true` when there was no reading). The line is skipped while the reading stays within a small step of the last one written (256 MB of free RAM, 5 points of CPU, 256 MB of VRAM on any GPU; any change in probe errors, totals or the set of GPUs counts), so the log stays small and the last `reading` line is the reading in force.
 
 ### 8.2 Effort in governor mode
 
@@ -205,7 +205,8 @@ In run mode a configured `[report] hook` receives one short Markdown report for 
 | `trefoil gov shadow [--once] [--interval S] [--ticks N]` | decide and log; release nothing |
 | `trefoil gov run [--once] [--interval S] [--ticks N]` | decide, log and release |
 | `trefoil gov status [--limit N] [--json]` | the last record per task, lane holds, full power |
-| `trefoil gov explain TASK_ID` | profile, effort, decision, guard hits or finished-task class; writes nothing |
+| `trefoil gov explain TASK_ID` | profile, effort, `after` list, decision (with "waiting for #N" or "order position k"), guard hits or finished-task class; writes nothing |
+| `trefoil gov agreement [--since T] [--window-min N] [--tick-s S] [--json]` | shadow decisions against the queue's real start times (8.8); exit 0 only when ready to take over; reads only |
 | `trefoil quick BRIEF --area A --lane L --dir D [--why W] [--dry-run] [--force]` | a task folder from a short brief (`TASK.md` with Why, Your call, a blocker exit and the hard-limits block; `EFFORT.txt` with its reason, allowed writes, done criteria). A brief that matches a hard limit is refused; `TASK.md` is linted and a lint error refuses the folder unless `--force` |
 | `trefoil guards list \| test \| proposals \| accept NAME` | the guards in force, their examples, drafts from repeated unknown failures |
 | `trefoil lint BRIEF_FILE [--folder DIR] [--seat S] [--task-type T]` | brief lint (`seats/LINT.md`); exit 1 on errors |
@@ -222,3 +223,124 @@ In run mode a configured `[report] hook` receives one short Markdown report for 
 - Rerouting is a suggestion in the log and the report; nothing resubmits a declined task automatically.
 - The governor does not check quota windows at admission; quota comes in through lane holds after an exhausted run, through the planner's tier and through the candidate order (lanes under less quota pressure first).
 - The governor does not lint briefs at admission; `trefoil quick` lints what it writes and `trefoil lint` checks any brief. The card-level effort check (`effort.fallback_check`) is separate from D41's lane-level quota settings and remains unwired.
+
+### 8.8 Taking over: shadow-versus-actual agreement
+
+Before `gov run`, run `gov shadow` next to the existing scheduler, then `trefoil gov agreement`. It reads the shadow lines of the decision log and the start times in `pueue status --json` (tasks of governed groups only) and judges two kinds of item:
+
+- **Each task that really started** (`--since` and later). Shadow agrees when it said `release` for the task within one and a half ticks before the start, or held it only because its lane had already released a task in that pass (it would have gone at the next tick). Otherwise it is a *shadow too strict* disagreement with shadow's last reasons.
+- **Each shadow "would release"**: a run of consecutive `release` lines for one task counts once, from its first line. Shadow agrees when the task really started within `--window-min` minutes (default 10). Otherwise it is a *shadow too loose* disagreement with what really happened: still stashed or queued, started N minutes later, or gone from the queue.
+
+Not judged, and not counted: a start with no shadow tick within one and a half ticks of it (shadow was stopped, or the log has a gap), a task shadow never decided on before it started (the queue started it between two ticks), and a release whose window has not ended. Two shadow ticks more than three ticks apart are listed as a missing stretch; a restart shows as one, and decisions logged again after it do not start a new release run. The tick is the median gap between shadow lines, or `--tick-s`. Logs written before the `tick` heartbeat existed show quiet stretches as gaps, which only leaves more items unjudged.
+
+Agreement is agreements over judged items. A *too strict* disagreement whose reasons include a hard limit (`hard-limit [...]`), a hard cap (lane, account or resource-class `max_parallel`, a lane's scaled cap, `effort-cap`) or a hardware limit (RAM, VRAM, CPU, disk, GPU) means reality broke a limit shadow kept; these are listed first, as "reality was unsafe here". The other disagreements are grouped by reason. Each disagreement ends with `reading: ...`, the last `event: reading` line at or before its moment (free RAM, CPU average, VRAM per GPU, probe errors), so a hardware hold can be checked against what shadow saw; logs from before reading lines leave it out. The last line is the verdict: `ready to take over` only when agreement is at least `[governor] takeover_agreement_min` (default 95) and reality broke no limit; with nothing to compare it is not ready. The exit code is 0 when ready and 1 otherwise, so a script can gate `gov run` on it.
+
+Example (from `tests/fixtures/agreement`, shortened):
+
+```
+Shadow vs actual, over the whole decision log (now 2026-01-05T11:00:30.000+00:00)
+tick 30 s (measured from the log); a shadow release must be followed by a real start within 10 min
+compared 10: 4 agree, 6 disagree -> agreement 40.0%; not judged 3; shadow ticks 102
+
+Reality was unsafe here (shadow held these for a limit, the queue started them anyway):
+  - #4 [codex] at 2026-01-05T10:21:00.000+00:00: shadow said hold: lane codex max_parallel 2 reached; reality: started at ...
+
+Disagreements by reason:
+  shadow too loose, still Stashed (1):
+    - #5 [codex] at 2026-01-05T10:22:00.000+00:00: shadow would have released it at ...; reality: did not start: still Stashed
+
+verdict: not ready to take over: reality broke a hard cap, a hardware limit or a hard limit 3 times (listed first); agreement 40.0%
+```
+
+### 8.9 Release order and `after`
+
+Two owner tools, both read again on every tick, so an edit takes effect at the next tick. Code: `trefoil.ordering`.
+
+**Order file.** `[governor] order_file = "release-order.toml"` (relative to the project root) names a TOML file with `order = [...]`, or a JSON file holding a list or `{"order": [...]}` (example: `docs/examples/release-order.toml`). Entries are queue task ids (`12`, `"12"`, `"#12"`) or names. Listed candidates are considered first, in the file's order. The order only decides who goes first among them: a listed task held for a cap, a lock or the hardware does not stop the next one. Entries for tasks that are not in the queue (done and cleaned, or not submitted yet) are passed over.
+
+The file's `unlisted` key says what happens to a candidate it does not list:
+
+```toml
+order = [12, "level-07"]
+unlisted = "hold"    # the default: an unlisted task is never released while the file is in use
+# unlisted = "after" # released only once no listed task is still stashed or queued, then in its usual order
+```
+
+- `"hold"` (the default, also for a bare JSON list): the task is held with `not in the order file (FILE); unlisted tasks are held (unlisted = "hold")`. It never takes a free slot, or a lane's one release of the pass, from a listed task. In run mode a held queued task is stashed again, as for any hold (`stash_held_queued`). With the file removed, the usual order applies again.
+- `"after"`: the task is held while any listed task is still stashed or queued and was not released earlier in the same pass (`... released after every listed task, and #N has not started yet`). A listed task that is running, paused or done no longer counts. A listed task that stays held (a lock, a slot) keeps every unlisted task waiting. Once none is waiting, unlisted tasks keep their usual place (priority, quota pressure, id).
+
+A file that cannot be read or parsed, or that has an unknown key or an `unlisted` other than `"hold"` or `"after"`, is a tick note and the usual order is used; nothing is held for it.
+
+**Parking one task.** To keep a single task back without listing everything else, a lead drops a file in its task folder and gives the project a guard rule that holds on it (GUARDS.md, `[[guards.rules]]`):
+
+```toml
+[[guards.rules]]
+name = "parked-by-lead"
+incident = "a task the lead parked for another worker was picked by the scheduler"
+action = "hold"
+when.files_present = ["HELD_*.txt"]
+examples.pass = [{ files = ["TASK.md"] }]
+examples.fail = [{ files = ["TASK.md", "HELD_other-worker.txt"] }]
+```
+
+The task is held with the rule's name while any `HELD_*.txt` is in its folder, and released at the next tick after the file is removed. A held task takes no slot, so the next candidate goes in its place. `gov explain` shows `order position k of n (file)`.
+
+**`after`.** A task waits for other tasks with an `AFTER.txt` in its task folder (one entry per line; blank lines and `#` comments are ignored, but a line starting `#12` names task 12) or with an `after: [12, "schema-migration"]` field in its card's front matter. `AFTER.txt` wins when both are there. The task is not released until every task it names finished with success:
+
+| Predecessor | Hold reason |
+| --- | --- |
+| still stashed, queued, running or paused | `waiting for #N (Running)` |
+| finished but not with success (failed, killed, dependency failed) | `waiting: #N failed (Done (Failed, exit 1)); it stays held until #N succeeds or leaves its after list` |
+| gone from the queue, and never seen succeeding | `waiting for #N: it is not in the queue and no record shows that it succeeded ...` |
+| a name that matches no task, or more than one | `after: 'name' names no task ...` / `... names more than one task (#1, #2); use a task id` |
+
+Unlike pueue's own `--after`, a failed predecessor never fails the task on its behalf: the task stays held until the owner reruns the predecessor or edits the list. Tasks seen finishing with success are kept in `.trefoil/governor_succeeded.json` (the newest 5000), so an `after` on a task removed by `pueue clean` still holds after a restart. A paused task the governor resumes was admitted before, so its `after` list is not checked again. A task id the queue reuses for new work is read live and dropped from that record. `gov explain` writes nothing there.
+
+Names resolve to queue tasks by card `id` (front matter), task label or task folder name. A number is always a task id. Tasks whose `after` lists form a cycle are skipped with the cycle spelled out (`after: cycle #1 -> #2 -> #1; none of these is released until ...`); a task waiting on a cycle member is held, waiting for it.
+
+### 8.10 Lane caps that follow free memory: `[lanes.X.scale]`
+
+`max_parallel` is the owner's hard cap. A lane can also give bands that lower it while memory is short (code: `trefoil.scale`):
+
+```toml
+[lanes.codex]
+max_parallel = 2
+scale = [
+    { ram_free_mb_below = 12288, cap = 1 },
+    { ram_free_mb_at_least = 16384, cap = 2 },
+]
+```
+
+`[lanes.codex.scale]` with `bands = [...]` is the same, and that table form also takes `raise_after_s` (below). Each band has `cap` and exactly one of `ram_free_mb_below`, `ram_free_mb_at_least`, `vram_free_mb_below` or `vram_free_mb_at_least` (free VRAM is that of the GPU with the least free). A band's cap must be 1 or more and at most the lane's `max_parallel`, which a scaled lane must have.
+
+- **Averaged.** The bands are checked against free RAM and VRAM averaged over the last `[hardware] cpu_samples` readings (default 3, one per tick; with a 30 s tick that is the last 60 s), so one noisy sample does not move the cap. A governor that has just started averages the readings it has so far.
+- **Lower fast, raise slow.** A lower cap applies at the tick the average asks for it. A higher cap applies only after the average has asked for it on every tick for `raise_after_s` seconds (default 600, at most 86400; 0 raises at once). A tick where it no longer asks (between bands or below) starts that wait over, and so does a tick without a reading or a restart. A short spike of free memory therefore never raises the cap, while a drop is never delayed.
+- **Hysteresis.** When several bands match, the lowest cap wins. When none matches (between bands), the current cap is kept. Before any band has matched, the lane starts at the lowest band cap. A tick without a hardware reading keeps the cap.
+- **Admission.** A lane at its scaled cap holds new releases with `lane X scaled cap N reached (...)`, next to the usual `max_parallel` reason.
+- **Run mode** sets the mapped queue group's parallel to the cap. A lower cap only stops new starts: running tasks go on, nothing is paused or stopped (D35). The parallel is raised again only where the scaling lowered it, and never above the group's own value from before (an owner's lower limit stays, unless `[governor] raise_parallel = true`). If the owner changes the group's parallel meanwhile, that value counts as the owner's from then on. A scaled lane's group is left out of the first-tick `max_parallel` adjustment (8.1); the scaling does it.
+- **Shadow mode** works out and logs the same caps and holds, and changes nothing in the queue.
+- **Record.** Each change is one decision-log line, `event: scale` with the lane, the previous and new cap, `max_parallel`, the reason, the averaged reading and the window it was averaged over (`average_ticks` readings spanning `average_span_s` seconds); a raise also gives how long it waited (`raise_after_s`, and "has been for N s" in the reason). `gov status` shows each scaled lane's current cap and why (`lane_caps` in `--json`); the report lists the changes since the last report under "Lane caps". The current caps are kept per mode in `.trefoil/governor_scale.json`, so a restart between bands keeps the cap it had.
+
+### 8.11 Memory danger alerts
+
+The hardware limits in `[hardware.thresholds]` already stop new releases when memory runs short. A danger line also tells the owner who is using the memory (code: `trefoil.danger`):
+
+```toml
+[report]
+danger_ram_free_mb = 6000        # free RAM below this
+danger_commit_percent = 85       # commit charge at or above this percent of the commit limit
+danger_vram_free_mb = 0          # free VRAM (the GPU with the least free) below this; 0 = off
+danger_cooldown_minutes = 30
+danger_top = 5
+```
+
+After each tick of `gov shadow` or `gov run`, a crossed line writes `alert-<time>.md` and `.json` in the report folder and runs the report hook with its path, like a report. The alert lists:
+
+- each line that was crossed, with the reading;
+- the `danger_top` processes by working set (psutil's `rss`, which is the working set on Windows), each with its owner: `task #N` when the process is the queue task's own (its command line holds the task's command or its task folder) or runs under it, `task #N (via lock NAME)` or `lock NAME` when it is the pid in a held lock file, else `unknown`. Command lines are compared without case, `.exe`, quotes, and with `\` read as `/`, so the same task matches on Windows and Linux;
+- what Trefoil is doing: how many tasks the last tick held for a hardware limit, and that it does not stop, pause or signal any process (D35);
+- what the owner could do: check the named tasks (and stop one themselves if it is stuck), close large processes outside the queue, lower `max_parallel` or add `[lanes.X.scale]` bands (8.10).
+
+There is at most one alert per `danger_cooldown_minutes` (at most 10080, one week) while the danger lasts, and a new crossing inside that time does not alert again. The time of the last alert is kept in `.trefoil/danger_state.json`, so a restart does not repeat it. The process table is read only when an alert is due.
+
+Commit charge: on Linux `Committed_AS` of `CommitLimit` in `/proc/meminfo`; elsewhere RAM in use plus page file in use, of RAM plus page file, from psutil (close to the Windows commit charge). When it cannot be read, that line is not checked.

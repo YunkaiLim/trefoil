@@ -28,6 +28,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from trefoil import danger
+from trefoil.danger import DangerSettings
 from trefoil.config import Config, load_extension_table
 from trefoil.quota import QuotaState
 
@@ -71,6 +73,7 @@ class ReportSettings:
     dir: str = ".trefoil/reports"  # relative to the project root
     first_window_hours: float = 24.0  # the first report covers this many hours; 0 = everything on record
     list_limit: int = 30  # lines per list in the Markdown report, then "and N more"; 0 = no limit
+    danger: DangerSettings = DangerSettings()  # danger_* keys: memory alerts (trefoil.danger)
 
     @classmethod
     def from_table(cls, table: Mapping[str, Any]) -> "ReportSettings":
@@ -79,7 +82,8 @@ class ReportSettings:
         if not isinstance(table, Mapping):
             raise ReportError(["[report] must be a table"])
         known = {"idle_minutes", "suggest_reset_minutes", "suggest_unused_percent", "every_minutes", "hook",
-                 "hook_timeout_s", "dir", "first_window_hours", "list_limit"}
+                 "hook_timeout_s", "dir", "first_window_hours", "list_limit",
+                 *danger.KEYS}
         for key in table:
             if key not in known:
                 problems.append(f"[report] unknown key {key!r}")
@@ -118,6 +122,7 @@ class ReportSettings:
                 problems.append("[report] dir must be a path")
             else:
                 values["dir"] = table["dir"].strip()
+        values["danger"] = danger.settings_from_table(table, problems)
         if problems:
             raise ReportError(problems)
         return cls(**values)
@@ -289,7 +294,9 @@ def build_report(
     _require_aware(now, "now")
     if since is not None:
         _require_aware(since, "since")
+    decision_log_rows = list(decision_log_rows or ())
     rows, skipped = _read_rows(decision_log_rows)
+    cap_changes = _scale_changes(decision_log_rows, since)
     tasks = _tasks(external_tasks_summary)
     known = {task.id: task for task in tasks}
     latest: dict[str, Mapping[str, Any]] = {}
@@ -369,6 +376,7 @@ def build_report(
         "lanes": {name: counts[name] for name in sorted(counts)},
         "idle": [lane.to_dict() for lane in idle],
         "quota": quota,
+        "lane_caps": cap_changes,
         "suggestions": all_suggestions,
         "notes": notes,
     }
@@ -640,6 +648,12 @@ def _render(data: Mapping[str, Any], finished, held, failed, idle, limit: int = 
                 f"| {entry['lane']} | {entry['left_minutes']:g} min ({entry['left_percent']:.0f}%) | "
                 f"{entry['budget_minutes']:g} min | {_short(entry['resets_at'])} | {entry['minutes_to_reset']:.0f} min |"
             )
+    if data["lane_caps"]:
+        lines += ["", f"## Lane caps ({len(data['lane_caps'])} changes)"]
+        for change in data["lane_caps"]:
+            before = "start" if change["previous"] is None else change["previous"]
+            lines.append(f"- {_short(change['at'])} {change['lane']}: {before} -> {change['cap']} "
+                         f"(max_parallel {change['max_parallel']}, {change['mode']}): {change['why']}")
     if data["suggestions"]:
         lines += ["", "## Suggestions"]
         lines += [f"- {text}" for text in data["suggestions"]]
@@ -654,6 +668,22 @@ def _capped(lines: list[str], limit: int) -> list[str]:
     if not limit or len(lines) <= limit:
         return lines
     return lines[:limit] + [f"- and {len(lines) - limit} more (every one is in the JSON report)"]
+
+
+def _scale_changes(rows: Iterable[Any], since: datetime | None) -> list[dict[str, Any]]:
+    """The governor's ``event: scale`` rows (lane caps that follow free memory) since the last report."""
+    changes = []
+    for row in rows:
+        if not isinstance(row, Mapping) or row.get("event") != "scale" or not isinstance(row.get("lane"), str):
+            continue
+        moment = _moment(_first(row, "time", "at", "ts"))
+        if moment is None or (since is not None and moment < since):
+            continue
+        changes.append({"at": _iso(moment), "lane": row["lane"], "mode": str(row.get("mode") or "?"),
+                        "previous": row.get("previous"), "cap": row.get("cap"),
+                        "max_parallel": row.get("max_parallel"), "why": str(row.get("why") or "")})
+    changes.sort(key=lambda change: change["at"])
+    return changes
 
 
 def _task_line(task: TaskSummary) -> str:
