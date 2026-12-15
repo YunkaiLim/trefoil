@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/YunkaiLim/trefoil/actions/workflows/ci.yml/badge.svg?branch=lead%2Fproduction-1)](https://github.com/YunkaiLim/trefoil/actions/workflows/ci.yml?query=branch%3Alead%2Fproduction-1)
 
+[简体中文](README.zh-CN.md)
+
 Trefoil queues Markdown tasks for several AI coding CLIs on one computer. A local worker checks resource limits, runs one lane per task and records the results of independent evidence checks in SQLite. The project also includes handoff packets, a project map, a rule-file linter, transcript mining, MCP tools and a simulation-based canary.
 
 **Current status** — The queue and CLI work with local test adapters on Windows. Real vendor flags, permission settings and usage reporting still need checks against your installed CLI versions. See [the handoff](docs/STATUS.md) for tested paths and remaining gaps.
@@ -85,7 +87,7 @@ A quota window's `budget_minutes` is your own time throttle. It cannot tell you 
 
 ## Govern an existing pueue queue
 
-Governor mode lets Trefoil decide when the tasks of a running [pueue](https://github.com/Nukesor/pueue) queue may start, without owning their processes. It reads `pueue status --json` and releases a task with `pueue enqueue` or `pueue start`. It never pauses, kills or restarts a task. Map the queue groups you want governed to lanes, then start in shadow mode, which logs every decision and releases nothing:
+Governor mode lets Trefoil decide when the tasks of a running [pueue](https://github.com/Nukesor/pueue) queue may start, without owning their processes. It reads `pueue status --json` and releases a task with `pueue enqueue` or `pueue start`. It never pauses, kills or restarts a task. Map the queue groups you want governed to lanes, then start in shadow mode, which logs every decision and releases nothing. `uv run trefoil --project DIR init --governor` writes a starter file from your queue groups, your hardware and the agent CLIs it finds; [the governor quickstart](docs/QUICKSTART-governor.md) walks through it. By hand, the core of the file is:
 
 ```toml
 [lanes.codex]

@@ -216,6 +216,7 @@ In run mode a configured `[report] hook` receives one short Markdown report for 
 | `trefoil route explain CATEGORY [--card ID] [--text TEXT]` | lane scores and the next lane, or the hard limit that blocks the card |
 | `trefoil method suggest 3d\|video --need key=value...` | production methods scored from measured hardware |
 | `trefoil skills suggest BRIEF` | skill files that fit a brief |
+| `trefoil init --governor [--map GROUP=LANE] [--pueue EXE] [--output FILE]` | a starter `trefoil.toml`: each `pueue status --json` group mapped to a lane the owner confirms at the terminal or with `--map` (an unconfirmed guess stays a commented line; an unmapped group is not governed), absolute RAM, VRAM and CPU limits from one hardware reading with a one-line reason each, and the agent CLIs found on PATH. Reads the queue only; never replaces an existing file. Walk-through: `QUICKSTART-governor.md` |
 
 ### 8.7 Not built yet
 
