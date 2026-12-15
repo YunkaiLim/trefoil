@@ -12,17 +12,17 @@ import secrets
 import sqlite3
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from trefoil import agreement, brieflint, danger, guards, methods, planner, quick, report, routing, skills
+from trefoil import agreement, brieflint, danger, debt, guards, methods, planner, quick, report, routing, skills
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
 from trefoil.doctor import GovernedQueue
-from trefoil.governor import LOG_FILE, RELEASE, SHADOW, Governor, TickResult, load_governor_settings, make_client
+from trefoil.governor import LOG_FILE, RELEASE, SHADOW, Governor, TickResult, find_folder, load_governor_settings, make_client
 from trefoil.governor import profile as profile_task
 from trefoil.hardware.history import HardwareHistory, RecordingBackend, history_path
 from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError, load_max_hours, parse_until
@@ -242,6 +242,16 @@ def _gov_loop(ctx: Any) -> int:
                     if not delivery.ok:
                         failed = True
                         _log(ctx, f"error: {delivery.note}")
+            if result.owed and mode != SHADOW and report_settings.hook:
+                try:
+                    delivery = report.deliver_debt(result.owed, result.at, ctx.config.root, report_settings)
+                except OSError as exc:
+                    failed = True
+                    _log(ctx, f"error: the review report could not be written: {exc}")
+                else:
+                    if not delivery.ok:
+                        failed = True
+                        _log(ctx, f"error: {delivery.note}")
             if watch is not None:
                 failed = not _memory_alert(ctx, governor, result, watch, report_settings) or failed
             count += 1
@@ -314,6 +324,8 @@ def _print_tick(ctx: Any, result: TickResult, shown: dict[int, tuple[Any, ...]])
     _log(ctx, f"{result.mode}: {summary or 'no candidates'}{taken}", result.at)
     for event in result.idle:
         ctx.say(f"  idle: {event.message}")
+    for item in result.owed:
+        ctx.say(f"  unreviewed: {item.describe()}")
     for outcome in result.outcomes:
         ctx.say(f"  {outcome.decision} {outcome.task_id} ({outcome.lane or '-'}): {outcome.failure_class or '-'}"
                 + (f" - {outcome.evidence}" if outcome.evidence and outcome.failure_class != "ok" else ""))
@@ -619,6 +631,30 @@ def _report(ctx: Any) -> int:
     return EXIT_OK if built else EXIT_PROBLEMS
 
 
+def _acceptance_debt(ctx: Any, settings: Any, report_settings: report.ReportSettings, tasks: Sequence[Any],
+                     rows: Sequence[Mapping[str, Any]], now: datetime):
+    """What the owner report lists as unreviewed: finished tasks without a review marker or an
+    accepting outcome row, and the open pull requests of ``[report] debt_repos``. ``None`` for
+    the tasks when the debt list is off. Pull requests are read with ``gh``; a failure is a note."""
+    wanted = report_settings.debt
+    if not wanted.enabled:
+        return None, (), ()
+    root = ctx.config.root
+
+    def shown(folder: Path) -> str:
+        try:
+            return folder.resolve().relative_to(root.resolve()).as_posix()
+        except (ValueError, OSError):
+            return folder.as_posix()
+
+    owed = debt.unaccepted(tasks, settings.groups, now, wanted, accepted=debt.accepted_rows(rows),
+                           folder_of=lambda task: find_folder(task, settings.folder_pattern), show=shown)
+    if not wanted.repos:
+        return owed, (), ()
+    pulls, pull_notes = debt.open_pull_requests(wanted.repos, now, wanted.minutes, getattr(ctx.services, "gh_run", None))
+    return owed, pulls, pull_notes
+
+
 def _deliver_report(ctx: Any, *, governor: Governor | None = None, since: datetime | None = None,
                     deliver: bool = True, as_json: bool = False, quiet: bool = False, first: bool = False,
                     hooks: bool = True) -> bool:
@@ -645,10 +681,13 @@ def _deliver_report(ctx: Any, *, governor: Governor | None = None, since: dateti
     if governor is not None:
         for lane, (until, _) in governor.lane_holds.items():
             holds[lane] = max(until, holds.get(lane, until))
+    rows = list(read_decision_log(ctx.config.state_dir / LOG_FILE))
+    owed, pulls, pull_notes = _acceptance_debt(ctx, settings, report_settings, tasks, rows, now)
     built = compose_report(
-        ctx.config, read_decision_log(ctx.config.state_dir / LOG_FILE), tasks, now, since=since, settings=settings,
+        ctx.config, rows, tasks, now, since=since, settings=settings,
         report_settings=report_settings, rules=rules, planner_settings=planner.load_settings(ctx.config.root),
         power=FullPower(ctx.config.state_dir, rules, ctx.services.clock), lane_holds=holds, notes=notes,
+        debt_items=owed, pull_requests=pulls, debt_notes=pull_notes,
     )
     if not quiet:
         ctx.say(json.dumps(built.to_dict(), indent=2, ensure_ascii=False) if as_json else built.markdown.rstrip("\n"))

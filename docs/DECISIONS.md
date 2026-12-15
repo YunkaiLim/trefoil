@@ -213,3 +213,14 @@ Chosen for issue 28, after tasks added without `--stashed` started past the gove
 - **A card's `done_when` paths are read from the project root; paths in the brief's text keep the lenient reading.** The gate resolves `done_when` paths against the project root, so a path there that the write list does not cover cannot be produced, and both brief lint (TF08) and the admission guard refuse it. A path in the text may be meant from the task folder (the F2 false positives), so lint reads it from the project root only when its first folder exists there and not in the task folder.
 - **The width warning (TF09) counts files, with a configurable factor.** Default: the write list covers more than 20 times as many existing files as the brief names. Alternatives were counting list entries (says nothing about `src/**`) or a fixed file count (wrong for both small and large projects).
 
+
+## D45. Acceptance debt is one row per task, and a marker file is the acceptance
+
+Chosen for issue 26, after finished tasks and open pull requests waited hours for a review while the queue looked healthy.
+
+- **A review marker in the task folder accepts a task; an outcome row can too.** The marker is a file anyone can write without a tool (`REVIEWED*.md` by default, configurable). The row is `event = "outcome"` with `accepted = true` for tools that review. Alternative: a command that records the acceptance. Not built: the issue names the marker and the row, and a command can be added without changing either.
+- **A marker older than the run does not count.** Task folders are used again for rework rounds, and a marker from round 1 must not accept round 2.
+- **One `debt` row per task per episode, and one short hook report per tick.** The issue asks for "one row per episode". Read as one row for the whole backlog, seven tasks that finish one after another would be reported as one task. Read per task, each is reported once, and tasks that cross the line in the same tick share one hook report, as idle lanes do.
+- **Failed tasks count.** A failure nobody read is the same debt as a success nobody read.
+- **Open pull requests are read with `gh`, only for the owner report.** No token is read or stored by Trefoil and no API is called directly; when `gh` cannot answer, the report says so in one line. They stay out of the tick so that a slow network never delays a release by more than the report itself does.
+- **The idle message names the empty queue.** A lane qualifies as idle only when nothing is queued, stashed or paused for it, so the event already meant "refill"; the text now says so (`queue empty, refill needed` instead of `backlog empty`).

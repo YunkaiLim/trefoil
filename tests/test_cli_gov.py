@@ -51,6 +51,7 @@ class Cli:
         self.prompts: list[str] = []
         self.processes: list = []  # the fake process table (danger.ProcessInfo)
         self.commit = None  # the fake commit charge in percent
+        self.gh = None  # stands in for `gh pr list` ([report] debt_repos); None: the real subprocess.run
 
     def ask(self, prompt):
         self.prompts.append(prompt)
@@ -70,6 +71,7 @@ class Cli:
             interactive=lambda: self.terminal,
             processes=lambda: list(self.processes),
             commit_percent=lambda: self.commit,
+            gh_run=self.gh,
         )
         code = main(["--project", str(self.root), *argv], services)
         return code, capture.out.getvalue(), capture.err.getvalue()

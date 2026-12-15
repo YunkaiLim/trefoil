@@ -28,8 +28,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from trefoil import danger
+from trefoil import danger, debt
 from trefoil.danger import DangerSettings
+from trefoil.debt import DebtItem, DebtSettings
 from trefoil.config import Config, load_extension_table
 from trefoil.quota import QuotaState
 
@@ -74,6 +75,7 @@ class ReportSettings:
     first_window_hours: float = 24.0  # the first report covers this many hours; 0 = everything on record
     list_limit: int = 30  # lines per list in the Markdown report, then "and N more"; 0 = no limit
     danger: DangerSettings = DangerSettings()  # danger_* keys: memory alerts (trefoil.danger)
+    debt: DebtSettings = DebtSettings()  # debt_* keys: finished work nobody reviewed (trefoil.debt)
 
     @classmethod
     def from_table(cls, table: Mapping[str, Any]) -> "ReportSettings":
@@ -83,7 +85,7 @@ class ReportSettings:
             raise ReportError(["[report] must be a table"])
         known = {"idle_minutes", "suggest_reset_minutes", "suggest_unused_percent", "every_minutes", "hook",
                  "hook_timeout_s", "dir", "first_window_hours", "list_limit",
-                 *danger.KEYS}
+                 *danger.KEYS, *debt.KEYS}
         for key in table:
             if key not in known:
                 problems.append(f"[report] unknown key {key!r}")
@@ -123,6 +125,7 @@ class ReportSettings:
             else:
                 values["dir"] = table["dir"].strip()
         values["danger"] = danger.settings_from_table(table, problems)
+        values["debt"] = debt.settings_from_table(table, problems)
         if problems:
             raise ReportError(problems)
         return cls(**values)
@@ -230,7 +233,8 @@ class IdleLane:
     def message(self) -> str:
         idle = "idle, no activity on record" if self.idle_minutes is None else f"idle {self.idle_minutes:.0f} min"
         quota = "quota unknown" if self.quota_left_percent is None else f"{self.quota_left_percent:.0f}% quota left"
-        backlog = "backlog empty" if self.backlog == 0 else f"{self.backlog} waiting"
+        # an empty backlog is the case the owner has to act on: nothing will start by itself
+        backlog = "queue empty, refill needed" if self.backlog == 0 else f"{self.backlog} waiting"
         return f"lane {self.lane} {idle}, {quota}, {backlog}"
 
     def to_dict(self) -> dict[str, Any]:
@@ -535,9 +539,21 @@ def deliver_idle(events: Sequence[IdleEvent], root: Path, settings: ReportSettin
     at = events[0].at
     path = report_path(root / settings.dir, at)
     path = path.with_name(f"idle-{path.name}")
-    lines = ["# Free lane slots", "", *(f"- {event.message}" for event in events), "",
-             "Queue the next job for each available lane.", ""]
+    lines = ["# Empty queue: refill needed", "", *(f"- {event.message}" for event in events), "",
+             "Each lane above has a free slot and nothing queued or stashed for it. Queue the next job for each.", ""]
     short = Report("\n".join(lines), {"at": _iso(at), "idle": [event.to_dict() for event in events]})
+    return deliver(short, settings.hook, path=path, timeout_s=settings.hook_timeout_s)
+
+
+def deliver_debt(items: Sequence[DebtItem], at: datetime, root: Path, settings: ReportSettings) -> Delivery:
+    """One short report for the tasks that became acceptance debt in a tick, next to the
+    periodic reports and through the same hook. The periodic cursor is left alone."""
+    path = report_path(root / settings.dir, at)
+    path = path.with_name(f"debt-{path.name}")
+    lines = ["# Finished work waiting for review", "", *(f"- {item.describe()}" for item in items), "",
+             "Review each one, then put a review marker in its task folder "
+             f"({', '.join(settings.debt.markers)}).", ""]
+    short = Report("\n".join(lines), {"at": _iso(at), "debt": [item.to_dict() for item in items]})
     return deliver(short, settings.hook, path=path, timeout_s=settings.hook_timeout_s)
 
 

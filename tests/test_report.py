@@ -125,7 +125,7 @@ def test_idle_lane_needs_free_slot_quota_left_and_nothing_running():
     }
     data = build_report([], tasks, states, [], NOW).to_dict()
     assert [lane["lane"] for lane in data["idle"]] == ["alpha"]  # delta idle only 3 min
-    assert data["idle"][0]["message"] == "lane alpha idle 25 min, 80% quota left, backlog empty"
+    assert data["idle"][0]["message"] == "lane alpha idle 25 min, 80% quota left, queue empty, refill needed"
     assert any(text.startswith("lane alpha has been idle for 25 min and nothing is queued") for text in data["suggestions"])
 
 
@@ -181,7 +181,7 @@ def test_watchdog_emits_one_event_per_idle_episode():
     assert len(events) == 1
     event = events[0]
     assert event.at == NOW + timedelta(minutes=11)
-    assert event.message == "lane alpha idle 11 min, 80% quota left, backlog empty"
+    assert event.message == "lane alpha idle 11 min, 80% quota left, queue empty, refill needed"
     assert event.line.endswith(event.message) and event.line.startswith("2026-03-02T12:11:00")
 
     # B runs, then finishes: a new episode, one more event.

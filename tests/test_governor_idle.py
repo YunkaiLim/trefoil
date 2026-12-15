@@ -149,9 +149,27 @@ def test_loop_delivers_short_report_only_in_run(root, monkeypatch, mode, exit_co
     [(argv, kwargs)] = calls
     assert argv[:2] == ["stub", "--file"] and kwargs["timeout"] == 7
     path = Path(argv[-1])
-    assert "backlog empty" in path.read_text(encoding="utf-8")
+    assert "queue empty, refill needed" in path.read_text(encoding="utf-8")
     data = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
     assert [entry["lane"] for entry in data["idle"]] == ["claude", "codex"]
     assert not (root / ".trefoil/report_state.json").exists()
     if exit_code:
         assert "stub failed" in out
+
+
+def test_a_lane_with_an_empty_queue_is_reported_as_needing_a_refill(root, clock):
+    config = write_config(root, lanes="[lanes.codex]\nmax_parallel = 2")
+    queue = LoggingPueue(clock)  # nothing running, queued, stashed or paused
+    gov = wired(root, clock, queue, config)
+    assert not gov.tick("run").idle
+    clock.advance(minutes=10, seconds=1)
+    [event] = gov.tick("run").idle
+    assert event.backlog == 0 and event.message == "lane codex idle 10 min, quota unknown, queue empty, refill needed"
+    [row] = rows(gov.log_path)
+    assert row["lane"] == "codex" and row["message"].endswith("queue empty, refill needed")
+    # one stashed task is pending work: the lane is not asked to refill, however long it waits
+    queue.add(1, "Stashed")
+    later = wired(root, clock, queue, config)
+    assert not later.tick("shadow").idle
+    clock.advance(minutes=30)
+    assert not later.tick("shadow").idle

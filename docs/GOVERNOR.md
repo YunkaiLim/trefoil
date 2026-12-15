@@ -188,9 +188,28 @@ Both loops watch governed lanes at each successful poll. A lane qualifies with a
 
 Two more conditions come from the lane scaling and the danger lines. A lane whose scaled cap (8.10) is reached has no free slot, in shadow mode too, where the group's parallel still shows the unscaled value. While a `[report]` memory danger line (8.11) is crossed, no lane counts as idle and every idle episode ends: an idle report asks the owner to refill the queue, the alert says memory is short, and the alert wins. One tick note per danger episode says so (`no lane is reported idle while a memory danger line is crossed (...)`).
 
-The first qualifying poll starts the timer. After **more than** `[report] idle_minutes` (default 10), the loop writes one `event = "idle"` row per lane to `.trefoil/governor.jsonl`. Losing any condition ends the episode. Each loop keeps its own in-memory timer, so restarting starts observation afresh. Use a continuous loop to monitor idle time.
+The first qualifying poll starts the timer. After **more than** `[report] idle_minutes` (default 10), the loop writes one `event = "idle"` row per lane to `.trefoil/governor.jsonl`. Because pending work disqualifies a lane, an idle event always means that nothing is queued, stashed or paused for it, so the message says what to do: `lane codex idle 10 min, quota unknown, queue empty, refill needed`. A completely empty queue qualifies like a partly busy lane. Losing any condition ends the episode. Each loop keeps its own in-memory timer, so restarting starts observation afresh. Use a continuous loop to monitor idle time.
 
 In run mode a configured `[report] hook` receives one short Markdown report for all newly idle lanes in the tick. The adjacent JSON contains the same events. The path uses `idle-report-*.md` under `[report] dir`. The idle report leaves the periodic cursor alone. Hook and file errors are reported and the loop continues. Shadow logs events without calling hooks. These alerts let the operator refill the queue and never manufacture jobs.
+
+#### Acceptance debt: finished work nobody reviewed (issue 26, D45)
+
+A queue can look healthy while finished tasks pile up unread. `[report] debt_minutes` (default 0, off) sets how long a finished task of a governed group may wait. A task is **accepted** when either holds:
+
+- its task folder has a review marker: a file matching one of `debt_markers` (default `["REVIEWED*.md"]`), last written after the task's run started. A marker left from an earlier round in the same folder does not count;
+- the decision log has an outcome row that says so, written at or after the task ended: `{"at": "<ISO time>", "event": "outcome", "task": 12, "accepted": true}`. Any review tool may append that line; Trefoil has no command for it yet.
+
+A finished task that is not accepted more than `debt_minutes` after its end is acceptance debt, whatever its result: a failed task needs someone to look at it too.
+
+| Where | What it shows |
+|---|---|
+| `gov run`, `gov shadow` | one `event = "debt"` row per task per episode (`task, group, lane, label, end, minutes, result, folder, message`) and one line `unreviewed: task 12 (...)`. The episode ends when the task is accepted or leaves the queue (`pueue clean`); a marker that is deleted starts a new one. A restarted governor reads the log and does not repeat a task. |
+| the report hook (run mode) | one short report per tick for the tasks that are new, `debt-report-*.md` with its JSON next to it, under `[report] dir`. Like the idle report, it leaves the periodic cursor alone, and shadow never calls the hook. |
+| `trefoil report` and the periodic report | an "Unreviewed" section with every task that is still owed, oldest first, and `unreviewed` in the JSON. |
+
+`debt_repos = ["owner/name", ...]` adds the open pull requests of those repositories that have been open for more than `debt_minutes` to the "Unreviewed" section of the owner report. They are read with one `gh pr list --repo owner/name --state open --json number,title,createdAt,url,isDraft` call per repository, at most 10 seconds each, only when a report is built. When `gh` is missing, the network is down, access is refused or the answer is not the expected JSON, the section gets one line (`open pull requests of owner/name were not read: ...`) and the report is built as usual. Pull requests are not written to the decision log and start no hook report of their own.
+
+Everything here reads: the task list, the task folders, the decision log and `gh pr list`. No task, folder or pull request is changed.
 
 ### 8.5 Differences from sections 5-7
 
