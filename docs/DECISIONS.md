@@ -235,3 +235,14 @@ Chosen for the slot and disk findings of the production watch (issue 25).
 - **Disk growth is measured on the task folder, off by default.** Alternatives: the working directory (shared by every task of a project, so it names nobody and costs a full walk) or always on (a cost the owner did not ask for). The owner turns it on with `disk_sample_minutes`.
 - **Sizes live in the decision log.** One row per sample keeps a restart and a one-off report in step without a second state file. A partial walk is recorded but never used for a rate.
 - **The growers are appended to the disk hold reason, not added as a second reason.** `gov agreement` groups a hold by its reasons; a separate sentence holding a folder name could land in another group.
+
+## D47. A test baseline covers plain failures only, and an unusable baseline covers nothing
+
+Chosen for the known-failure baseline of the `test_report` check (issue 27).
+
+- **Only a `<failure>` can be known.** An `<error>` and a failure that says it timed out always fail the gate, listed or not: they are the JUnit shapes of a crash and a timeout, which the baseline must never hide. Alternative: let an entry name the outcomes it covers; rejected as a way to hide a crash on purpose.
+- **A baseline file that is missing or has a bad entry fails the check.** Alternative: ignore the bad entry and go on. An entry without a reason or a date is how a failure becomes owned by nobody again, so the file is refused as a whole and the detail lists every problem.
+- **Stale and fixed entries are listed, not failed.** The gate judges the task's change; an old entry is the owner's to chase. Alternative: fail on stale entries; rejected because every task would then fail for a reason outside it, which is the situation the baseline exists to end.
+- **A known test that was skipped or did not run is "not run", not "fixed".** A truncated run must not read as good news.
+- **The baseline is TOML with a date per entry, in a file the card names.** A file can be reviewed and versioned with the project. A list inside the card would be copied from task to task and drift.
+- **The starter command writes empty reasons and never overwrites.** The reason is the part only a person knows, so the file is unusable until it is written.

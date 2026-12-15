@@ -98,6 +98,9 @@ class Check:
                 return f"file {spec['path']} contains {spec['contains']!r}"
             return f"file {spec['path']} has SHA-256 {spec['sha256']}"
         if self.kind == "test_report":
+            if spec.get("baseline"):
+                return (f"test report {spec['path']} shows no failures outside the baseline {spec['baseline']} "
+                        f"and at least {spec['min_passed']} passed")
             return f"test report {spec['path']} shows no failures and at least {spec['min_passed']} passed"
         if self.kind == "screenshot":
             return f"screenshot exists: {spec['path']}"
@@ -546,7 +549,7 @@ def _file_matches_spec(value: Any, where: str, problems: list[str]) -> dict[str,
 
 
 def _test_report_spec(value: Any, where: str, problems: list[str]) -> dict[str, Any] | None:
-    spec = _path_spec(value, where, problems, extra=("min_passed",))
+    spec = _path_spec(value, where, problems, extra=("min_passed", "baseline", "stale_days"))
     if spec is None:
         return None
     min_passed = spec.get("min_passed", 1)
@@ -554,6 +557,19 @@ def _test_report_spec(value: Any, where: str, problems: list[str]) -> dict[str, 
         problems.append(f"{where} min_passed must be a whole number of 1 or more")
         return None
     spec["min_passed"] = min_passed
+    if "baseline" in spec:
+        if not isinstance(spec["baseline"], str) or not spec["baseline"].strip():
+            problems.append(f"{where} baseline must be the path of a baseline file")
+            return None
+        spec["baseline"] = spec["baseline"].strip()
+    if "stale_days" in spec:
+        days = spec["stale_days"]
+        if "baseline" not in spec:
+            problems.append(f"{where} stale_days needs a baseline")
+            return None
+        if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+            problems.append(f"{where} stale_days must be a whole number of 1 or more")
+            return None
     return spec
 
 
