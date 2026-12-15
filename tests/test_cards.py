@@ -227,3 +227,15 @@ def test_parse_resource_is_usable_on_its_own():
     assert parse_resource({"ram_mb": 1536.5}) == ("ram_mb", "1536.5")
     with pytest.raises(ValueError, match="unknown kind"):
         parse_resource("cpu:50")
+
+
+def test_done_paths_lists_the_files_the_checks_need_and_skips_pinned_ones():
+    from trefoil.cards import done_paths
+
+    raw = [{"command": "python -m pytest -q"}, {"file_exists": "docs/upload.md"},
+           {"file_matches": {"path": "CHANGELOG.md", "contains": "retry"}},
+           {"file_matches": {"path": "vendor/lock.txt", "sha256": "0" * 64}},
+           {"test_report": {"path": "build/junit.xml", "min_passed": 3}}, {"screenshot": "shots/upload.png"},
+           {"diff_paths": ["src/**"]}, {"file_exists": "docs/upload.md"}, "not a check", {"file_exists": 3}]
+    assert done_paths(raw) == ["docs/upload.md", "CHANGELOG.md", "build/junit.xml", "shots/upload.png"]
+    assert done_paths(None) == [] and done_paths("docs/a.md") == []

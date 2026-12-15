@@ -1151,10 +1151,42 @@ def _brief_scope(ctx: GuardContext) -> str | None:
     allowed = _texts(ctx.profile.get("allowed_writes"))
     root = _text(ctx.profile.get("project_root"))
     outside = list(dict.fromkeys(path for path in write_targets(ctx.brief) if not _allowed(path, allowed, ctx.folder, root)))
-    if not outside:
+    # a card's done_when paths are resolved against the project root, so they are not tried under the task folder
+    criteria = [path for path in dict.fromkeys(_clean_path(item) for item in _texts(ctx.profile.get("done_paths")))
+                if path not in outside and not write_list_covers(path, allowed, ctx.folder, root)]
+    if not outside and not criteria:
         return None
     shown = ", ".join(allowed[:5]) + (f" and {len(allowed) - 5} more" if len(allowed) > 5 else "")
-    return f"the brief writes to {', '.join(outside)}, outside the write list ({shown}) and the task folder"
+    parts = [f"the brief writes to {', '.join(outside)}"] if outside else []
+    if criteria:
+        parts.append(f"the done criteria need {', '.join(criteria)}")
+    return f"{' and '.join(parts)}, outside the write list ({shown}) and the task folder"
+
+
+def inside_write_list(path: str, allowed: Sequence[str], folder: str = "", root: str = "") -> bool:
+    """Whether ``path`` lands inside the write list ``allowed`` (globs) or the task folder, by
+    the rule the ``brief-scope-vs-allowed-writes`` guard uses (brief lint uses it too)."""
+    return _allowed(_clean_path(path), allowed, folder, root)
+
+
+def write_list_covers(path: str, allowed: Sequence[str], folder: str = "", root: str = "") -> bool:
+    """Whether ``path``, read from the project root, is inside the write list or the task folder.
+
+    Stricter than ``inside_write_list``: a relative path is not tried under the task folder or
+    under an absolute entry. It is for paths whose base is known: a card's ``done_when`` paths
+    (the gate resolves them against the project root) and the files of a folder listing."""
+    candidate = _normal(_clean_path(path))
+    if not candidate:
+        return False
+    base = _normal(root) if root else ""
+    zones = [zone for zone in (_normal(entry) for entry in (*allowed, folder)) if zone]
+    absolute = [zone if _ABSOLUTE.match(zone) else _normal(f"{base}/{zone}")
+                for zone in zones if _ABSOLUTE.match(zone) or base]
+    if _ABSOLUTE.match(candidate):
+        return _inside(candidate, absolute)
+    if candidate != ".." and not candidate.startswith("../") and _inside(candidate, [zone for zone in zones if not _ABSOLUTE.match(zone)]):
+        return True
+    return bool(base) and _inside(_normal(f"{base}/{candidate}"), absolute)
 
 
 def _unsourced_conditionals(ctx: GuardContext) -> str | None:
@@ -1456,8 +1488,9 @@ BUILTIN_GUARDS: tuple[Guard, ...] = (
         action="refuse",
         reason="every path the brief writes to must be inside the declared write list",
         checks="paths after a write verb or on a Files / Output / Proof / Done-when line or section (not in Context / Read / "
-               "See ones), outside profile.allowed_writes (globs) and the task folder; relative paths are also tried under "
-               "the task folder, profile.project_root and each absolute entry",
+               "See ones) outside profile.allowed_writes (globs) and the task folder; relative paths are also tried under "
+               "the task folder, profile.project_root and each absolute entry. Also profile.done_paths (the files the "
+               "card's done_when checks need), read from the project root as the gate reads them",
         examples=Examples(
             passing=({"brief": "Read `docs/spec.md` and write the report to `out/report.md`.", "profile": {"allowed_writes": ["out/**"]}},
                      {"brief": "Copy the template from `assets/base/template.png` to `out/a.png`.", "profile": {"allowed_writes": ["out/"]}},
@@ -1465,11 +1498,17 @@ BUILTIN_GUARDS: tuple[Guard, ...] = (
                      {"brief": "Write new strings for every locale (zh-Hans/zh-Hant/en/ja) and cover each `.cpp/.inl/.h` file.",
                       "profile": {"allowed_writes": ["out/**"]}},
                      {"brief": "- Files: `PROOF/J02/key_conflicts.csv`\n\n## Context\n- the harness in `QA/some_folder_20261213/`",
-                      "folder": "/srv/work/tasks/t1", "profile": {"allowed_writes": ["/srv/work/tasks/t1/"]}}),
+                      "folder": "/srv/work/tasks/t1", "profile": {"allowed_writes": ["/srv/work/tasks/t1/"]}},
+                     {"brief": "Write the report to `out/report.md`.",
+                      "folder": "work/t1",
+                      "profile": {"allowed_writes": ["out/**"], "done_paths": ["out/report.md", "work/t1/DONE.txt"]}}),
             failing=({"brief": "Write the report to `out/report.md` and update `src/app/config.py`.", "profile": {"allowed_writes": ["out/**"]}},
                      {"brief": "## Outputs\n- out/report.md\n- build/logs/run.txt", "profile": {"allowed_writes": ["out/**"]}},
                      {"brief": "Save the log to `/var/log/run.log`.", "folder": "/srv/work/tasks/t1",
-                      "profile": {"allowed_writes": ["/srv/work/tasks/t1/"]}}),
+                      "profile": {"allowed_writes": ["/srv/work/tasks/t1/"]}},
+                     {"brief": "Write the report to `out/report.md`.",
+                      "folder": "work/t1",
+                      "profile": {"allowed_writes": ["out/**"], "done_paths": ["out/report.md", "proof/run.xml"]}}),
         ),
     ),
     Guard(
@@ -1613,6 +1652,7 @@ def write_targets(brief: str, *, read_contexts: bool = True) -> list[str]:
         if heading:
             section = _context_kind(heading.group(1))
             continue
+        line = _QUOTED_PATTERN.sub(r"\1", line)  # a regex is not a path, whatever its backslashes look like
         if section == "read" and read_contexts:
             continue
         label = _LINE_LABEL.match(line)
@@ -1646,6 +1686,8 @@ def _context_kind(label: str) -> str:
     return ""
 
 
+# the quoted regex of a ``file_matches`` check as a card describes it ("file X matches the pattern '...'")
+_QUOTED_PATTERN = re.compile(r"""(matches the pattern )(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""")
 _WORD = re.compile(r"[^\s`'\"()\[\]{}<>,;，。；：（）「」、！？【】《》|]+")
 _FILE_NAME_WITH_EXTENSION = re.compile(r".+\.(?=[A-Za-z0-9]{1,6}$)[0-9]*[A-Za-z][A-Za-z0-9]*")
 _ROOTED = re.compile(r"^(?:[A-Za-z]:/|/|\./|\.\./|~/)")
