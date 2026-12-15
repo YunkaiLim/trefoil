@@ -1,19 +1,24 @@
 """Commands for the v1.2 owner requirements (CREW.md): ``version`` and ``reclaim`` (release
-storage). Kept out of ``cli.py`` and ``cli_gov.py`` to keep them readable. None of these
-commands talks to the external queue or touches a process."""
+storage), ``channel`` (the crew channel and its phone page). Kept out of ``cli.py`` and
+``cli_gov.py`` to keep them readable. None of these commands talks to the external queue or
+touches a process."""
 
 from __future__ import annotations
 
 import functools
 import json
+import os
 import secrets
+import time
+from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from trefoil import reclaim
+from trefoil import channel, reclaim
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 
-_ERRORS = (reclaim.ReclaimError,)
+_ERRORS = (reclaim.ReclaimError, channel.ChannelError)
+TOKEN_ENV = "TREFOIL_CHANNEL_TOKEN"
 
 
 def _problems(handler: Callable[[Any], int]) -> Callable[[Any], int]:
@@ -65,6 +70,41 @@ def register(commands: Any) -> None:
     how.add_argument("--purge", action="store_true", help="delete trash batches older than [reclaim] trash_days")
     reclaim_cmd.add_argument("--json", action="store_true", help="print the plan as data; removes nothing")
     reclaim_cmd.set_defaults(handler=_reclaim)
+    _register_channel(commands)
+
+
+def _register_channel(commands: Any) -> None:
+    chan = commands.add_parser("channel", help="the crew channel: what each lane is busy with, asks, flags, the phone page")
+    actions = chan.add_subparsers(dest="channel_command", required=True, metavar="ACTION")
+    post = actions.add_parser("post", help="say what a lane is doing, or ask, answer or flag another lane")
+    post.add_argument("text", metavar="TEXT", nargs="*", help="what to say")
+    post.add_argument("--lane", required=True, help="the lane that speaks (`owner` for the owner)")
+    post.add_argument("--state", choices=channel.STATES, help="makes the post a status")
+    post.add_argument("--kind", choices=channel.KINDS, help="default: status with --state, else note")
+    post.add_argument("--task", default="", help="the task it is about (the queue's task id where there is one)")
+    post.add_argument("--progress", type=int, metavar="PERCENT", help="how far the task is, 0 to 100")
+    post.add_argument("--to", default="", help="the lane an ask, answer or flag is for")
+    post.add_argument("--re", default="", metavar="ID", help="the post this answers or flags")
+    post.set_defaults(handler=_channel_post)
+    read = actions.add_parser("read", help="recent posts, oldest first")
+    read.add_argument("--lane", help="posts from or to this lane")
+    read.add_argument("--kind", choices=channel.KINDS)
+    read.add_argument("--limit", type=int, default=30, metavar="N", help="how many (default 30)")
+    read.add_argument("--json", action="store_true")
+    read.set_defaults(handler=_channel_read)
+    show = actions.add_parser("board", help="each lane's own word next to the governor's record, and where they differ")
+    show.add_argument("--json", action="store_true")
+    show.set_defaults(handler=_channel_board)
+    page = actions.add_parser("html", help="write the channel as one self-contained page for a phone")
+    page.add_argument("file", metavar="FILE", help="where to write it (- for stdout)")
+    page.add_argument("--watch", type=float, metavar="S", help="rewrite it every S seconds until stopped")
+    page.add_argument("--times", type=int, metavar="N", help="with --watch: stop after N writes")
+    page.set_defaults(handler=_channel_html)
+    serve = actions.add_parser("serve", help="serve the page read-only (this machine only, unless --host says otherwise)")
+    serve.add_argument("--host", default="127.0.0.1", help="the address to listen on (default 127.0.0.1)")
+    serve.add_argument("--port", type=int, help="default: [channel] port")
+    serve.add_argument("--requests", type=int, metavar="N", help="stop after N requests")
+    serve.set_defaults(handler=_channel_serve)
 
 
 # -- version ---------------------------------------------------------------------------------------
@@ -198,3 +238,125 @@ def _remove(ctx: Any, settings: reclaim.ReclaimSettings, found: reclaim.Plan, ac
     for entry in result.failures:
         ctx.complain(f"trefoil: not removed: {entry.item.path} ({entry.detail})")
     return EXIT_PROBLEMS if result.failures else EXIT_OK
+
+
+# -- channel ---------------------------------------------------------------------------------------
+
+
+@_problems
+def _channel_post(ctx: Any) -> int:
+    args = ctx.args
+    kind = args.kind or ("status" if args.state else "note")
+    made = channel.post(ctx.config.state_dir, at=ctx.services.clock(), lane=args.lane, kind=kind, state=args.state or "",
+                        task=args.task, progress=args.progress, text=" ".join(args.text), to=args.to, re=args.re,
+                        by=channel.OWNER if args.lane == channel.OWNER else "")
+    ctx.say(f"posted {made.id}")
+    return EXIT_OK
+
+
+@_problems
+def _channel_read(ctx: Any) -> int:
+    args = ctx.args
+    posts, bad = channel.read(ctx.config.state_dir, limit=max(1, args.limit), lane=args.lane, kind=args.kind)
+    if args.json:
+        ctx.say(json.dumps({"posts": [item.to_dict() for item in posts], "unreadable": bad}, indent=2, ensure_ascii=False))
+        return EXIT_OK
+    if not posts:
+        ctx.say("Nothing posted yet (trefoil channel post --lane LANE --state busy \"what you are doing\").")
+    for item in posts:
+        what = item.state if item.kind == "status" else item.kind
+        who = f"{item.lane} (governor)" if item.by == channel.GOVERNOR else item.lane
+        extra = "".join(part for part in (f" to {item.to}" if item.to else "", f" re {item.re}" if item.re else "",
+                                          f" task {item.task}" if item.task else "",
+                                          f" {item.progress}%" if item.progress is not None else ""))
+        ctx.say(f"[{item.id}] {item.at.isoformat(timespec='seconds')} {who} {what}{extra}: {item.text}".rstrip(": "))
+    if bad:
+        ctx.complain(f"trefoil: {bad} line(s) of {channel.CHANNEL_FILE} could not be read and were skipped")
+    return EXIT_OK
+
+
+@_problems
+def _channel_board(ctx: Any) -> int:
+    found = channel.build(ctx.config, ctx.services.clock())
+    ctx.say(json.dumps(found.to_dict(), indent=2, ensure_ascii=False) if ctx.args.json else channel.render_text(found))
+    return EXIT_OK
+
+
+def _page(ctx: Any, settings: channel.ChannelSettings) -> str:
+    found = channel.build(ctx.config, ctx.services.clock(), settings)
+    return channel.render_html(found, settings=settings, project=ctx.config.root.name)
+
+
+@_problems
+def _channel_html(ctx: Any) -> int:
+    args = ctx.args
+    settings = channel.load_settings(ctx.config)
+    if args.watch is not None and (args.watch <= 0 or args.file == "-"):
+        ctx.complain("trefoil: --watch needs a file and a number of seconds above 0")
+        return EXIT_USAGE
+    if args.file == "-":
+        ctx.say(_page(ctx, settings).rstrip("\n"))
+        return EXIT_OK
+    target = Path(args.file)
+    target = target if target.is_absolute() else Path.cwd() / target
+    sleep = ctx.services.sleep or time.sleep
+    count = 0
+    try:
+        while True:
+            _write_whole(target, _page(ctx, settings))
+            count += 1
+            if args.watch is None or (args.times is not None and count >= args.times):
+                break
+            sleep(args.watch)
+    except KeyboardInterrupt:
+        pass
+    except OSError as exc:
+        ctx.complain(f"trefoil: cannot write {target}: {exc}")
+        return EXIT_PROBLEMS
+    ctx.say(f"wrote {target}" + (f" {count} time(s)" if args.watch is not None else ""))
+    return EXIT_OK
+
+
+def _write_whole(target: Path, text: str) -> None:
+    """Write beside the file and rename, so a phone that reads mid-write never sees half a page."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.name + ".part")
+    partial.write_text(text, encoding="utf-8", newline="\n")
+    os.replace(partial, target)
+
+
+@_problems
+def _channel_serve(ctx: Any) -> int:
+    args = ctx.args
+    settings = channel.load_settings(ctx.config)
+    port = settings.port if args.port is None else args.port
+    token = ""
+    if not channel.is_loopback(args.host):
+        token = os.environ.get(TOKEN_ENV, "") or secrets.token_urlsafe(18)
+    try:
+        server = channel.make_server(
+            args.host, port, lambda: _page(ctx, settings),
+            lambda: json.dumps(channel.build(ctx.config, ctx.services.clock(), settings).to_dict(), ensure_ascii=False),
+            token)
+    except OSError as exc:
+        ctx.complain(f"trefoil: cannot listen on {args.host}:{port}: {exc}")
+        return EXIT_PROBLEMS
+    host, bound = server.server_address[:2]
+    shown = f"[{host}]" if ":" in str(host) else host
+    ctx.say(f"Crew channel, read-only: http://{shown}:{bound}/" + (f"?t={token}" if token else ""))
+    if token:
+        ctx.say("Anyone on that network who has this address can read the page. It is plain HTTP: use it only on a "
+                "network you trust. Ctrl+C stops it.")
+    else:
+        ctx.say("Only this machine can open it. Ctrl+C stops it.")
+    try:
+        if args.requests is not None:
+            for _ in range(max(0, args.requests)):
+                server.handle_request()
+        else:
+            server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return EXIT_OK
