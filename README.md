@@ -104,6 +104,7 @@ cpu_avg_percent_max = 85      # averaged over several readings
 uv run trefoil gov shadow --once          # what would be released, held or skipped, and why
 uv run trefoil gov explain 12             # one task: profile, effort, guards, decision
 uv run trefoil gov status                 # the last decision per task
+uv run trefoil gov status --html status.html   # the same as one page for a phone, with a hardware trend
 uv run trefoil gov run --interval 30      # release for real, one tick every 30 s
 uv run trefoil report                     # finished, held, failed, idle lanes and quota left
 ```

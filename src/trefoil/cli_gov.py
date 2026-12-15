@@ -23,6 +23,7 @@ from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
 from trefoil.governor import LOG_FILE, RELEASE, SHADOW, Governor, TickResult, load_governor_settings, make_client
 from trefoil.governor import profile as profile_task
+from trefoil.hardware.history import HardwareHistory, RecordingBackend, history_path
 from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError, load_max_hours, parse_until
 from trefoil.seats import SeatError
 from trefoil.timeutil import from_iso, to_iso
@@ -57,6 +58,9 @@ def register(commands: Any) -> None:
     status = actions.add_parser("status", help="the last decision for each task, lane holds and full power")
     status.add_argument("--limit", type=int, default=40, metavar="N", help="tasks to show (default 40)")
     status.add_argument("--json", action="store_true", help="machine-readable output")
+    status.add_argument("--html", metavar="FILE", help="write a self-contained status page to FILE (- for stdout)")
+    status.add_argument("--hours", type=float, default=6.0, metavar="H", help="hours of hardware trend on the page (default 6)")
+    status.add_argument("--utc", action="store_true", help="show the page's times in UTC (default: this computer's zone)")
     status.set_defaults(handler=_gov_status)
     for mode, text in (("shadow", "decide and log, release nothing"), ("run", "decide, log and release through the queue")):
         loop = actions.add_parser(mode, help=text)
@@ -162,9 +166,12 @@ def register(commands: Any) -> None:
 
 
 def _governor(ctx: Any, record: bool = True) -> Governor:
+    backend = ctx.services.backend(ctx.config)
+    if record:  # keep the readings for the status page's hardware trend (gov status --html)
+        backend = RecordingBackend(backend, HardwareHistory(history_path(ctx.config.state_dir), clock=ctx.services.clock))
     return build_governor(
         ctx.config,
-        backend=ctx.services.backend(ctx.config),
+        backend=backend,
         clock=ctx.services.clock,
         queue=ctx.queue,
         run=ctx.services.pueue_run or subprocess.run,
@@ -315,6 +322,10 @@ def _print_tick(ctx: Any, result: TickResult, shown: dict[int, tuple[Any, ...]])
 
 @_problems
 def _gov_status(ctx: Any) -> int:
+    if ctx.args.html:
+        from trefoil.cli_status import write_status_page
+
+        return write_status_page(ctx, _last_report(ctx))
     rows = read_decision_log(ctx.config.state_dir / LOG_FILE)
     latest: dict[str, dict[str, Any]] = {}
     caps: dict[str, dict[str, Any]] = {}  # lane -> its last [lanes.X.scale] change

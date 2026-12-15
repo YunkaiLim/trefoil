@@ -1,0 +1,178 @@
+{
+ "tasks": {
+  "1": {
+   "id": 1,
+   "created_at": "2026-01-05T08:59:00.000+00:00",
+   "original_command": "python agent.py --task-dir work/t1",
+   "command": "python agent.py --task-dir work/t1",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "docs pass",
+   "status": {
+    "Running": {
+     "enqueued_at": "2026-01-05T08:59:00.000+00:00",
+     "start": "2026-01-05T11:10:00.000+00:00"
+    }
+   }
+  },
+  "2": {
+   "id": 2,
+   "created_at": "2026-01-05T08:58:00.000+00:00",
+   "original_command": "python agent.py --task-dir work/t2",
+   "command": "python agent.py --task-dir work/t2",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": null,
+   "status": {
+    "Running": {
+     "enqueued_at": "2026-01-05T08:58:00.000+00:00",
+     "start": "2026-01-05T11:40:00.000+00:00"
+    }
+   }
+  },
+  "3": {
+   "id": 3,
+   "created_at": "2026-01-05T08:57:00.000+00:00",
+   "original_command": "python agent.py --task-dir work/t3",
+   "command": "python agent.py --task-dir work/t3",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": "engine <bake>",
+   "status": {
+    "Stashed": {
+     "enqueue_at": null
+    }
+   }
+  },
+  "4": {
+   "id": 4,
+   "created_at": "2026-01-05T08:56:00.000+00:00",
+   "original_command": "python agent.py --task-dir work/t4",
+   "command": "python agent.py --task-dir work/t4",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": null,
+   "status": {
+    "Stashed": {
+     "enqueue_at": null
+    }
+   }
+  },
+  "5": {
+   "id": 5,
+   "created_at": "2026-01-05T08:55:00.000+00:00",
+   "original_command": "python agent.py --task-dir work/t5",
+   "command": "python agent.py --task-dir work/t5",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": null,
+   "status": {
+    "Queued": {
+     "enqueued_at": "2026-01-05T08:55:00.000+00:00"
+    }
+   }
+  },
+  "6": {
+   "id": 6,
+   "created_at": "2026-01-05T08:54:00.000+00:00",
+   "original_command": "python agent.py --task-dir work/t6",
+   "command": "python agent.py --task-dir work/t6",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "writers",
+   "dependencies": [],
+   "priority": 0,
+   "label": "copy edit",
+   "status": {
+    "Paused": {
+     "enqueued_at": "2026-01-05T08:54:00.000+00:00",
+     "start": "2026-01-05T10:00:00.000+00:00"
+    }
+   }
+  },
+  "7": {
+   "id": 7,
+   "created_at": "2026-01-05T08:53:00.000+00:00",
+   "original_command": "python agent.py --task-dir work/t7",
+   "command": "python agent.py --task-dir work/t7",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "writers",
+   "dependencies": [],
+   "priority": 0,
+   "label": "release notes & changelog",
+   "status": {
+    "Stashed": {
+     "enqueue_at": null
+    }
+   }
+  },
+  "8": {
+   "id": 8,
+   "created_at": "2026-01-05T08:52:00.000+00:00",
+   "original_command": "python agent.py --task-dir work/t8",
+   "command": "python agent.py --task-dir work/t8",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "agents",
+   "dependencies": [],
+   "priority": 0,
+   "label": null,
+   "status": {
+    "Done": {
+     "enqueued_at": "2026-01-05T08:52:00.000+00:00",
+     "start": "2026-01-05T10:00:00.000+00:00",
+     "end": "2026-01-05T10:50:00.000+00:00",
+     "result": "Success"
+    }
+   }
+  },
+  "9": {
+   "id": 9,
+   "created_at": "2026-01-05T08:51:00.000+00:00",
+   "original_command": "python agent.py --task-dir work/t9",
+   "command": "python agent.py --task-dir work/t9",
+   "path": "/projects/example",
+   "envs": {},
+   "group": "other",
+   "dependencies": [],
+   "priority": 0,
+   "label": null,
+   "status": {
+    "Running": {
+     "enqueued_at": "2026-01-05T08:51:00.000+00:00",
+     "start": "2026-01-05T08:51:00.000+00:00"
+    }
+   }
+  }
+ },
+ "groups": {
+  "agents": {
+   "status": "Running",
+   "parallel_tasks": 2
+  },
+  "writers": {
+   "status": "Running",
+   "parallel_tasks": 1
+  },
+  "other": {
+   "status": "Running",
+   "parallel_tasks": 4
+  }
+ }
+}
