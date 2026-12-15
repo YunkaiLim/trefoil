@@ -40,6 +40,7 @@ class Services:
     interactive: Callable[[], bool] | None = None  # whether a person is at the terminal (default: stdin is a TTY)
     processes: Callable[[], Sequence[Any]] | None = None  # the process table for memory alerts (default: psutil)
     commit_percent: Callable[[], float | None] | None = None  # system commit charge in percent (default: danger.commit_percent)
+    gh_run: Callable[..., Any] | None = None  # stands in for subprocess.run in `gh pr list` ([report] debt_repos)
 
 
 def _ask_on_terminal(question: str) -> bool:

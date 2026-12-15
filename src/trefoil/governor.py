@@ -30,7 +30,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from trefoil import danger, ordering, report
+from trefoil import danger, debt, ordering, report
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
 from trefoil.config import STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
@@ -723,6 +723,7 @@ class TickResult:
     outcomes: tuple[Outcome, ...] = ()  # finished tasks seen for the first time
     idle: tuple[report.IdleEvent, ...] = ()
     reading: HardwareReading | None = None  # the hardware reading this tick decided on
+    owed: tuple[debt.DebtItem, ...] = ()  # finished tasks that became acceptance debt this tick ([report] debt_minutes)
     scale_changes: tuple[ScaleChange, ...] = ()  # lane caps that [lanes.X.scale] changed this tick
 
     @property
@@ -853,6 +854,7 @@ class Governor:
         self._holds_restored = False
         self.report_settings = report.load_settings(config.root)
         self._watchdogs = {mode: report.IdleWatchdog(self.report_settings.idle_minutes) for mode in MODES}
+        self._debt_noted: dict[str, set[tuple[int, str]]] = {}  # mode -> debt items already reported in their episode
         self._submitted_lanes: set[str] = set()  # copies not yet in the current snapshot
         self.commit_percent: Callable[[], float | None] | None = None  # for the danger lines; None: read the machine
         self._order_problem: str | None = None  # the order-file note of the current episode (said once)
@@ -1002,8 +1004,9 @@ class Governor:
         errors.extend(self._state_errors)
         self._state_errors.clear()
         idle = self._idle_events(tick, mode, reading, notes) if self.record else ()
+        owed = self._debt_events(tasks, mode, now) if self.record else ()
         result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes),
-                            idle=idle, reading=reading, scale_changes=tuple(scale_changes))
+                            idle=idle, reading=reading, scale_changes=tuple(scale_changes), owed=owed)
         self._log_tick(result, taken, by_id)
         return result
 
@@ -1049,6 +1052,42 @@ class Governor:
             # only when we first observe all idle conditions together.
             candidates.append(report.IdleLane(name, None, None, left, 0))
         return self._watchdogs[mode].check(candidates, tick.now)
+
+    def debt_items(self, tasks: Sequence[ExternalTask], now: datetime) -> list[debt.DebtItem]:
+        """Finished tasks of governed groups nobody has accepted (``trefoil.debt``): no review
+        marker in the task folder and no accepting outcome row. Reads only."""
+        settings = self.report_settings.debt
+        if not settings.enabled:
+            return []
+        pattern = self.settings.folder_pattern
+        finished = [task for task in tasks if task.status == DONE and task.group in self.settings.groups]
+        accepted = debt.accepted_rows(_tail_records(self.log_path, HOLDS_READ_LIMIT)) if finished else {}
+        return debt.unaccepted(finished, self.settings.groups, now, settings, accepted=accepted,
+                               folder_of=lambda task: find_folder(task, pattern), show=self._shown_folder)
+
+    def _shown_folder(self, folder: Path) -> str:
+        try:
+            return folder.resolve().relative_to(self.config.root.resolve()).as_posix()
+        except (ValueError, OSError):
+            return folder.as_posix()
+
+    def _debt_events(self, tasks: Sequence[ExternalTask], mode: str, now: datetime) -> tuple[debt.DebtItem, ...]:
+        """The debt items that are new: one per task per episode. An episode ends when the
+        task is accepted or leaves the queue; a restart reads the decision log, so a task it
+        already reported is not reported again."""
+        if not self.report_settings.debt.enabled:
+            return ()
+        noted = self._debt_noted.get(mode)
+        if noted is None:
+            noted = self._debt_noted[mode] = {
+                (int(row["task"]), row["end"]) for row in _tail_records(self.log_path, HOLDS_READ_LIMIT)
+                if row.get("event") == debt.EVENT and row.get("mode") == mode
+                and isinstance(row.get("task"), int) and isinstance(row.get("end"), str)}
+        items = self.debt_items(tasks, now)
+        noted &= {item.key for item in items}  # accepted or gone: its episode is over
+        new = tuple(item for item in items if item.key not in noted)
+        noted.update(item.key for item in new)
+        return new
 
     def _danger_lines(self, reading: HardwareReading | None) -> list[str]:
         """The ``[report]`` memory danger lines the reading crosses (``trefoil.danger``); the
@@ -1840,6 +1879,8 @@ class Governor:
             records.append({"at": at, "mode": result.mode, "event": "error", "detail": error})
         for event in result.idle:
             records.append({**event.to_dict(), "at": at, "mode": result.mode, "event": "idle"})
+        for item in result.owed:
+            records.append({"at": at, "mode": result.mode, "event": debt.EVENT, **item.to_dict()})
         for outcome in result.outcomes:
             task = (by_id or {}).get(outcome.task_id)
             record = {"at": at, "mode": result.mode, "event": "outcome", **outcome.to_dict(), "taken": True}
