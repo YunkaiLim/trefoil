@@ -12,6 +12,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from trefoil.hardware.select import GPU_PROBES, choose_gpu_probe
 from trefoil.scale import LaneScale, parse_scale
 
 CONFIG_FILE = "trefoil.toml"
@@ -23,7 +24,6 @@ ADAPTER_KINDS = ("claude", "codex", "gemini", "fake")
 BUILTIN_LANES = ("claude", "codex", "gemini")
 EXHAUSTION = ("RESOURCE_EXHAUSTED", "429", "rate limit", "usage limit")
 DEFAULT_ROLE = "unassigned"
-GPU_PROBES = ("nvml", "nvidia-smi", "none")
 
 
 class ConfigError(ValueError):
@@ -57,9 +57,11 @@ class Thresholds:
 class HardwareSettings:
     """How the system backend reads the machine: the plain keys of ``[hardware]``."""
 
-    gpu_probe: str = "nvml"  # nvml | nvidia-smi | none
+    gpu_probe: str = "nvml"  # the probe that reads: nvml | nvidia-smi | rocm-smi | none ("auto" is resolved at load)
     cpu_samples: int = 3  # CPU readings averaged for cpu_avg_percent_max
     disk_path: str = ""  # where free disk space is read; empty means the project root
+    gpu_probe_setting: str = ""  # what [hardware] gpu_probe says ("auto", a probe name), "" when not set
+    gpu_probe_reason: str = "the default; [hardware] gpu_probe is not set"  # why gpu_probe was chosen
 
 
 @dataclass(frozen=True)
@@ -308,19 +310,26 @@ def load_extension_table(root: Path, name: str) -> Mapping[str, Any]:
 
 
 def _hardware_settings(hardware: Mapping[str, Any], problems: list[str]) -> HardwareSettings:
-    probe = hardware.get("gpu_probe", "nvml")
+    probe = hardware.get("gpu_probe")
     samples = hardware.get("cpu_samples", 3)
     disk_path = hardware.get("disk_path", "")
-    if probe not in GPU_PROBES:
+    if probe is not None and probe not in GPU_PROBES:
         problems.append(f"[hardware] gpu_probe must be one of {', '.join(GPU_PROBES)} (got {probe!r})")
-        probe = "nvml"
+        probe = None
+    choice = choose_gpu_probe(probe)  # "auto" becomes a concrete probe here, with its reason
     if not _is_int(samples) or samples < 1:
         problems.append("[hardware] cpu_samples must be a whole number of 1 or more")
         samples = 3
     if not isinstance(disk_path, str):
         problems.append("[hardware] disk_path must be a path")
         disk_path = ""
-    return HardwareSettings(gpu_probe=probe, cpu_samples=samples, disk_path=disk_path.strip())
+    return HardwareSettings(
+        gpu_probe=choice.name,
+        cpu_samples=samples,
+        disk_path=disk_path.strip(),
+        gpu_probe_setting=choice.setting,
+        gpu_probe_reason=choice.reason,
+    )
 
 
 def _lane_from(name: str, raw: Mapping[str, Any], problems: list[str]) -> Lane | None:

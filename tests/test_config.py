@@ -153,7 +153,7 @@ def test_every_bad_hardware_setting_is_reported_at_once(root):
         "[hardware] unknown key 'fans'",
         "[hardware.thresholds] ram_free_mb_min must be a number of 0 or more",
         "[hardware.thresholds] cpu_avg_percent_max must be between 0 and 100",
-        "[hardware] gpu_probe must be one of nvml, nvidia-smi, none (got 'amd')",
+        "[hardware] gpu_probe must be one of nvml, nvidia-smi, rocm-smi, none, auto (got 'amd')",
         "[hardware] cpu_samples must be a whole number of 1 or more",
         "[hardware] disk_path must be a path",
     ])

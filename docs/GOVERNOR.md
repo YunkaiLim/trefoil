@@ -57,7 +57,7 @@ A resource is anything with a capacity. Built-in kinds:
 | --- | --- | --- |
 | `slot:<name>` | integer from config (engine 1, browser 1, phone 1, gpu-heavy 1) | running tasks that declared it |
 | `ram_mb` | free RAM minus `ram_reserve_mb` | psutil, minus warming estimates |
-| `vram_mb` | free VRAM minus `vram_reserve_mb` | nvidia-smi or NVML |
+| `vram_mb` | free VRAM minus `vram_reserve_mb` | nvidia-smi, NVML or rocm-smi ([HARDWARE.md](HARDWARE.md)) |
 | `cpu` | `cpu_avg_max` percent over the last N samples | psutil samples kept by the governor |
 | `lock:<name>` | 1 | a lock file another process owns (`locks`) |
 

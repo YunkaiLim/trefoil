@@ -1,0 +1,3 @@
+WARNING: a sensor could not be read on card0
+WARNING: monitor lock was not owned by this process
+{"card0": {"Temperature (Sensor edge) (C)": "47.0", "Average Graphics Package Power (W)": "33.0", "GPU use (%)": "12", "VRAM Total Memory (B)": "8573157376", "VRAM Total Used Memory (B)": "2147483648", "Card series": "Radeon Test Card 8GB"}}

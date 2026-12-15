@@ -202,3 +202,11 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 - The governor does not count a paused task against its group's parallel setting. Whether pueue does was not checked; the integration tests could check it against a real daemon.
 
 **Proposal.** For the marker block, store a hash of the limit texts in the marker and exempt the block only when the hash matches the current `[policy] hard_limits`. For the others, either document them in GOVERNOR.md or add a check, after the lead decides.
+
+## P25. Make `gpu_probe = "auto"` the default
+
+**Observed.** The default probe is `nvml`. On a Linux machine with an AMD card, or on macOS, the default reads no GPU, so GPU work with a VRAM limit waits until the owner finds `gpu_probe` in [HARDWARE.md](HARDWARE.md).
+
+**What was done meanwhile.** `auto` exists and is opt-in; the default stays `nvml`, so nothing changes for a configuration that does not set it. `trefoil doctor` names the probe and why, and on macOS suggests `none` or `auto`.
+
+**Proposal.** Make `auto` the default. On Windows with NVIDIA it picks `nvidia-smi` instead of `nvml` (both read the same card); everywhere else it reads what is there or, on macOS, turns GPU checks into a note.
