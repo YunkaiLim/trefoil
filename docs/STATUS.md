@@ -2,7 +2,7 @@
 
 Thirteen branches, twelve draft pull requests. Nothing here is merged; the lead merges.
 
-## Latest: the arena (`duet/arena-1-card-bench`, one draft into `duet/crew-4-entropy`)
+## Latest: the arena (#40, `duet/arena-1-card-bench`, a draft into `duet/crew-4-entropy`)
 
 The owner asked, in eight messages, for games that show how Claude Code, Codex and Antigravity play: a card game with about 20 cards and a pet battle with 10 pets from his feiyue-world project, a rule-horror architecture game, a 3D maze extraction shooter, an optional rendering test, and a playground page with the data. His messages are quoted in full in [REQUIREMENTS.md](REQUIREMENTS.md) ("v1.3 owner requirements"); the guide is [ARENA.md](ARENA.md); decisions D57 to D63.
 
@@ -147,7 +147,7 @@ Nothing in step 2 stops, pauses or signals a running task, and no existing guard
 2. **#30** (#28), 3. **#31** (#26), 4. **#32** (#25), 5. **#33** (#27), 6. **#34** (#18). Each targets `duet/integration-1215`; retarget to `lead/production-1` once #29 is merged.
 7. **#35** (`duet/owner-words-1215`), the owner's words, handoffs and research; same target. It is not in `duet/hardening-combined-1215`.
 8. **#36** (`duet/crew-1-reclaim`) into `duet/owner-words-1215`, 9. **#37** (`duet/crew-2-channel`) into #36's branch, 10. **#38** (`duet/crew-3-score-feedback`) into #37's, 11. **#39** (`duet/crew-4-entropy`) into #38's. Merge them in that order after #35, retargeting each to `lead/production-1` as the one below it lands; or merge #39's branch alone, which contains all four.
-12. **The arena draft** (`duet/arena-1-card-bench`) into `duet/crew-4-entropy`. Merge it after #39, or rebase it onto `lead/production-1` by itself: outside its own files it touches one import and one `register` call in `cli.py`, one name in `config.py`, and the ends of `DECISIONS.md` and `PROPOSALS.md`.
+12. **#40** (`duet/arena-1-card-bench`), the arena, into `duet/crew-4-entropy`. Merge it after #39, or rebase it onto `lead/production-1` by itself: outside its own files it touches one import and one `register` call in `cli.py`, one name in `config.py`, and the ends of `DECISIONS.md` and `PROPOSALS.md`.
 
 The five hardening branches were cut from the same commit, so from the second one on they conflict with what was merged before. Every conflict is two additions at the same place; keep both:
 
