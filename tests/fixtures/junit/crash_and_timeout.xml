@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<testsuite name="levels" tests="4">
+  <testcase classname="tests.test_levels" name="test_level_01_loads"/>
+  <testcase classname="tests.test_levels" name="test_level_07_loads"><error type="RuntimeError" message="engine exited"/></testcase>
+  <testcase classname="tests.test_levels" name="test_level_08_loads"><failure type="Timeout" message="timed out after 60 s"/></testcase>
+  <testcase classname="tests.test_shop" name="test_prices_add_up"><failure type="AssertionError" message="12 != 13"/></testcase>
+</testsuite>

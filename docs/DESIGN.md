@@ -311,9 +311,32 @@ def evaluate(checks: Sequence[Check], ctx: GateContext) -> GateResult
 | `command` | the command exits 0 (string: via the shell; list: argv) |
 | `file_exists` | the path exists and is a non-empty file |
 | `file_matches` | the file exists and matches `pattern` (regex), `contains`, or `sha256` |
-| `test_report` | the JUnit XML report parses, has `failures + errors == 0` and at least `min_passed` (default 1) passed tests |
+| `test_report` | the JUnit XML report parses, has at least one test case, `failures + errors == 0` and at least `min_passed` (default 1) passed tests. With `baseline`, failures listed in the baseline file do not count (see below) |
 | `screenshot` | the file exists, is non-empty and starts with a known image signature |
 | `diff_paths` | every path changed since `base` (default: the commit at job start) matches an `allowed` glob |
+
+#### Known-failure baseline for `test_report` (D47)
+
+When tests have been red for days for a reason outside the task, every report says "3 failed" and a fourth, new failure does not stand out. A baseline file lists the known ones, so the check fails only on what is new:
+
+```yaml
+done_when:
+  - test_report: {path: build/junit.xml, baseline: qa/known-failures.toml, stale_days: 14}
+```
+
+```toml
+# qa/known-failures.toml
+[[known]]
+id = "tests.test_levels::test_level_07_loads"     # classname::name of the test case
+reason = "fixture data is broken; owner: content team"
+added = 2026-01-05
+```
+
+- **Fails on:** a failure whose id is not listed; any test case with an `<error>` (a crash) or a failure whose type or message says it timed out, listed or not; fewer than `min_passed` passed tests; a report that is missing, unreadable or has no test cases; a baseline file that is missing, is not valid TOML, or has an entry without an id, a reason or an `added` date (or with a date in the future, an unknown key or a duplicate id). A baseline that cannot be used covers nothing.
+- **Lists, without failing:** known failures that still fail, with their count; entries whose test now passes (`fixed, remove from baseline`); entries whose test was skipped or is not in the report (`in the baseline but not run`); entries added more than `stale_days` ago (default 14: `stale, owner needed`).
+- **Starter file:** `trefoil gate baseline --from build/junit.xml [--out FILE] [--reason TEXT]` prints (or writes) a baseline of the report's plain failures, dated today. It leaves out errors and timeouts and says how many. Without `--reason` every reason is empty, and the gate refuses the file until each one is written. `--out` never overwrites an existing file.
+
+Paths are read from the project root, like `path`. A check without `baseline` behaves as before.
 
 Missing evidence is a failed check, never a skipped one. The runner marks a job `done` only if the adapter run completed and every check passed; otherwise `needs-work` with the failing `CheckResult`s attached. A crashed or timed-out agent run is `failed`.
 
@@ -329,6 +352,7 @@ Missing evidence is a failed check, never a skipped one. The runner marks a job 
 | `trefoil handoff show JOB` / `check FILE` | M2 | print or validate a handoff packet |
 | `trefoil map build` / `status` / `slice ID...` / `verify ID...` | M2 | project map |
 | `trefoil hygiene check` / `apply` | M2 | lint instruction files; apply the proposed diff only on request |
+| `trefoil gate baseline --from JUNIT_XML [--out FILE] [--reason TEXT]` | v1.1 | write a starter known-failure baseline for the `test_report` check (section 8) |
 | `trefoil crystallize mine [PATH...]` / `replay [NAME]` / `savings` | M3 | mining, replay tests, token-savings report |
 | `trefoil tools list` / `show` / `approve` / `disable` / `retire` / `review` | M3 | registry and approval flow |
 | `trefoil mcp serve [--domain D]` / `config` | M3 | the shared MCP server (stdio), and the entry to add to a CLI's MCP settings |

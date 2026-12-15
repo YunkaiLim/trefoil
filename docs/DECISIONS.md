@@ -202,3 +202,14 @@ Chosen when the order file, `after` lists, scaled lane caps and danger alerts we
 - **A quota copy is stashed, not delayed, when an order file is set or the task has an `after` list.** A delayed copy is enqueued by the queue itself at expiry and would start past the order file and the `after` list. Stashed, it waits for the lane hold and is then admitted by the governor like any task. Alternative: keep the delay everywhere and document the gap; rejected because an order file states that the order matters. Cost: the copy starts only while a governor is running, and with `unlisted = "hold"` only once its `-rq` label is listed.
 - **No lane is reported idle while a memory danger line is crossed, or when its scaled cap is reached.** An idle report asks for more work; a danger alert in the same minute says memory is short. Alternative: send both and let the owner weigh them; rejected because the idle report can feed an automatic refill hook. The idle episode starts over when the danger has passed.
 - **A resumed paused task still goes before the order file's first entry.** It was admitted before it was paused (section 8.1), so neither the order nor `unlisted` is asked again.
+
+## D47. A test baseline covers plain failures only, and an unusable baseline covers nothing
+
+Chosen for the known-failure baseline of the `test_report` check (issue 27).
+
+- **Only a `<failure>` can be known.** An `<error>` and a failure that says it timed out always fail the gate, listed or not: they are the JUnit shapes of a crash and a timeout, which the baseline must never hide. Alternative: let an entry name the outcomes it covers; rejected as a way to hide a crash on purpose.
+- **A baseline file that is missing or has a bad entry fails the check.** Alternative: ignore the bad entry and go on. An entry without a reason or a date is how a failure becomes owned by nobody again, so the file is refused as a whole and the detail lists every problem.
+- **Stale and fixed entries are listed, not failed.** The gate judges the task's change; an old entry is the owner's to chase. Alternative: fail on stale entries; rejected because every task would then fail for a reason outside it, which is the situation the baseline exists to end.
+- **A known test that was skipped or did not run is "not run", not "fixed".** A truncated run must not read as good news.
+- **The baseline is TOML with a date per entry, in a file the card names.** A file can be reviewed and versioned with the project. A list inside the card would be copied from task to task and drift.
+- **The starter command writes empty reasons and never overwrites.** The reason is the part only a person knows, so the file is unusable until it is written.
