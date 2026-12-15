@@ -30,7 +30,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from trefoil import danger, ordering, report
+from trefoil import danger, ordering, ownerwords, report, routing
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
 from trefoil.config import STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
@@ -60,6 +60,7 @@ SHADOW_SEEN_FILE = "governor_seen.shadow.json"  # the same for shadow mode, so s
 RESUMED_FILE = "governor_resumed.json"  # paused_by_governor ids already resumed once; never resumed again
 SCALE_FILE = "governor_scale.json"  # mode -> lane -> the cap its [lanes.X.scale] bands set last
 SUCCEEDED_FILE = "governor_succeeded.json"  # tasks seen ending with success, for `after` once the queue cleaned them
+OFF_REQUEST_FILE = "governor_off_request.json"  # finished tasks whose result does not meet the owner's request (D49)
 SUCCEEDED_KEEP = 5000  # the newest entries kept in SUCCEEDED_FILE
 HOLDS_READ_LIMIT = 2 * 1024 * 1024  # bytes of the decision log read to restore lane holds at start
 EFFORT_FILE = "EFFORT.txt"
@@ -120,6 +121,8 @@ class GovernorSettings:
     raise_parallel: bool = False  # run mode may also raise a group's parallel up to the lane cap (else only lower it)
     takeover_agreement_min: float = DEFAULT_TAKEOVER_AGREEMENT_MIN  # percent shadow must agree before `gov agreement` says ready
     order_file: str = ""  # TOML or JSON list of task ids or card ids released first, relative to the project root
+    owner_words: str = "hold"  # hold | note | off: the brief's verbatim owner request against the seals (D49)
+    request_screen: str = "hold"  # strict | hold | note | off: a result's "Request check" against the request (D49)
 
 
 def governor_settings_from_table(
@@ -158,6 +161,7 @@ def governor_settings_from_table(
     problems: list[str] = []
     known = {"groups", "folder_pattern", "brief_files", "infer", "warmup_seconds", "stash_held_queued", "paused_by_governor",
              "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel",
+             "owner_words", "request_screen",
              "takeover_agreement_min", "order_file"}
     for key in table:
         if key not in known:
@@ -245,6 +249,14 @@ def governor_settings_from_table(
     elif order_file.strip() and Path(order_file.strip()).suffix.lower() not in (".toml", ".json"):
         problems.append("[governor] order_file must end in .toml or .json")
         order_file = ""
+    owner_words = table.get("owner_words", "hold")
+    if owner_words not in ownerwords.CHECK_MODES:
+        problems.append(f"[governor] owner_words must be one of: {', '.join(ownerwords.CHECK_MODES)}")
+        owner_words = "hold"
+    request_screen = table.get("request_screen", "hold")
+    if request_screen not in ownerwords.SCREEN_MODES:
+        problems.append(f"[governor] request_screen must be one of: {', '.join(ownerwords.SCREEN_MODES)}")
+        request_screen = "hold"
 
     if problems:
         raise ConfigError(problems)
@@ -265,6 +277,8 @@ def governor_settings_from_table(
         raise_parallel=raise_parallel,
         takeover_agreement_min=float(takeover),
         order_file=order_file.strip(),
+        owner_words=owner_words,
+        request_screen=request_screen,
     )
 
 
@@ -662,6 +676,8 @@ class Outcome:
     evidence: str = ""
     hold_lane_until: datetime | None = None
     notes: tuple[str, ...] = ()  # reroute suggestion, guard proposal, what to do next
+    reroute_lane: str = ""  # [routing] reroute = "copy": the lane one stashed copy goes to (D50)
+    off_request: str = ""  # why the result does not meet the owner's request; its dependents stay held (D49)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -673,6 +689,8 @@ class Outcome:
             "evidence": self.evidence,
             "hold_lane_until": to_iso(self.hold_lane_until) if self.hold_lane_until else None,
             "notes": list(self.notes),
+            **({"reroute_lane": self.reroute_lane} if self.reroute_lane else {}),
+            **({"off_request": self.off_request} if self.off_request else {}),
         }
 
 
@@ -842,6 +860,8 @@ class Governor:
         self.resumed_path = self.log_path.parent / RESUMED_FILE
         self.succeeded_path = self.log_path.parent / SUCCEEDED_FILE
         self._succeeded: dict[str, str] | None = None  # task id -> end time of tasks seen ending with success
+        self.off_request_path = self.log_path.parent / OFF_REQUEST_FILE
+        self._off_request: dict[str, dict[str, str]] | None = None  # task id -> {end, why, at}
         self.scale_path = self.log_path.parent / SCALE_FILE
         self._scale_caps: dict[str, dict[str, int]] | None = None  # mode -> lane -> current scaled cap
         self._memory: deque[dict[str, Any]] = deque(maxlen=config.hardware.cpu_samples)  # with "at": the time read
@@ -934,6 +954,7 @@ class Governor:
         self._submitted_lanes.clear()
         outcomes = self._finished(tasks, mode, now, errors, actions, groups)
         self._note_succeeded(tasks)
+        notes.extend(self._recheck_off_request(tasks, mode))
         tick = _TickState(self, now, by_id, profiles, groups)
         tick.order = self._ordering(tasks, profiles, notes)
         tick.scale_caps = scale_caps
@@ -1314,6 +1335,10 @@ class Governor:
                 reasons.append(f"after: {problem}")
                 continue
             other = tick.by_id.get(dep)
+            off = self.off_request_reason(dep)
+            if off is not None and (other is None or (other.status == DONE and other.succeeded)):
+                reasons.append(f"waiting for #{dep}: {off}")
+                continue
             if other is None:
                 if str(dep) not in succeeded:
                     reasons.append(f"waiting for #{dep}: it is not in the queue and no record shows that it succeeded "
@@ -1416,6 +1441,7 @@ class Governor:
                 if task.status == DONE and self.settings.groups.get(task.group)}
         outcomes: list[Outcome] = []
         copies: list[tuple[int, ExternalTask, Lane]] = []
+        reroutes: list[tuple[int, ExternalTask, str]] = []
         changed = first_run
         for task in tasks:
             key = str(task.id)
@@ -1433,6 +1459,10 @@ class Governor:
             if outcome is None:
                 continue
             outcomes.append(outcome)
+            if outcome.off_request:
+                self._mark_off_request(task, outcome.off_request, mode, now)
+            if outcome.reroute_lane:
+                reroutes.append((len(outcomes) - 1, task, outcome.reroute_lane))
             lane = self.config.lane(outcome.lane) if outcome.lane else None
             if (outcome.failure_class == "quota" and lane and lane.requeue_on_quota
                     and not (task.label or "").endswith("-rq")):
@@ -1454,10 +1484,18 @@ class Governor:
             changed = True
         # Commit the id + finish time before any non-idempotent add. Resolve fallbacks
         # only after ALL holds from this snapshot are known, regardless of task order.
-        if changed and not self._save_json(path, {"seen": dict(seen)}) and copies:
-            errors.append("cannot save finished task state; no quota copies submitted")
+        if changed and not self._save_json(path, {"seen": dict(seen)}) and (copies or reroutes):
+            errors.append("cannot save finished task state; no quota or reroute copies submitted")
             self._seen.pop(mode, None)
             return outcomes
+        for index, task, lane_name in reroutes:
+            outcome = outcomes[index]
+            try:
+                note = self._reroute_copy(task, lane_name, mode, groups, actions)
+            except Exception as exc:
+                note = f"cannot add the reroute copy of task {task.id}: {exc}; check the queue before retrying"
+                errors.append(note)
+            outcomes[index] = replace(outcome, notes=outcome.notes + (note,))
         for index, task, lane in copies:
             outcome = outcomes[index]
             try:
@@ -1507,6 +1545,81 @@ class Governor:
         actions.append(f"add {new_id} in {group} for task {task.id}")
         self._submitted_lanes.add(self.settings.groups[group])
         return f"re-queued {plan} (new task {new_id})"
+
+    def _reroute_copy(self, task: ExternalTask, lane_name: str, mode: str,
+                      groups: Mapping[str, GroupState], actions: list[str]) -> str:
+        """One stashed copy of a declined task for ``lane_name`` (D50): the same command,
+        working directory and task folder, in a running governed group of that lane, labelled
+        ``-rr`` (``-rr2`` ...). Stashed with no delay, it is admitted like any task (guards,
+        the owner's words, the order file). The finished original and running work are untouched."""
+        group = next((name for name, mapped in self.settings.groups.items()
+                      if mapped == lane_name and name in groups and groups[name].status == RUNNING), None)
+        if group is None:
+            return f"not copied: no running governed group runs lane {lane_name}"
+        label = routing.reroute_label(task.label or str(task.id))
+        plan = f"task {task.id} as {label} in group {group} (lane {lane_name}), stashed for admission"
+        if mode == SHADOW:
+            return f"would reroute {plan}"
+        new_id = self.client.add_stashed(task.command or task.original_command, group, label,
+                                         working_directory=task.path, delay_seconds=None)
+        actions.append(f"add {new_id} in {group} for task {task.id}")
+        self._submitted_lanes.add(lane_name)
+        return f"rerouted {plan} (new task {new_id})"
+
+    def _load_off_request(self) -> dict[str, dict[str, str]]:
+        if self._off_request is None:
+            data = _read_json(self.off_request_path)
+            raw = data.get("off_request") if isinstance(data, Mapping) else None
+            self._off_request = ({str(k): {key: str(value) for key, value in v.items()} for k, v in raw.items()
+                                  if isinstance(v, Mapping)} if isinstance(raw, Mapping) else {})
+        return self._off_request
+
+    def _mark_off_request(self, task: ExternalTask, why: str, mode: str, now: datetime) -> None:
+        marks = self._load_off_request()
+        marks[str(task.id)] = {"end": to_iso(task.end) if task.end else "", "why": why, "at": to_iso(now)}
+        if mode == RUN and self.record:
+            self._save_json(self.off_request_path, {"off_request": marks})
+
+    def _recheck_off_request(self, tasks: Sequence[ExternalTask], mode: str) -> list[str]:
+        """Drop a mark when its task id now belongs to other work, or when a reviewer's
+        ``REQUEST_CHECK.md`` written after the mark says ``Request check: met``."""
+        marks = self._load_off_request()
+        if not marks:
+            return []
+        notes: list[str] = []
+        by_id = {str(task.id): task for task in tasks}
+        changed = False
+        for key, mark in list(marks.items()):
+            task = by_id.get(key)
+            if task is None:
+                continue  # cleaned from the queue: the mark still holds an `after` on it
+            if task.status != DONE or (to_iso(task.end) if task.end else "") != mark.get("end", ""):
+                del marks[key]
+                changed = True
+                continue
+            folder = self._safe_profile(task).folder
+            path = folder / ownerwords.REQUEST_CHECK_FILE if folder is not None else None
+            try:
+                fresh = path is not None and path.is_file() and path.stat().st_mtime > from_iso(mark["at"]).timestamp()
+            except (OSError, ValueError, KeyError):
+                fresh = False
+            if fresh and ownerwords.screen("Owner's request, verbatim: x", None, "",
+                                           _read_text(path, []) or "").verdict == "met":
+                del marks[key]
+                changed = True
+                notes.append(f"task {key}: {ownerwords.REQUEST_CHECK_FILE} now says the result meets the owner's request; "
+                             f"tasks that wait for it may go")
+        if changed and mode == RUN and self.record:
+            self._save_json(self.off_request_path, {"off_request": marks})
+        return notes
+
+    def off_request_reason(self, task_id: int) -> str | None:
+        """Why a finished task's result does not meet the owner's request, or None."""
+        mark = self._load_off_request().get(str(task_id))
+        if mark is None:
+            return None
+        return (f"its result does not meet the owner's request ({mark.get('why', '')}); it counts as done only once "
+                f"a reviewer's {ownerwords.REQUEST_CHECK_FILE} says \"Request check: met\"")
 
     def _seen_path(self, mode: str) -> Path:
         return self.seen_path if mode == RUN else self.shadow_seen_path
@@ -2063,6 +2176,8 @@ class _TickState:
                 reasons.append(f"waits for task {dependency} ({other.describe()})")
             elif not other.succeeded:
                 reasons.append(f"task {dependency} did not succeed ({other.describe()})")
+            elif (off := self.governor.off_request_reason(dependency)) is not None:
+                reasons.append(f"waits for task {dependency}: {off}")
         return reasons
 
 
