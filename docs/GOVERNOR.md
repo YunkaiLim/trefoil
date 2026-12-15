@@ -65,6 +65,44 @@ A task is admissible when every resource it declares fits at the same moment. Ta
 
 Absolute limits are first class (D34). Percent thresholds stay for compatibility, but a workstation with a 16 GB card that idles at 91 % VRAM needs "used VRAM below 6000 MB for GPU jobs", not "below 90 %".
 
+### 3.1 The gpu-heavy slot counted by use (issue 25, D46)
+
+A task that declared `slot:gpu-heavy` holds one unit of the slot for as long as it runs. A task that closes its engine and goes on with CPU work for hours then keeps GPU jobs waiting for a card nobody uses. The opt-in fix is a declared lock file:
+
+```toml
+[lanes.codex]
+gpu_lock = "engine.lock"     # the file a task of this lane keeps while it uses the GPU
+```
+
+or, for one task, `gpu_lock: work/scene-a/engine.lock` in the front matter of its brief (the card wins over the lane). A relative path is read from the task's working directory, so a lane value names one file per working directory and a card value can name one file per task.
+
+- **Released.** While the file is absent, the running task is not counted in the `gpu-heavy` slot. It still runs, still counts in its lane and group, and still holds every other slot and lock it declared. The task waiting for the slot is then checked like any other GPU task: the VRAM limits use the current reading, so a card that is still full holds it.
+- **Re-acquired.** The file is read again on every tick. When it reappears the task counts again. If the governor released another GPU task meanwhile, the slot shows more claims than capacity (`2 of 1 in use`) until one ends; nothing is stopped (D35), and nothing new is released into the slot.
+- **Conservative.** The claim is kept unless the file is clearly absent: no `gpu_lock` declared; the task started less than `warmup_seconds` ago or has no start time (it may not have opened the engine yet); the file's folder does not exist or is not a folder (a mistyped path must not free the slot for good); the path cannot be checked. An unsure check is one tick note (`task 7 keeps its gpu-heavy slot: ...`).
+- **Record.** A tick note names each claim that is not counted (`task 7 is not counted in the gpu-heavy slot: its gpu_lock file ... is absent`). The notes are written when they change, not on every tick.
+
+The issue's second signal, "the task's process tree holds no GPU memory", is not built: the queue's status gives no process id for a task, and guessing one from command lines could attribute another program's memory to a task. The lock file is the only signal.
+
+### 3.2 Disk growth per task and free space per drive (issue 25, D46)
+
+The disk floor (`disk_free_mb_min`) holds new work when the drive is nearly full, but does not say which task filled it. With `[governor] disk_sample_minutes = 10` the governor measures the task folder of every running task every 10 minutes:
+
+```toml
+[governor]
+disk_sample_minutes = 10     # 0 (default) = folders are not measured
+disk_warn_gb_per_hour = 5    # 0 (default) = no warning
+disk_scan_entries = 20000    # directory entries read per folder per sample, at most
+```
+
+- **Cost.** One walk per running task per sample, at most `disk_scan_entries` entries each, links not followed. A walk that hit the bound is logged as `partial` and never used for a rate. A task without a task folder is not measured: its working directory is usually shared with every other task.
+- **Record.** Each sample is one decision-log line, `event: disk` with `tasks` (`task, start, folder, mb`, and `partial, label, lane` when set). A restarted governor and a one-off `trefoil report` read the sizes back from the log.
+- **Growth.** Per running task, between its first and its latest complete size of the current run inside the last hour (or four samples, when those take longer). Folders that shrank or stayed the same are left out.
+- **Hold reason.** A hold for free disk space also names the three fastest growers: `free disk 8500 MB is below the 20000 MB minimum (largest disk growth among running tasks: task 12 (bake) grew 3.0 GB in 10 min (18.0 GB/h), now 4.0 GB in work/bake)`.
+- **Warning.** A folder growing at `disk_warn_gb_per_hour` or faster is named once per episode: one `disk: ...` line in the tick, one `event: disk_warn` log line, and a mark in the report. It is named again only after it dropped below the rate (or its task ended) and crossed it again; a restart does not repeat it.
+- **Report.** `trefoil report` and the periodic report have a "Disk" section: free space for every drive the lanes' paths live on (the working directory and the task folder of each task of a governed group, and the path the disk floor is read at; one line per drive with the lanes that use it), then the growing folders, fastest first. `--json` has the same under `disk`.
+
+Nothing is ever deleted, moved or stopped: this only reads sizes. The disk floor itself still reads one path (`[hardware] disk_path`).
+
 ## 4. Effort and planning (G2)
 
 `effort.tier(brief, task_type, lane) -> (effort, reasons)` uses a rule table from config (keywords, size, task type) and clamps to the lane's `max_effort`. It always prints the reason. The planner adjusts in this order:

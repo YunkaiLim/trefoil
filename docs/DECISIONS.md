@@ -224,3 +224,14 @@ Chosen for issue 26, after finished tasks and open pull requests waited hours fo
 - **Failed tasks count.** A failure nobody read is the same debt as a success nobody read.
 - **Open pull requests are read with `gh`, only for the owner report.** No token is read or stored by Trefoil and no API is called directly; when `gh` cannot answer, the report says so in one line. They stay out of the tick so that a slow network never delays a release by more than the report itself does.
 - **The idle message names the empty queue.** A lane qualifies as idle only when nothing is queued, stashed or paused for it, so the event already meant "refill"; the text now says so (`queue empty, refill needed` instead of `backlog empty`).
+
+## D46. The GPU slot follows a declared lock file; disk growth is measured per task folder
+
+Chosen for the slot and disk findings of the production watch (issue 25).
+
+- **A `gpu-heavy` claim is released only by a lock file the task or its lane declared.** The alternative signal, GPU memory held by the task's process tree, needs a process id the queue does not report; matching processes by command line could attribute another program's memory to a task, so it is not built. Without a declared file nothing changes.
+- **Unsure means the claim is kept.** A file whose folder is missing, a path that cannot be checked and a task still inside its warm-up all keep the slot. Alternative: treat every "not found" as absent; rejected because a mistyped path would free the slot for good.
+- **A reappearing lock is not enforced, only counted.** The slot can show more claims than capacity until a task ends. Alternative: pause the newer task; rejected by D35 (release only).
+- **Disk growth is measured on the task folder, off by default.** Alternatives: the working directory (shared by every task of a project, so it names nobody and costs a full walk) or always on (a cost the owner did not ask for). The owner turns it on with `disk_sample_minutes`.
+- **Sizes live in the decision log.** One row per sample keeps a restart and a one-off report in step without a second state file. A partial walk is recorded but never used for a rate.
+- **The growers are appended to the disk hold reason, not added as a second reason.** `gov agreement` groups a hold by its reasons; a separate sentence holding a folder name could land in another group.

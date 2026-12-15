@@ -16,6 +16,7 @@ adapter = "codex"
 requeue_on_quota = false   # opt in only for a command safe to repeat in its original folder
 fallback_lanes = []        # e.g. ["gemini", "claude"] if both can run that same command
 max_parallel = 2            # governor mode lowers the mapped queue group's parallel to this (never raises it)
+# gpu_lock = "engine.lock"  # opt in: a running task holds the gpu-heavy slot only while this file exists (3.1)
 cost_weight = 1
 # optional: the cap follows free memory, averaged over [hardware] cpu_samples readings (GOVERNOR.md 8.10).
 # Below 12 GB free one agent runs; from 16 GB free two do; in between the current cap is kept.
@@ -72,6 +73,9 @@ stash_held_queued = true            # run mode: a queued task the governor holds
 raise_parallel = false              # true: run mode may also raise a group's parallel up to the lane cap
 takeover_agreement_min = 95         # `gov agreement` says "ready to take over" only at or above this percent
 order_file = "release-order.toml"  # optional; tasks listed there are considered first, in that order (8.9)
+disk_sample_minutes = 0             # 10: measure each running task's folder every 10 minutes (GOVERNOR.md 3.2)
+disk_warn_gb_per_hour = 0           # 5: say so once when a task folder grows faster than this
+disk_scan_entries = 20000           # directory entries read per folder per sample, at most
 # ids of paused tasks the governor may resume, once, before any new release in their lane (no guards
 # are run on them again); other paused tasks are left alone, and no paused task holds a slot
 paused_by_governor = []

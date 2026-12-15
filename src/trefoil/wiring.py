@@ -33,7 +33,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from trefoil import debt, failures, planner, preflight, routing
+from trefoil import debt, diskwatch, failures, planner, preflight, routing
 from trefoil.cards import done_paths
 from trefoil.config import Config
 from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
@@ -799,11 +799,14 @@ def compose_report(
     debt_items: Sequence[debt.DebtItem] | None = None,
     pull_requests: Sequence[debt.PullRequest] = (),
     debt_notes: Sequence[str] = (),
+    drives: Sequence[diskwatch.Drive] = (),
 ) -> Report:
-    """``report.build_report`` over the governor's records, plus a "Modes" section: full
-    power, dated effort caps with their end, and lane holds. Pure apart from reading the
-    full power state. ``debt_items`` (``None``: the debt list is off) and ``pull_requests``
-    add an "Unreviewed" section: finished work nobody accepted (``trefoil.debt``)."""
+    """``report.build_report`` over the governor's records, plus a "Disk" section (free space
+    per drive in ``drives``, and the task folders that grew, from the ``event: disk`` rows)
+    and a "Modes" section: full power, dated effort caps with their end, and lane holds.
+    Pure apart from reading the full power state. ``debt_items`` (``None``: the debt list is
+    off) and ``pull_requests`` add an "Unreviewed" section: finished work nobody accepted
+    (``trefoil.debt``)."""
     settings = settings or load_governor_settings(config)
     report_settings = report_settings or ReportSettings()
     rules = rules or EffortRules()
@@ -825,9 +828,15 @@ def compose_report(
         if until > now:
             modes.append(f"lane {lane} holds new starts until {to_iso(until)}")
     extra = [note for note in notes if note]
+    running = {task.id: to_iso(task.start) if task.start else "" for task in tasks if task.status == RUNNING}
+    growers = diskwatch.growth(diskwatch.samples_from_rows(rows), running, now,
+                               diskwatch.window_minutes(settings.disk.sample_minutes))
     lines = [base.markdown.rstrip("\n")]
     if debt_items is not None:
         lines += ["", *debt.render(debt_items, pull_requests, debt_notes, report_settings.list_limit)]
+    disk_lines = diskwatch.render(drives, growers, settings.disk.warn_gb_per_hour)
+    if disk_lines:
+        lines += ["", *disk_lines]
     lines += ["", "## Modes", "", *(f"- {item}" for item in modes)]
     if extra:
         lines += ["", "## Notes", "", *(f"- {item}" for item in extra)]
@@ -836,6 +845,7 @@ def compose_report(
     if debt_items is not None:
         data["unreviewed"] = {"tasks": [item.to_dict() for item in debt_items],
                               "pull_requests": [pull.to_dict() for pull in pull_requests], "notes": list(debt_notes)}
+    data["disk"] = {"drives": [drive.to_dict() for drive in drives], "growers": [item.to_dict() for item in growers]}
     data["notes"] = list(data.get("notes", [])) + extra
     return Report("\n".join(lines) + "\n", MappingProxyType(data))
 
