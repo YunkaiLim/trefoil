@@ -324,6 +324,8 @@ def _print_tick(ctx: Any, result: TickResult, shown: dict[int, tuple[Any, ...]])
     if result.mode == SHADOW and counts.get(RELEASE):
         summary = summary.replace("released", verb)
     _log(ctx, f"{result.mode}: {summary or 'no candidates'}{taken}", result.at)
+    for note in result.config_notes_new:  # about the config, not this tick: once per config load (D48)
+        ctx.say(f"  config note: {note}")
     for event in result.idle:
         ctx.say(f"  idle: {event.message}")
     for item in result.owed:
@@ -472,6 +474,8 @@ def _gov_explain(ctx: Any) -> int:
         ctx.say(f"after: {', '.join(task_profile.after)} (released only once each of these succeeded)")
     for note in task_profile.notes:
         ctx.say(f"profile note: {note}")
+    for note in task_profile.config_notes:
+        ctx.say(f"config note: {note}")
     decision = result.decision(task.id)
     if decision is not None:
         ctx.say(f"decision now: {decision.action}" + (f" via {decision.via}" if decision.via else ""))

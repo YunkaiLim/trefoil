@@ -33,7 +33,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from trefoil import debt, diskwatch, failures, planner, preflight, routing
+from trefoil import confignotes, debt, diskwatch, failures, planner, preflight, routing
 from trefoil.cards import done_paths
 from trefoil.config import Config
 from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
@@ -811,6 +811,7 @@ def compose_report(
     report_settings = report_settings or ReportSettings()
     rules = rules or EffortRules()
     planner_settings = planner_settings or planner.PlannerSettings()
+    rows = list(rows)
     quota = external_quota_states(config, tasks, settings.groups, now)
     waiting = [planner.PlanJob(id=str(task.id), lane=settings.groups[task.group]) for task in tasks
                if settings.groups.get(task.group) and task.status not in (RUNNING, DONE, PAUSED)]
@@ -847,6 +848,7 @@ def compose_report(
                               "pull_requests": [pull.to_dict() for pull in pull_requests], "notes": list(debt_notes)}
     data["disk"] = {"drives": [drive.to_dict() for drive in drives], "growers": [item.to_dict() for item in growers]}
     data["notes"] = list(data.get("notes", [])) + extra
+    data["config_notes"] = list(confignotes.newest(rows))  # what the config last loaded had to say (D48); JSON only
     return Report("\n".join(lines) + "\n", MappingProxyType(data))
 
 

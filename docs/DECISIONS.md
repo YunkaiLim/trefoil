@@ -246,3 +246,12 @@ Chosen for the known-failure baseline of the `test_report` check (issue 27).
 - **A known test that was skipped or did not run is "not run", not "fixed".** A truncated run must not read as good news.
 - **The baseline is TOML with a date per entry, in a file the card names.** A file can be reviewed and versioned with the project. A list inside the card would be copied from task to task and drift.
 - **The starter command writes empty reasons and never overwrites.** The reason is the part only a person knows, so the file is unusable until it is written.
+
+## D48. Config notes are said once per config load
+
+Chosen for issue #18: with about 20 waiting tasks and a 60 s interval, the same two notes filled the shadow log and hid the real holds.
+
+- **A note about the config is kept apart from the notes about a task.** `TaskProfile.config_notes` holds what the matching `[governor.infer]` rules say; the tick collects those, the group-versus-lane-cap lines and "no governed groups" into `TickResult.config_notes`. Alternative: keep one list and filter by wording when printing; rejected because a reworded note would silently go back to repeating.
+- **The governor decides what is new, not the command.** `TickResult.config_notes_new` is what was not said since the config was loaded; the loop prints it and the decision log records it. One place to count means the terminal and the log agree.
+- **"The config file changes" is read as: the content of `trefoil.toml` differs.** A new modification time with the same content is not a change. The running loop does not reload the config, so the notes printed again are those of the loaded config, and one line says so. Alternative: reload the config on change; not built, since a half-edited file would then stop or change a running governor, and nobody asked for it.
+- **The log row is written on change, across restarts too.** A `gov ... --once` started every minute by a scheduler is a new config load each time; it prints its notes each time (that is "once per load") but writes no new row while the notes stay the same. An empty row is written when the last load had notes and this one has none, so the report's `config_notes` is never stale.

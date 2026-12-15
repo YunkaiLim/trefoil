@@ -439,7 +439,7 @@ def test_shadow_mode_never_calls_a_release_method(root, clock, pueue):
         # the paused task is resumed before anything new is released into its lane
         assert result.released == (3,) and result.actions_taken == () and result.errors == ()
         assert result.decision(2).action == HOLD and result.decision(2).via == ""
-        assert "group agents parallel is 8, lane codex cap is 1" in result.notes
+        assert "group agents parallel is 8, lane codex cap is 1" in result.config_notes  # said once: test_config_notes.py
     assert pueue.release_calls == []
 
 
@@ -611,8 +611,10 @@ def test_two_infer_rules_with_the_same_amount_take_the_larger_value(root):
     folder(root, "both", brief="Open the engine, render the hero shot, bake the lights.\n")
     found = profile(ExternalTask(1, "agents", "Stashed", command="x --task-dir work/both", path=str(root)), config, settings)
     assert found.resources == ("ram_mb:6000", "slot:engine", "slot:gpu-heavy", "vram_mb:4000")
-    assert found.notes == ("[governor.infer]: ram_mb is given more than once (4000, 6000); the larger value, 6000, is used "
-                           "(conservative)",)  # the same vram_mb twice needs no note
+    # the note is about the config's rules, not this task (D48); the same vram_mb twice needs no note
+    assert found.config_notes == ("[governor.infer]: ram_mb is given more than once (4000, 6000); the larger value, "
+                                  "6000, is used (conservative)",)
+    assert found.notes == ()
     assert found.demands.ram_mb == 6000.0
 
 
