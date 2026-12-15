@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from trefoil.adapters import FakeAdapter
-from trefoil.arena import contest, games, metrics, referee, site, store
+from trefoil.arena import contest, games, metrics, referee, render_contest, site, store
 from trefoil.arena.game import Game
 from trefoil.arena.players import BOT, LIVE, BotPlayer, LivePlayer
 from trefoil.arena.store import ArenaSettings
@@ -56,6 +56,24 @@ def register(commands: Any) -> None:
     page = actions.add_parser("site", help="write the playground page (one file, no scripts, no network)")
     page.add_argument("--out", metavar="PATH", help="default: .trefoil/arena/playground.html")
     page.set_defaults(handler=_site)
+    render = actions.add_parser("render", help="optional: each lane builds a 3D viewer for one recorded raid match")
+    steps = render.add_subparsers(dest="render_command", required=True, metavar="STEP")
+    step = steps.add_parser("prepare", help="fill a folder with the viewer task, for a tool you run by hand")
+    step.add_argument("--lane", required=True, help="the name the viewer is kept under")
+    step.add_argument("--to", required=True, metavar="FOLDER", help="an empty folder outside the project")
+    step.set_defaults(handler=_render_prepare)
+    step = steps.add_parser("submit", help="read and keep the viewer.html from a prepared folder")
+    step.add_argument("--lane", required=True)
+    step.add_argument("--from", dest="source", required=True, metavar="FOLDER")
+    step.add_argument("--model", default="", help="the model that wrote it, to record")
+    step.set_defaults(handler=_render_submit)
+    step = steps.add_parser("write", help="ask a lane's CLI for its viewer; needs render_test = true, asks first")
+    step.add_argument("--lane", required=True)
+    step.add_argument("--model", help="model to request and record (default: lane model)")
+    step.set_defaults(handler=_render_write)
+    step = steps.add_parser("page", help="write one page that runs every kept viewer side by side")
+    step.add_argument("--out", metavar="PATH", help="default: .trefoil/arena/render/compare.html")
+    step.set_defaults(handler=_render_page)
 
 
 def _settings(ctx: Any) -> ArenaSettings:
@@ -315,4 +333,100 @@ def _site(ctx: Any) -> int:
         ctx.complain(f"cannot write {path}: {exc}")
         return EXIT_PROBLEMS
     ctx.say(f"Wrote {path} ({len(document['games'])} game(s)). It is one file with no scripts; open it in a browser.")
+    return EXIT_OK
+
+
+def _say_viewer(ctx: Any, record: dict) -> int:
+    if record["accepted"]:
+        ctx.say(f"Kept the viewer of {record['lane']}: {record['bytes']:,} of {record['cap']:,} bytes, read but not run.")
+        ctx.say("'trefoil arena render page' puts every kept viewer into one page to open in a browser.")
+        return EXIT_OK
+    ctx.complain(f"The viewer was rejected and kept as rejected; an earlier viewer of {record['lane']} stays:")
+    for problem in record["problems"]:
+        ctx.complain(f"  {problem}")
+    return EXIT_PROBLEMS
+
+
+def _render_prepare(ctx: Any) -> int:
+    if not _lane_name(ctx, ctx.args.lane):
+        return EXIT_USAGE
+    folder = Path(ctx.args.to).expanduser().resolve()
+    if folder.is_relative_to(ctx.config.root):
+        ctx.complain("the folder must be outside the project, so the tool sees only its own task")
+        return EXIT_USAGE
+    try:
+        prepared = render_contest.prepare(
+            ctx.args.lane, folder, state_dir=ctx.config.state_dir, seed=_settings(ctx).seed)
+    except contest.ContestError as exc:
+        ctx.complain(str(exc))
+        return EXIT_PROBLEMS
+    ctx.say(f"Viewer task for {ctx.args.lane}: {', '.join(prepared.files)} in {folder}")
+    ctx.say("This is the optional test and spends that tool's quota. Open the folder alone in the tool and ask it")
+    ctx.say("to do TASK.md. When viewer.html is there:")
+    ctx.say(f"  trefoil arena render submit --lane {ctx.args.lane} --from {folder}")
+    return EXIT_OK
+
+
+def _render_submit(ctx: Any) -> int:
+    if not _lane_name(ctx, ctx.args.lane):
+        return EXIT_USAGE
+    folder = Path(ctx.args.source).expanduser().resolve()
+    marker = render_contest.prepared_for(folder)
+    if marker is None or marker.get("lane") != ctx.args.lane:
+        ctx.complain(f"{folder} was not prepared by 'trefoil arena render prepare' for {ctx.args.lane}")
+        return EXIT_USAGE
+    try:
+        record = render_contest.collect(
+            ctx.args.lane, folder, state_dir=ctx.config.state_dir, clock=ctx.services.clock, how="manual",
+            model=ctx.args.model,
+        )
+    except contest.ContestError as exc:
+        ctx.complain(str(exc))
+        return EXIT_PROBLEMS
+    return _say_viewer(ctx, record)
+
+
+def _render_write(ctx: Any) -> int:
+    settings = _settings(ctx)
+    if not settings.render_test:
+        ctx.complain("the rendering test is off; set render_test = true under [arena] to let Trefoil spend calls on it")
+        return EXIT_PROBLEMS
+    lane, adapter, code = _lane_ready(
+        ctx, ctx.args.lane,
+        f"Approve 1 viewer-writing call on {ctx.args.lane}? It is the optional rendering test, runs up to "
+        f"{settings.write_timeout_seconds} s and says nothing about how the lane plays.",
+    )
+    if code != EXIT_OK:
+        return code
+    parent = _scratch_parent(ctx)
+    if parent is None:
+        return EXIT_PROBLEMS
+    ctx.say(f"Asking {lane.name} for its viewer (up to {settings.write_timeout_seconds} s)...")
+    try:
+        record = render_contest.write(
+            lane.name, adapter, model=ctx.args.model or lane.model, state_dir=ctx.config.state_dir, seed=settings.seed,
+            timeout_s=settings.write_timeout_seconds, clock=ctx.services.clock, scratch_parent=parent,
+        )
+    except contest.ContestError as exc:
+        ctx.complain(str(exc))
+        return EXIT_PROBLEMS
+    return _say_viewer(ctx, record)
+
+
+def _render_page(ctx: Any) -> int:
+    path = (Path(ctx.args.out).expanduser() if ctx.args.out
+            else render_contest.render_dir(ctx.config.state_dir) / render_contest.PAGE_FILE)
+    page = render_contest.page(ctx.config.state_dir)
+    if page is None:
+        ctx.complain("no viewer has been kept yet; see 'trefoil arena render prepare' and 'render write'")
+        return EXIT_PROBLEMS
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(page, encoding="utf-8")
+    except OSError as exc:
+        ctx.complain(f"cannot write {path}: {exc}")
+        return EXIT_PROBLEMS
+    lanes = ", ".join(render_contest.entries(ctx.config.state_dir))
+    ctx.say(f"Wrote {path} with the viewers of {lanes}. Open it in a browser from disk: each viewer runs in a")
+    ctx.say("sandboxed frame with the network blocked. Looks are for your eyes; the page only measures.")
     return EXIT_OK

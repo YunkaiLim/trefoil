@@ -70,6 +70,7 @@ class ArenaSettings:
     confidence: float = 0.9
     revisions: int | None = None  # None: each game's own number
     token_caps: Mapping[str, int] = field(default_factory=dict)  # game name -> cap; default: the game's own
+    render_test: bool = False  # the optional viewer-writing test; off until the owner turns it on
 
     @classmethod
     def from_table(cls, table: Mapping[str, Any]) -> ArenaSettings:
@@ -86,6 +87,11 @@ class ArenaSettings:
                     problems.append("[arena] confidence must be a number from 0.5 to below 1")
                 else:
                     values[key] = float(value)
+            elif key == "render_test":
+                if not isinstance(value, bool):
+                    problems.append("[arena] render_test must be true or false")
+                else:
+                    values[key] = value
             elif key == "token_caps":
                 if not isinstance(value, Mapping) or any(
                     isinstance(cap, bool) or not isinstance(cap, int) or cap < 50 for cap in value.values()

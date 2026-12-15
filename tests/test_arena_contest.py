@@ -494,3 +494,75 @@ def test_a_wrong_arena_setting_is_refused(root, cli):
     (root / "trefoil.toml").write_text("[arena]\nseedz = 3\n", encoding="utf-8")
     code, _, err = cli("arena", "play", "--game", "toy")
     assert code != EXIT_OK and "seedz" in err
+
+
+# --- the optional rendering test ---------------------------------------------------------------
+
+VIEWER = (
+    '<!doctype html><html><head><title>v</title></head><body><canvas id="c"></canvas><script>'
+    "var R=window.ARENA_RECORD,f=0;window.arenaSeek=function(n){f=n;};"
+    "window.arenaState=function(){return {frame:f,agents:[]};};</script></body></html>"
+)
+
+
+def test_the_rendering_test_is_off_until_asked_for(root, cli, tmp_path, monkeypatch):
+    from trefoil.arena import render_contest
+    from trefoil.cli import _Context
+
+    def draws(request):
+        assert sorted(path.name for path in request.cwd.iterdir() if path.name != ".git") == [
+            "TASK.md", "arena.json", "record.json"]
+        (request.cwd / "viewer.html").write_text(VIEWER, encoding="utf-8")
+        return "done"
+
+    cli.adapters["claude"] = FakeAdapter("claude", draws)
+    code, _, err = cli("arena", "render", "write", "--lane", "claude")
+    assert code == EXIT_PROBLEMS and "rendering test is off" in err and cli.adapters["claude"].requests == []
+    code, _, err = cli("arena", "render", "page")
+    assert code == EXIT_PROBLEMS and "no viewer has been kept" in err
+    with (root / "trefoil.toml").open("a", encoding="utf-8") as handle:
+        handle.write("render_test = true\n")
+    code, out, _ = cli("arena", "render", "write", "--lane", "claude")
+    assert code == EXIT_OK and "Kept the viewer of claude" in out and len(cli.adapters["claude"].requests) == 1
+
+    class Real:
+        calls = 0
+
+        def find(self):
+            return "real"
+
+        def run(self, request):
+            Real.calls += 1
+            return RunResult(exit_code=0, final_text=draws(request))
+
+    cli.adapters["codex"] = Real()
+    questions = []
+    monkeypatch.setattr(_Context, "confirm", lambda self, question: questions.append(question) or False)
+    assert cli("arena", "render", "write", "--lane", "codex")[0] == EXIT_PROBLEMS and Real.calls == 0
+    assert "1 viewer-writing call on codex" in questions[0] and "optional" in questions[0]
+
+    # The by-hand route, for a tool with no headless CLI; a bad viewer replaces nothing.
+    folder = tmp_path / "antigravity-view"
+    code, out, _ = cli("arena", "render", "prepare", "--lane", "antigravity", "--to", str(folder))
+    assert code == EXIT_OK and "viewer.html" in out
+    state = state_of(root)
+    kept = json.loads((render_contest.render_dir(state) / "record.json").read_text(encoding="utf-8"))
+    assert json.loads((folder / "record.json").read_text(encoding="utf-8")) == kept and "arenaSeek" in (
+        folder / "TASK.md").read_text(encoding="utf-8")
+    assert cli("arena", "render", "submit", "--lane", "codex", "--from", str(folder))[0] == EXIT_USAGE
+    (folder / "viewer.html").write_text('<script src="https://cdn.example.com/x.js"></script>', encoding="utf-8")
+    code, _, err = cli("arena", "render", "submit", "--lane", "antigravity", "--from", str(folder))
+    assert code == EXIT_PROBLEMS and "rejected" in err and "network URLs" in err
+    assert list(render_contest.entries(state)) == ["claude"]
+    (folder / "viewer.html").write_text(VIEWER, encoding="utf-8")
+    assert cli("arena", "render", "submit", "--lane", "antigravity", "--from", str(folder))[0] == EXIT_OK
+    assert list(render_contest.entries(state)) == ["antigravity", "claude"]
+    code, out, _ = cli("arena", "render", "page")
+    page = (render_contest.render_dir(state) / "compare.html").read_text(encoding="utf-8")
+    assert code == EXIT_OK and "antigravity, claude" in out and "sandbox" in page and "ARENA_RECORD" in page
+
+
+def test_render_test_setting_is_checked():
+    assert ArenaSettings.from_table({"render_test": True}).render_test is True
+    with pytest.raises(ConfigError):
+        ArenaSettings.from_table({"render_test": "yes"})
