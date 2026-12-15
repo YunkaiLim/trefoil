@@ -1,6 +1,23 @@
-# Trefoil handoff • 2026-12-15 (integration and hardening)
+# Trefoil handoff • 2026-12-15 (integration, hardening, owner's words)
 
-Seven branches, six draft pull requests. Nothing here is merged; the lead merges.
+Eight branches, seven draft pull requests. Nothing here is merged; the lead merges.
+
+## Latest: the owner's words and reroute copies (`duet/owner-words-1215`)
+
+The owner asked that every handoff to another model check that the instructions and the request were not changed, that work a model refuses go to another model, and that only results that fit the request go forward. Four gaps were found and are closed on `duet/owner-words-1215`, based on `duet/integration-1215`, in its own draft pull request ([D49](DECISIONS.md), [D50](DECISIONS.md), GOVERNOR.md 8.12):
+
+| Gap | Before | Now |
+|---|---|---|
+| Words compared | TF04 only checked that an `Owner's request, verbatim:` line exists | `trefoil seal` keeps the owner's words with a fingerprint; the line must match a seal word for word; `trefoil lint` reports `OW01` |
+| Every release | brief lint ran only in `trefoil quick` and `trefoil lint` | the governor compares the line before every new release and holds a changed, unknown or lost line (`[governor] owner_words`, default `"hold"`) |
+| Refused work | a decline or punt only logged a reroute suggestion | `[routing] reroute = "copy"` (opt-in) adds one stashed copy to the next lane, only when the run changed nothing in the task folder; never touches the original or running work |
+| Results screened | a clean run passed whatever it did | seats write `Request check: met / partly / not met`; `REQUEST_CHECK.md` from a reviewer wins; `partly` and `not met` fail as `off-request` and hold the tasks that wait for it (`[governor] request_screen`, default `"hold"`) |
+
+Evidence: `tests/test_owner_words.py`, 40 offline tests with the fake queue, pass locally; the full suite shows no new failure against the base on the authoring machine (its 59 failures there come from missing optional packages and are the same before and after); CI results are in the pull request.
+
+Needs lead (also in the pull request): both new checks hold by default, so queues with an unsealed verbatim line are held after the upgrade until `trefoil seal` runs or `owner_words = "note"`; copying stays off by default; a copy reuses the same command in another group (D41's caveat); the seal store is a file an agent with a shell could write; `trefoil run` and `trefoil quick` do not seal or check.
+
+Merge it after #29. It touches `governor.py`, `wiring.py`, `cli_gov.py` and `docs/DECISIONS.md`, so it conflicts with #30 to #34 the same way they conflict with each other: two additions at the same place, keep both.
 
 ## Done
 
@@ -43,6 +60,7 @@ Nothing in step 2 stops, pauses or signals a running task, and no existing guard
 
 1. **#29** `duet/integration-1215` into `lead/production-1`. Then close #14, #15, #16, #17, #20, #23, #24, #19, #21 and #22.
 2. **#30** (#28), 3. **#31** (#26), 4. **#32** (#25), 5. **#33** (#27), 6. **#34** (#18). Each targets `duet/integration-1215`; retarget to `lead/production-1` once #29 is merged.
+7. The owner's words pull request (`duet/owner-words-1215`), same target. It is not in `duet/hardening-combined-1215`.
 
 The five hardening branches were cut from the same commit, so from the second one on they conflict with what was merged before. Every conflict is two additions at the same place; keep both:
 
