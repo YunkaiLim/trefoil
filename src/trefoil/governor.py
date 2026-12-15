@@ -854,6 +854,9 @@ class Governor:
         self.report_settings = report.load_settings(config.root)
         self._watchdogs = {mode: report.IdleWatchdog(self.report_settings.idle_minutes) for mode in MODES}
         self._submitted_lanes: set[str] = set()  # copies not yet in the current snapshot
+        self.commit_percent: Callable[[], float | None] | None = None  # for the danger lines; None: read the machine
+        self._order_problem: str | None = None  # the order-file note of the current episode (said once)
+        self._danger_noted = False  # the idle-versus-danger note of the current danger episode was written
         self.tasks: tuple[ExternalTask, ...] = ()  # what the last tick read
         self.last_snapshot: GovernorSnapshot | None = None
         self.last_profiles: Mapping[int, TaskProfile] = MappingProxyType({})
@@ -1090,6 +1093,8 @@ class Governor:
             return replace(base, reasons=(
                 f"after: cycle {ordering.describe_cycle(cycle)}; none of these is released until an AFTER.txt or a "
                 f"card's after list on the cycle changes",), notes=tuple(notes))
+        if tick.order.blocked and not paused:
+            return replace(base, action=HOLD, reasons=(tick.order.blocked,), notes=tuple(notes))
         unlisted = None if paused else self._unlisted_reason(task, tick)
         if unlisted is not None:
             return replace(base, action=HOLD, reasons=(unlisted,), notes=tuple(notes))
@@ -1214,9 +1219,20 @@ class Governor:
             result.source = self.settings.order_file
             try:
                 order_file = ordering.read_order_file(path)
-            except ordering.OrderError as exc:
-                notes.append(f"{exc}; the usual order is used")
+            except ordering.OrderMissing as exc:
+                # no file at the path: no order file is in use (the owner removes it to lift the order)
+                self._order_note(f"{exc}; no order file is in use and the usual order is used", notes)
                 return result
+            except ordering.OrderError as exc:
+                # the file is there but cannot be used: its rule is unknown, so nothing new is released
+                result.blocked = (f"the order file cannot be used: {exc}; every new release is held until the "
+                                  f"file is fixed or removed")
+                self._order_note(f"{exc}; it exists but cannot be used, so every new release is held until it is "
+                                 f"fixed or removed (resumes of paused tasks go on)", notes)
+                return result
+            if self._order_problem is not None:
+                notes.append(f"order file {self.settings.order_file} can be read again; releases follow it")
+                self._order_problem = None
             entries = order_file.entries
             result.unlisted = order_file.unlisted
             position = 0
@@ -1232,6 +1248,12 @@ class Governor:
             result.size = len(entries)
         return result
 
+    def _order_note(self, text: str, notes: list[str]) -> None:
+        """One note per episode: said when the order-file problem starts or changes, not on every tick."""
+        if text != self._order_problem:
+            notes.append(text)
+            self._order_problem = text
+
     @staticmethod
     def _unlisted_reason(task: ExternalTask, tick: _TickState) -> str | None:
         """Why a candidate the order file does not list is held, or None. A paused task was
@@ -1239,12 +1261,14 @@ class Governor:
         order = tick.order
         if not order.unlisted or task.id in order.positions:
             return None
-        if order.unlisted == ordering.UNLISTED_HOLD:
-            return f"not in the order file ({order.source}); unlisted tasks are held (unlisted = \"hold\")"
         waiting = sorted((task_id for task_id in order.positions
                           if task_id not in tick.started_ids
                           and (listed := tick.by_id.get(task_id)) is not None and listed.status in (QUEUED, STASHED)),
                          key=lambda task_id: order.positions[task_id])
+        if order.unlisted == ordering.UNLISTED_HOLD:
+            reason = f"not in the order file ({order.source}); unlisted tasks are held (unlisted = \"hold\")"
+            # with nothing listed left to release this holds everything, which is what "hold" asks for
+            return reason if waiting else f"{reason}; the order file lists nothing that is queued"
         if not waiting:
             return None
         named = ", ".join(f"#{task_id}" for task_id in waiting[:5]) + (" ..." if len(waiting) > 5 else "")
@@ -1866,6 +1890,7 @@ class _Ordering:
     size: int = 0
     source: str = ""
     unlisted: str = ""  # the order file's rule for candidates it does not list; empty: no order file in use
+    blocked: str = ""  # the order file exists but cannot be used: the hold reason of every new release
 
 
 class _TickState:

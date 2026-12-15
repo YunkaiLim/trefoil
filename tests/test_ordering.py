@@ -167,16 +167,89 @@ def test_unlisted_after_waits_for_every_listed_task_then_keeps_its_usual_place(r
     assert gov.tick("shadow").released == (5,)
 
 
-def test_a_broken_or_missing_order_file_falls_back_and_says_so(root, clock, pueue):
+def order_notes(result):
+    return [note for note in result.notes if "release-order.toml" in note]
+
+
+def test_a_missing_order_file_means_no_order_file_and_says_so_once(root, clock, pueue):
     pueue.add(1, root=root)
     pueue.add(2, root=root)
     gov = governor(root, clock, pueue, table={"order_file": "release-order.toml"})
     result = gov.tick("shadow")
-    assert result.released == (1,)
-    assert any("release-order.toml cannot be read" in note and "the usual order is used" in note
-               for note in result.notes)
+    assert result.released == (1,)  # the usual order: nothing is held for a file that is not there
+    [note] = order_notes(result)
+    assert "cannot be read" in note and "no order file is in use and the usual order is used" in note
+    again = gov.tick("shadow")
+    assert again.released == (1,) and not order_notes(again)  # one note per episode, not one per tick
+
+
+@pytest.mark.parametrize("text, why", [
+    ("order = [", "is not valid TOML"),
+    ('order = [2]\nunlisted = "later"\n', "unlisted must be"),
+    ("order = [2]\nfirst = 1\n", "unknown key 'first'"),
+    (None, "cannot be read"),  # something is at the path, but it cannot be opened as a file
+])
+def test_an_order_file_that_exists_but_cannot_be_used_holds_every_release(root, clock, pueue, text, why):
+    path = root / "release-order.toml"
+    if text is None:
+        path.mkdir()
+    else:
+        path.write_text(text, encoding="utf-8")
+    pueue.add(1, root=root)
+    pueue.add(2, status="Queued", root=root)
+    gov = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}}, table={"order_file": "release-order.toml"})
+    first = gov.tick("run")
+    assert first.released == ()
+    for task_id in (1, 2):
+        decision = first.decision(task_id)
+        assert decision.action == HOLD
+        [reason] = decision.reasons
+        assert reason.startswith("the order file cannot be used: ") and why in reason
+        assert reason.endswith("every new release is held until the file is fixed or removed")
+    assert pueue.tasks[2]["status"] == "Stashed"  # a held queued task is stashed, as for any hold
+    [note] = order_notes(first)
+    assert why in note and "every new release is held" in note
+    second = gov.tick("run")
+    assert second.released == () and second.decision(1).action == HOLD
+    assert not order_notes(second)  # one note per episode, not one per tick
+
+    if text is None:
+        path.rmdir()
+    path.write_text("order = [2, 1]\n", encoding="utf-8")
+    third = gov.tick("run")
+    assert third.released == (2,)  # one release per lane per pass, in the file's order
+    assert order_notes(third) == ["order file release-order.toml can be read again; releases follow it"]
+
+    path.write_text("order = [", encoding="utf-8")
+    fourth = gov.tick("run")
+    assert fourth.released == () and fourth.decision(1).action == HOLD
+    assert len(order_notes(fourth)) == 1  # a new episode says so again, once
+
+
+def test_a_paused_task_is_still_resumed_while_the_order_file_cannot_be_used(root, clock, pueue):
     (root / "release-order.toml").write_text("order = [", encoding="utf-8")
-    assert any("is not valid TOML" in note for note in gov.tick("shadow").notes)
+    pueue.add(1, "Paused", started=clock() - timedelta(minutes=5), root=root)
+    pueue.add(2, root=root)
+    gov = governor(root, clock, pueue, table={"order_file": "release-order.toml"}, paused_by_governor=[1])
+    result = gov.tick("shadow")
+    assert result.released == (1,)  # admitted before it was paused: the order file never governed its resume
+    assert result.decision(2).action == HOLD
+    assert result.decision(2).reasons[0].startswith("the order file cannot be used: ")
+
+
+def test_hold_with_nothing_listed_queued_holds_everything_and_says_so(root, clock, pueue):
+    (root / "release-order.toml").write_text('order = [77, "not-submitted-yet", 9]\n', encoding="utf-8")
+    pueue.add(1, root=root)
+    pueue.add(2, root=root)
+    pueue.add(9, "Running", started=clock() - timedelta(minutes=5), root=root)  # listed, but no longer queued
+    result = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}},
+                      table={"order_file": "release-order.toml"}).tick("shadow")
+    assert result.released == ()
+    for task_id in (1, 2):
+        assert result.decision(task_id).action == HOLD
+        assert result.decision(task_id).reasons == (
+            'not in the order file (release-order.toml); unlisted tasks are held (unlisted = "hold"); '
+            'the order file lists nothing that is queued',)
 
 
 def test_order_entries_that_are_not_queued_are_skipped(root, clock, pueue):

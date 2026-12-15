@@ -40,7 +40,12 @@ UNLISTED = (UNLISTED_HOLD, UNLISTED_AFTER)
 
 
 class OrderError(ValueError):
-    """The order file cannot be used; the governor falls back to its usual order and says why."""
+    """The order file exists but cannot be used: the governor holds every new release (fail closed)
+    and says why."""
+
+
+class OrderMissing(OrderError):
+    """There is no file at the configured path: no order file is in use, the usual order applies."""
 
 
 @dataclass(frozen=True)
@@ -59,6 +64,8 @@ def read_order_file(path: Path) -> OrderFile:
     try:
         with path.open("rb") as stream:
             raw = stream.read(_READ_LIMIT + 1)
+    except FileNotFoundError as exc:
+        raise OrderMissing(f"order file {path} cannot be read: {exc}") from exc
     except OSError as exc:
         raise OrderError(f"order file {path} cannot be read: {exc}") from exc
     if len(raw) > _READ_LIMIT:
