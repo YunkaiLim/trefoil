@@ -47,7 +47,7 @@ Rules:
 - Lane: `[governor.groups]` maps an external group to a lane.
 - Folder: the task directory, found by a configurable regex over the command line; the first capture group that matched is the folder. The default reads `--task-dir "a path with spaces"`, `--task-dir 'quoted'` and `--task-dir bare/path`. A governed task whose command names a folder that does not exist is held with that reason.
 - Effort: `EFFORT.txt` in the folder, else the card front matter, else `effort.tier()` through the planner (section 8.2).
-- Resources: `RESOURCES.txt` (one per line) or card field `resources`, else inferred by `[governor.infer]` regex rules over the brief (for example a brief that mentions the engine lock helper needs `engine`). Every matching rule adds its resources; an amount (`ram_mb`, `vram_mb`) given more than once takes the larger value, the conservative reading, and the profile note says so.
+- Resources: `RESOURCES.txt` (one per line) or card field `resources`, else inferred by `[governor.infer]` regex rules over the brief (for example a brief that mentions the engine lock helper needs `engine`). Every matching rule adds its resources; an amount (`ram_mb`, `vram_mb`) given more than once takes the larger value, the conservative reading; a config note says so, once per config load (8.1).
 
 ## 3. Resources and locks (G6, G7)
 
@@ -123,6 +123,22 @@ The modules above are wired together in `trefoil.wiring` (`build_governor`) and 
 A task that wants a GPU is held when there is no GPU reading (the probe failed or timed out) while a VRAM limit applies to it; only `[hardware] gpu_probe = "none"` turns that into a note. Each decision notes the model its tier becomes on the lane (`model: ...`); `gov explain` shows it too.
 
 Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome | idle | scale | tick | reading` lines). A decision that has not changed since the last tick is not written again; a tick that writes nothing else writes one `event: tick` line (`at, mode, candidates`), so a reader can tell a quiet governor from one that was not running. Each tick also writes the hardware reading it decided on as one `event: reading` line (`ram_free_mb, ram_total_mb, cpu_percent, cpu_avg_percent`, `gpus` with `index, vram_used_mb, vram_total_mb` each, and `probe_errors` when a probe failed or noted a problem; `missing: true` when there was no reading). The line is skipped while the reading stays within a small step of the last one written (256 MB of free RAM, 5 points of CPU, 256 MB of VRAM on any GPU; any change in probe errors, totals or the set of GPUs counts), so the log stays small and the last `reading` line is the reading in force.
+
+#### Config notes: once per config load (D48)
+
+Some notes describe the config, not a task or a tick:
+
+- two matching `[governor.infer]` rules give the same amount (`ram_mb is given more than once ...`), or a rule's resource cannot be read;
+- a governed group's parallel differs from its lane cap (`group X parallel is 5, lane Y cap is 3`);
+- no group is governed.
+
+These are **config notes**. `gov run` and `gov shadow` print each one once, as `  config note: ...` under the tick that first met it, and not again while the same config is loaded. A task's own lines keep only what is about that task: its files, its card, its guards.
+
+- A note that first becomes true later (a task that matches two rules arrives on the tenth tick) is printed then.
+- When the content of `trefoil.toml` changes while the loop runs, every note is printed once more, after one line saying that the file changed and that the running governor keeps the config it loaded. The loop does not reload the config; restart it to use the new file. Saving the file without changing it prints nothing.
+- Each mode keeps its own count, and each start of `gov` is one config load.
+- The decision log gets one `event: config_notes` row with the list, written when the list differs from the newest such row: once per load, none when a restart finds the same notes, and an empty list when the notes are gone. `trefoil report --json` gives the newest list as `config_notes`; the Markdown report is unchanged.
+- `gov explain ID` prints the config notes that apply to that task, as `config note:` lines.
 
 ### 8.2 Effort in governor mode
 

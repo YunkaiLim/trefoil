@@ -30,9 +30,9 @@ from typing import Any, Protocol
 
 import yaml
 
-from trefoil import danger, ordering, report
+from trefoil import confignotes, danger, ordering, report
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
-from trefoil.config import STATE_DIR, Config, ConfigError, Lane, load_extension_table
+from trefoil.config import CONFIG_FILE, STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
 from trefoil.hardware.averager import CpuAverager
 from trefoil.hardware.base import HardwareBackend, HardwareReading
@@ -55,6 +55,7 @@ DEFAULT_BRIEF_FILES = ("TASK.md", "BRIEF.md", "CARD.md")
 DEFAULT_WARMUP_SECONDS = 60.0
 MAX_WARMUP_SECONDS = 86400  # one day; larger values only overflow the clock arithmetic
 LOG_FILE = "governor.jsonl"
+CONFIG_NOTES_EVENT = "config_notes"  # decision-log row: the notes about the config, written once per config load (D48)
 SEEN_FILE = "governor_seen.json"  # finished tasks whose outcome run mode already handled
 SHADOW_SEEN_FILE = "governor_seen.shadow.json"  # the same for shadow mode, so shadow never uses up run's outcomes
 RESUMED_FILE = "governor_resumed.json"  # paused_by_governor ids already resumed once; never resumed again
@@ -351,6 +352,7 @@ class TaskProfile:
     tags: tuple[str, ...]
     folder: Path | None
     notes: tuple[str, ...] = ()  # files that could not be read, entries that were ignored, and why
+    config_notes: tuple[str, ...] = ()  # what the [governor.infer] rules that match say about the config, not the task (D48)
     effort_source: str = ""  # file (EFFORT.txt) | card (front matter) | planner | "" (none)
     brief: str = ""  # the brief file's text (a bounded prefix), front matter included
     brief_file: str = ""  # its name in the task folder
@@ -438,8 +440,9 @@ def profile(
             notes.append(f"resources in {source} must be a list")
             entries = []
     else:
-        entries, source = [item for rule in matching for item in rule.resources], "[governor.infer]"
-    resources = _normalized(entries, source, notes)
+        entries, source = [item for rule in matching for item in rule.resources], INFER_SOURCE
+    config_notes: list[str] = []
+    resources = _normalized(entries, source, config_notes if source == INFER_SOURCE else notes)
 
     tags: list[str] = []
     category = front.get("category")
@@ -476,6 +479,7 @@ def profile(
         tags=tuple(dict.fromkeys(tags)),
         folder=folder,
         notes=tuple(notes),
+        config_notes=tuple(config_notes),
         effort_source=effort_source,
         brief=brief_text,
         brief_file=brief_name,
@@ -523,6 +527,9 @@ def _effort(
                 return chosen, "; ".join(reasons) or "chosen by the effort planner", "planner"
             notes.append(f"effort planner chose {chosen!r}, not one of: {', '.join(EFFORTS)}")
     return None, f"no {EFFORT_FILE}, no effort in the card and no planner choice", ""
+
+
+INFER_SOURCE = "[governor.infer]"  # resources that come from the config's rules, not from the task's own files
 
 
 def _normalized(entries: Iterable[Any], source: str, notes: list[str]) -> tuple[str, ...]:
@@ -721,6 +728,8 @@ class TickResult:
     errors: tuple[str, ...] = ()  # the queue or the hardware could not be read, or a command failed
     notes: tuple[str, ...] = ()
     outcomes: tuple[Outcome, ...] = ()  # finished tasks seen for the first time
+    config_notes: tuple[str, ...] = ()  # every note about the config that holds at this tick (D48)
+    config_notes_new: tuple[str, ...] = ()  # those not said yet since the config was loaded, or since its file changed
     idle: tuple[report.IdleEvent, ...] = ()
     reading: HardwareReading | None = None  # the hardware reading this tick decided on
     scale_changes: tuple[ScaleChange, ...] = ()  # lane caps that [lanes.X.scale] changed this tick
@@ -857,6 +866,8 @@ class Governor:
         self.commit_percent: Callable[[], float | None] | None = None  # for the danger lines; None: read the machine
         self._order_problem: str | None = None  # the order-file note of the current episode (said once)
         self._danger_noted = False  # the idle-versus-danger note of the current danger episode was written
+        self.config_said = confignotes.Said(config.source or config.root / CONFIG_FILE)  # config notes, once per load
+        self._config_logged: dict[str, tuple[str, ...]] = {}  # mode -> the notes of the newest config_notes row
         self.tasks: tuple[ExternalTask, ...] = ()  # what the last tick read
         self.last_snapshot: GovernorSnapshot | None = None
         self.last_profiles: Mapping[int, TaskProfile] = MappingProxyType({})
@@ -915,12 +926,13 @@ class Governor:
             self._log_tick(result, {})
             return result
         self.tasks = tuple(tasks)
+        config_notes: list[str] = []  # about the config, not this tick: said once per config load (D48)
         if not self.settings.groups:
-            notes.append("no governed groups: set [governor.groups] to map queue groups to lanes")
+            config_notes.append("no governed groups: set [governor.groups] to map queue groups to lanes")
         if mode == RUN and not self._parallel_applied:
             self._apply_parallel(groups, actions, errors, notes)
         else:
-            notes.extend(self._parallel_drift(groups))
+            config_notes.extend(self._parallel_drift(groups))
         reading = self._read_hardware(errors)
         scale_changes, scale_caps = self._scale(mode, reading, now)
         if mode == RUN:
@@ -930,6 +942,7 @@ class Governor:
 
         by_id = {task.id: task for task in tasks}
         profiles = {task.id: self._safe_profile(task) for task in tasks if task.status not in (DONE,)}
+        config_notes.extend(note for found in profiles.values() if found.lane for note in found.config_notes)
         self._forget_started(by_id, now)
         self._submitted_lanes.clear()
         outcomes = self._finished(tasks, mode, now, errors, actions, groups)
@@ -1002,8 +1015,12 @@ class Governor:
         errors.extend(self._state_errors)
         self._state_errors.clear()
         idle = self._idle_events(tick, mode, reading, notes) if self.record else ()
+        if self.config_said.refresh():  # the notes describe the loaded config, not the file as it is now
+            config_notes.insert(0, confignotes.changed_note(CONFIG_FILE))
+        config_new = self.config_said.fresh(mode, config_notes)
         result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes),
-                            idle=idle, reading=reading, scale_changes=tuple(scale_changes))
+                            idle=idle, reading=reading, scale_changes=tuple(scale_changes),
+                            config_notes=tuple(dict.fromkeys(config_notes)), config_notes_new=config_new)
         self._log_tick(result, taken, by_id)
         return result
 
@@ -1822,6 +1839,22 @@ class Governor:
 
     # -- decision log ----------------------------------------------------------------
 
+    def _config_rows(self, mode: str, at: str) -> list[dict[str, Any]]:
+        """One ``config_notes`` row when what this config load has said differs from the newest
+        such row in the log: once per load, not per tick, and none at all when a restart
+        finds the same notes. An empty list is written when the last load had notes and
+        this one has none, so a reader of the newest row is never told something stale."""
+        if not self.record:
+            return []
+        said = self.config_said.said(mode)
+        if mode not in self._config_logged:
+            self._config_logged[mode] = confignotes.newest(_tail_records(self.log_path, HOLDS_READ_LIMIT), mode,
+                                                           CONFIG_NOTES_EVENT)
+        if said == self._config_logged[mode]:
+            return []
+        self._config_logged[mode] = said
+        return [{"at": at, "mode": mode, "event": CONFIG_NOTES_EVENT, "notes": list(said)}]
+
     def _log_tick(self, result: TickResult, taken: Mapping[int, bool], by_id: Mapping[int, ExternalTask] | None = None) -> None:
         at = to_iso(result.at)
         records: list[dict[str, Any]] = []
@@ -1836,6 +1869,7 @@ class Governor:
                 records.append({"at": at, "mode": result.mode, "event": "parallel", "group": group, "value": int(value)})
         for change in result.scale_changes:
             records.append({"at": at, "mode": result.mode, "event": "scale", **change.to_dict()})
+        records.extend(self._config_rows(result.mode, at))
         for error in result.errors:
             records.append({"at": at, "mode": result.mode, "event": "error", "detail": error})
         for event in result.idle:
