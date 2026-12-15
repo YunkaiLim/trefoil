@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from trefoil import guards, hygiene
+from trefoil.cards import done_paths
 from trefoil.config import ADAPTER_KINDS, Config
 from trefoil.gate import glob_to_regex
 from trefoil.gitutil import project_files
@@ -93,6 +94,8 @@ RULES: tuple[LintRule, ...] = (
     LintRule("TF05", "warn", "reference images are tagged as inspiration or spec"),
     LintRule("TF06", "warn", "conditional skips and fallbacks cite the decision they come from"),
     LintRule("TF07", "error", "no template placeholders are left unfilled"),
+    LintRule("TF08", "error", "every file the brief writes or its done criteria need is inside the write list"),
+    LintRule("TF09", "warn", "the write list is not much wider than the files the brief names ([seats.lint] allowlist_width)"),
 )
 _RULES = {rule.id: rule for rule in RULES}
 
@@ -394,11 +397,16 @@ def lint(
     task_type: str | None = None,
     fields: Mapping[str, Any] | None = None,
     root: Path | None = None,
+    allowed_writes: Iterable[str] | None = None,
+    task_folder: str = "",
 ) -> list[LintIssue]:
     """Lint a brief. ``folder_listing`` holds the paths the brief's relative paths resolve
     against (``None`` skips the path checks; a folder is listed with ``listing``).
     ``seat``, ``task_type`` and ``fields`` (for example ``subject``) override the brief's
-    front matter. ``root`` lets absolute paths under it be checked against the listing."""
+    front matter. ``root`` lets absolute paths under it be checked against the listing.
+    ``allowed_writes`` is the task's write list (globs, as in ``ALLOWED_WRITES.txt``; an
+    ``allowed_writes`` list in the front matter wins) and ``task_folder`` the task's own
+    folder, which a job may always write; without a write list TF08 and TF09 are skipped."""
     settings = _settings(config)
     if isinstance(folder_listing, Path):
         folder_listing = listing(folder_listing)
@@ -409,6 +417,8 @@ def lint(
         config=config if isinstance(config, Config) else None,
         overrides=dict(fields or {}),
         root=Path(root) if root is not None else (settings.root if settings.root is not None else None),
+        allowed_writes=None if allowed_writes is None else tuple(str(item) for item in allowed_writes if str(item).strip()),
+        task_folder=task_folder,
     )
     if seat is not None:
         state.overrides["seat"] = seat
@@ -437,6 +447,8 @@ class _State:
     config: Config | None
     overrides: dict[str, Any]
     root: Path | None
+    allowed_writes: tuple[str, ...] | None = None
+    task_folder: str = ""
     issues: list[LintIssue] = field(default_factory=list)
     _masked: list[str] | None = None
 
@@ -1162,6 +1174,77 @@ def _tf07_placeholders(state: _State) -> None:
             state.add("TF07", f"unfilled placeholder {match.group(0)}", index + 1)
 
 
+_BRIEF_WRITES = "the brief writes"
+_CARD_NEEDS = "a done_when check needs"
+
+
+def _write_list(state: _State) -> tuple[str, ...] | None:
+    """The task's write list: ``allowed_writes`` in the front matter, else the one given to
+    ``lint`` (``ALLOWED_WRITES.txt``). ``None``: the task has none, so nothing is compared."""
+    stated = state.brief.meta.get("allowed_writes")
+    if isinstance(stated, list) and any(isinstance(item, str) and item.strip() for item in stated):
+        return tuple(item.strip() for item in stated if isinstance(item, str) and item.strip())
+    return state.allowed_writes or None
+
+
+def _named_writes(state: _State) -> list[tuple[str, int, str]]:
+    """``(path, line, where)`` for every file the brief asks to write (the rule of the
+    ``brief-scope-vs-allowed-writes`` guard: Files / Output / Proof / Done-when lines and
+    sections, and paths after a write verb) and every file its ``done_when`` checks need."""
+    brief = state.brief
+    found: dict[str, tuple[str, int, str]] = {}
+    for path in guards.write_targets(state.body()):
+        line = next((index + 1 for index in range(brief.body_start, len(brief.lines))
+                     if path in brief.lines[index].replace("\\", "/")), 0)
+        found.setdefault(path.casefold(), (path, line, _BRIEF_WRITES))
+    for path in done_paths(brief.meta.get("done_when")):
+        found.setdefault(_clean(path).casefold(), (_clean(path), 0, _CARD_NEEDS))
+    return list(found.values())
+
+
+def _tf08_write_list(state: _State) -> None:
+    allowed = _write_list(state)
+    if allowed is None:
+        return
+    root = str(state.root) if state.root is not None else ""
+    shown = ", ".join(allowed[:5]) + (f" and {len(allowed) - 5} more" if len(allowed) > 5 else "")
+    folder = state.task_folder
+    for path, line, where in _named_writes(state):
+        if guards.write_list_covers(path, allowed, folder, root):
+            continue
+        base = ""
+        if where == _BRIEF_WRITES and guards.inside_write_list(path, allowed, folder, root):
+            # A path in the brief's text may be meant from the task folder (the guard's rule).
+            # It is read from the project root when its first folder exists there and not in the task folder.
+            top = _clean(path).split("/")[0].casefold()
+            listing = state.listing
+            if "/" not in _clean(path) or listing is None or not listing.exists(top) \
+                    or (folder and listing.exists(f"{folder}/{top}")):
+                continue
+            base = f" ({top}/ is a folder of the project, so the path is read from the project root)"
+        state.add("TF08", f"{where} {path}, which no write-list entry covers ({shown}){base}; add it to the write list "
+                          f"or change the brief, or the job cannot finish that part", line)
+
+
+def _tf09_wide_write_list(state: _State) -> None:
+    allowed = _write_list(state)
+    factor = state.settings.lint_allowlist_width
+    if allowed is None or state.listing is None or factor <= 0:
+        return
+    # single files outside the job's own folder (a bare name is a file in that folder)
+    named = [path for path, _, _ in _named_writes(state) if "/" in path and not any(char in path for char in "*?[")]
+    if not named:
+        return  # the brief lists no such file, so there is nothing to compare the list with
+    root = str(state.root) if state.root is not None else ""
+    own = state.task_folder  # the job's own folder is not counted
+    covered = [name for name in state.listing.files
+               if guards.write_list_covers(name, allowed, "", root) and not (own and guards.write_list_covers(name, (), own, root))]
+    if len(covered) > factor * len(named):
+        state.add("TF09", f"the write list ({', '.join(allowed[:5])}) covers {len(covered)} files in the folder, the brief "
+                          f"names {len(named)} (more than {factor:g} times as many); narrow the write list to what the "
+                          f"job needs, or name the folders in the brief", severity="warn")
+
+
 _CHECKS = (
     _bl01_front_matter,
     _bl02_sections,
@@ -1203,4 +1286,6 @@ _CHECKS = (
     _tf05_reference_roles,
     _tf06_unsourced,
     _tf07_placeholders,
+    _tf08_write_list,
+    _tf09_wide_write_list,
 )

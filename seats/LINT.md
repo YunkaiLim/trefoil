@@ -10,7 +10,10 @@ Projects can switch rules off or change their severity:
 [seats.lint]
 disabled = ["BL23"]
 severity = { BL24 = "error" }
+allowlist_width = 20   # TF09; 0 turns it off
 ```
+
+The write list for TF08 and TF09 is `allowed_writes` in the brief's front matter, or else the `allowed_writes=` argument. `trefoil lint <brief>` passes the lines of `ALLOWED_WRITES.txt` next to the brief when that file exists, and `trefoil quick` passes the list it is about to write. The governor applies the TF08 rule again at admission (`brief-scope-vs-allowed-writes` in `docs/GUARDS.md`).
 
 ## Rules checked in code
 
@@ -58,6 +61,8 @@ Rules whose id starts with BL follow the prompting research cited below. Rules w
 | TF05 | warn | Reference images are tagged as inspiration or as spec to copy. | References meant as inspiration were copied as a specification. |
 | TF06 | warn | Conditional skips and fallbacks ("if X, skip Y") cite the decision they come from. It uses the same detection as the `unsourced-conditional-rules` guard. | Skip rules nobody had decided were used to skip required steps. |
 | TF07 | error | No `{placeholder}` is left unfilled. | A template field that was never filled reaches the model as literal braces. |
+| TF08 | error | Every file the brief writes (a Files / Output / Proof / Done-when line or section, or a path after a write verb) and every file a `done_when` check in the front matter needs (`file_exists`, `file_matches`, `test_report`, `screenshot`) is inside the task's write list or the task folder. The message names the path. Skipped when the task has no write list. | A brief listed the files a job had to change, the write list granted whole folders and left out one folder the done criteria needed. The job could not finish that part, and nobody noticed until review. |
+| TF09 | warn | The write list covers at most `allowlist_width` (default 20) times as many files in the folder listing as the brief names. Files in the task's own folder are not counted on either side. Skipped without a write list, without a folder listing, or when the brief names no single file outside the task folder. | The same incident: a write list of whole folders hid that it did not match the brief's file list. A list far wider than the brief is worth a second look before the job runs. |
 
 ## Rules left to review
 

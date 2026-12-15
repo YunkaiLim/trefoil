@@ -266,7 +266,8 @@ def build_task_folder(
             task_text = ensure_hard_limits(front + "\n" + body, seats_settings.hard_limits)
             card = parse_card(task_text, source=f"{shown}/{TASK_FILE}")
             seat = template.seat or seats_settings.seat_for(lane)
-            issues = brieflint.lint(task_text, None, seats_settings, seat=seat, task_type=task_type, root=config.root)
+            issues = brieflint.lint(task_text, None, seats_settings, seat=seat, task_type=task_type, root=config.root,
+                                    allowed_writes=allowed, task_folder=shown)
             lint_notes = tuple(issue.describe() for issue in issues)
             if brieflint.has_errors(issues) and not force:
                 problems.extend(f"{TASK_FILE} lint {issue.describe()}" for issue in brieflint.errors(issues))

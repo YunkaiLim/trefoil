@@ -195,6 +195,7 @@ ui-design = ["research/*.md"]
 [seats.lint]
 disabled = []
 severity = {}
+allowlist_width = 20   # TF09 warns when the write list covers more than 20 files per file the brief names; 0 = off
 
 [policy]
 hard_limits = [

@@ -28,7 +28,7 @@ from trefoil.hardware.history import HardwareHistory, RecordingBackend, history_
 from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError, load_max_hours, parse_until
 from trefoil.seats import SeatError
 from trefoil.timeutil import from_iso, to_iso
-from trefoil.wiring import build_governor, compose_report, effort_chooser, read_decision_log
+from trefoil.wiring import ALLOWED_WRITES_FILE, build_governor, compose_report, effort_chooser, read_decision_log
 
 REPORT_STATE = "report_state.json"  # when the last report was made, in the state directory
 _ERRORS = (guards.GuardError, quick.QuickError, PowerError, methods.MethodsError, skills.SkillsError,
@@ -565,6 +565,22 @@ def _guards_accept(ctx: Any) -> int:
 # -- lint --------------------------------------------------------------------------------------
 
 
+def _write_list_beside(brief: Path, root: Path) -> tuple[list[str] | None, str]:
+    """The write list in ``ALLOWED_WRITES.txt`` next to the brief (``None``: no such file) and
+    the brief's folder relative to the project root (empty when it is outside the root)."""
+    folder = brief.resolve().parent
+    try:
+        shown = folder.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        shown = ""
+    try:
+        lines = (folder / ALLOWED_WRITES_FILE).read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return None, "" if shown == "." else shown
+    allowed = [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
+    return allowed, "" if shown == "." else shown
+
+
 @_problems
 def _lint(ctx: Any) -> int:
     path = Path(ctx.args.file)
@@ -574,8 +590,10 @@ def _lint(ctx: Any) -> int:
         ctx.complain(f"trefoil: cannot read {path}: {exc}")
         return EXIT_USAGE
     folder = Path(ctx.args.folder) if ctx.args.folder else ctx.config.root
+    allowed, task_folder = _write_list_beside(path, ctx.config.root)
     issues = brieflint.lint(text, brieflint.listing(folder), ctx.config, seat=ctx.args.seat,
-                            task_type=ctx.args.task_type, root=ctx.config.root)
+                            task_type=ctx.args.task_type, root=ctx.config.root,
+                            allowed_writes=allowed, task_folder=task_folder)
     if ctx.args.json:
         ctx.say(json.dumps([issue.to_dict() for issue in issues], indent=2, ensure_ascii=False))
     else:
