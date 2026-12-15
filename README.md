@@ -124,3 +124,16 @@ check_guards = true
 ```
 
 Run `uv run trefoil --project first-project hygiene check` for a report and proposed diff. With check_guards enabled, missing local references in guard or hook instructions receive an unenforced-rule warning. This checks existence only. It cannot establish whether an installed hook actually runs.
+
+## See how each lane plays a game
+
+The arena is four small games (a card duel, a three-way pet skirmish, a rule-keeping tower and a maze raid). Each lane reads the rules and writes one small Python bot under a size cap; the bots then play each other on fixed seeds, with no model calls, and a report shows score, mistakes, habits and whether each lane's stated plan matches what its bot does. Commands that call a model ask first.
+
+```
+uv run trefoil --project first-project arena games
+uv run trefoil --project first-project arena write --game duel --lane claude
+uv run trefoil --project first-project arena play --game duel
+uv run trefoil --project first-project arena report --game duel
+```
+
+It measures reasoning and code written from a specification, not long coding tasks. Read [the arena guide](docs/ARENA.md) first: it covers the by-hand route for tools without a headless CLI, the revision rounds and the limits of the bot sandbox.

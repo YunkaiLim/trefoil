@@ -123,3 +123,16 @@ check_guards = true
 ```
 
 运行 `uv run trefoil --project first-project hygiene check`，得到一份报告和建议的修改 diff。开启 check_guards 后，守卫或 hook 说明里引用的本地文件如果不存在，会得到“规则未被执行”（unenforced-rule）的警告。这只检查文件是否存在，无法确认已安装的 hook 是否真的在运行。
+
+## 看每条 lane 怎么玩游戏
+
+竞技场（arena）是四个小游戏：卡牌对决、三人宠物混战、守规则的十层空楼、迷宫撤离。每条 lane 读完规则后，在大小上限内写一个 Python 小算法；之后算法在固定种子上互相对战，不再调用模型，报告会给出得分、失误、打法习惯，以及每条 lane 说的打法和它的算法实际做的是否一致。会调用模型的命令都会先问一句。
+
+```
+uv run trefoil --project first-project arena games
+uv run trefoil --project first-project arena write --game duel --lane claude
+uv run trefoil --project first-project arena play --game duel
+uv run trefoil --project first-project arena report --game duel
+```
+
+它测的是推理和按规格写代码，不是长时间的编码任务。请先读[竞技场说明](docs/ARENA.md)：里面有给没有无界面 CLI 的工具用的手动路线、改算法的轮次，以及算法沙箱的限制。

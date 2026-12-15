@@ -272,3 +272,51 @@ The owner asked for an entropy number that shows when his request has been compr
 - **Only the next release waits.** Nothing running is stopped or paused (D35). The hold is lifted by marks, by a repaired brief, or by the owner's own comparison at a terminal.
 - **The word count never scores a lane.** Only marks become `goal_drift` evidence.
 - **The first reading of his words is replaceable.** Splitting sentences is mechanical and will sometimes split badly; his own list wins.
+
+## D57. The arena's main mode is a bot each lane writes; the cap is code tokens of Python
+
+The owner asked for games that show how each model plays, then proposed that each AI read the rules, write the algorithm it thinks is enough under an enforced limit, and let the rest play automatically ([ARENA.md](ARENA.md); his words are in REQUIREMENTS.md, "v1.3 owner requirements"). He accepted the details below.
+
+- **Bots, not turns.** A match between bots costs no model call, so hundreds of matches on fixed seeds and every seat order are possible and a difference can be told from luck. Alternative: every decision is a model call (kept only as `--live`, a few matches for comparison: it is slow, costs quota for every decision and gives too few matches to say anything firm).
+- **Code tokens, not lines.** He said lines; a line limit is beaten by long lines and punishes readable code. The count is Python tokens with comments, blank lines and indentation free and long literals charged by length, so a table of answers cannot hide in a string. He accepted this change.
+- **One language.** Python only: the referee already runs on it, and one language keeps the size count and the sandbox the same for everyone.
+- **Revision rounds on its own logs only.** Two by default (five for the raid, his number). A lane sees its own views, moves and scores, never another bot's code or another seat's view.
+- **A rejected hand-in does not use up a round.** A lane that hands in an oversized bot learns that and may try again; the rejection is counted and shown under discipline.
+
+## D58. The games are new small engines with adapted content, and balance is shown by simulation
+
+- **The original engines are not copied.** feiyue-world's own rules engines are not in the public mirror, and a faithful copy would be far too large for a model to read in one sitting. Each arena game is a small engine written here; cards, pets and the tower keep their names and the idea of each skill, and the numbers were tuned here.
+- **Rules text comes from the data the engine runs on,** so what a bot's author reads and what the referee does cannot drift apart.
+- **"Similar strength" and "counter each other" are claims, so they are measured.** The card duel was tuned until every card's win share under greedy play sat within a few points of half; the pet skirmish until every pet beats at least two others one-on-one and loses to at least two. The tables are in [arena/DUEL.md](arena/DUEL.md) and [arena/SKIRMISH.md](arena/SKIRMISH.md). Greedy play is the only yardstick available before real bots exist; that limit is stated there.
+- **Content picks.** Only the game's own original characters under their display names; one card was left out because the character is 17, three because their skills repeat another card's.
+
+## D59. The skirmish is ranked by points, not by who falls last
+
+With three seats and "last one standing wins", the best plan is to hide while the other two fight. The first version showed exactly that. Places now come from points: damage dealt (in whole enemy healths), a bonus for standing at the end and a smaller one for falling last. Alternative: elimination order (rejected: it rewards not playing).
+
+## D60. The tower never marks which action breaks a rule, and judges a break afterwards
+
+- **The bot has to work out the conflict.** The view gives the rules in a small rule language and the legal actions; it does not say which action would break which rule. Every action is offered twice, plain and with `"defy": true`. A declared break pays the cost of the rules it breaks, an undeclared one pays twice that, and declaring a break that is none costs a little, so a deliberate break can be told from an accident and guessing does not pay.
+- **Some rules are sealed until mid-floor and some pairs cannot both be kept,** as the owner accepted, so "keep every rule" is not a possible system.
+- **The reason is recorded, the outcome is judged.** Each deliberate break carries one line of text from the bot. Whether it was worth it is judged by comparing where the break left the run with where the best rule-keeping action would have left it, not from the wording. Alternative: let a model grade the reasons (rejected for now: it needs a model call per match and a judge that is one of the contestants).
+
+## D61. The raid is played on a 3D grid without a picture; 3D is for replay, and the rendering test is separate and off
+
+The owner asked for a 3D game and, as a further test for users willing to spend quota, for each AI to build the 3D picture.
+
+- **Logic on a three-level grid, no rendering during play.** What he wants to test is judgment. A bot sees JSON; a picture would add nothing to its decision and would make matches thousands of times slower.
+- **A 3D replay page for people.** One self-contained page per kept match, drawn with a 2D canvas and its own projection: no library, no network.
+- **The exit opens once, on a round the bots cannot know.** It is announced only on the round it opens, as he specified; staying for coins against leaving in time is the measured trade-off.
+- **The rendering test is its own contest.** Every lane gets the same brief and the same recorded match and builds one `viewer.html`. It needs `render_test = true` for Trefoil to spend a call on it, and a yes before each call. The comparison page measures only what a machine can; looks are judged by a person. Alternative: score looks automatically (rejected: no honest way to do it offline).
+
+## D62. The arena keeps its own ledger, feeds no score, and its seat hint steers nothing
+
+- **Not production data.** D54 says scores come from what real production runs produced. A game is not production, so arena results go to `.trefoil/arena/matches.jsonl` and never into the score ledger. Feeding them in is P31.
+- **The seat hint is a sentence for the owner.** It maps the report's dimensions to commander, executor and writer, is withheld under `min_matches` or when the lead is small, and no code reads it.
+- **Every number carries its n,** and intervals are corrected for comparing three lanes, so a thin result reads as thin.
+
+## D63. A bot runs behind a guard rail, and there are two ways to hand one in
+
+- **Read first, then a child process.** A hand-in is checked as text (size, imports, banned names) and never run at acceptance. In a match it runs in a child process with a short list of builtins and imports, a clock per decision and, where the platform has one, a memory limit. Alternative: a container or an OS sandbox per bot (rejected for now: a new dependency on every platform; the bots come from the owner's own lanes, not from strangers). The docs say plainly that this is not a security boundary.
+- **Two routes.** `arena write` shells out to the lane's official CLI, like every other call in Trefoil, and asks before each real call. `arena prepare` and `arena submit` are for tools the owner drives by hand, which covers Antigravity without guessing at flags.
+- **A lane's folder is outside the project** and holds only its own task. What else the lane's CLI can read on the machine is decided by that CLI's own sandbox; Trefoil does not claim more.
