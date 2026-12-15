@@ -30,7 +30,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from trefoil import danger, ordering, report
+from trefoil import danger, diskwatch, gpuslot, ordering, report
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
 from trefoil.config import STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
@@ -39,7 +39,7 @@ from trefoil.hardware.base import HardwareBackend, HardwareReading
 from trefoil.hardware.system import SystemBackend
 from trefoil.locks import LockSpec, LockState, PidAlive, load_lock_specs, read_locks
 from trefoil.quota import QuotaState, estimate_minutes, overlap_minutes, window_bounds
-from trefoil.resources import Demands, ResourceSettings, check, load_resource_settings, parse_resources
+from trefoil.resources import GPU_SLOT, Demands, ResourceSettings, check, load_resource_settings, parse_resources
 from trefoil.scheduler import JobView, cap_reasons
 from trefoil.timeutil import Clock, from_iso, to_iso, utcnow
 
@@ -61,6 +61,7 @@ RESUMED_FILE = "governor_resumed.json"  # paused_by_governor ids already resumed
 SCALE_FILE = "governor_scale.json"  # mode -> lane -> the cap its [lanes.X.scale] bands set last
 SUCCEEDED_FILE = "governor_succeeded.json"  # tasks seen ending with success, for `after` once the queue cleaned them
 SUCCEEDED_KEEP = 5000  # the newest entries kept in SUCCEEDED_FILE
+DISK_WARN_EVENT = "disk_warn"  # decision-log row: a task folder began to grow faster than the warning
 HOLDS_READ_LIMIT = 2 * 1024 * 1024  # bytes of the decision log read to restore lane holds at start
 EFFORT_FILE = "EFFORT.txt"
 EFFORT_REASON_FILE = "EFFORT_REASON.txt"
@@ -120,6 +121,7 @@ class GovernorSettings:
     raise_parallel: bool = False  # run mode may also raise a group's parallel up to the lane cap (else only lower it)
     takeover_agreement_min: float = DEFAULT_TAKEOVER_AGREEMENT_MIN  # percent shadow must agree before `gov agreement` says ready
     order_file: str = ""  # TOML or JSON list of task ids or card ids released first, relative to the project root
+    disk: diskwatch.DiskSettings = diskwatch.DiskSettings()  # disk_sample_minutes, disk_warn_gb_per_hour, disk_scan_entries
 
 
 def governor_settings_from_table(
@@ -141,6 +143,9 @@ def governor_settings_from_table(
         raise_parallel = false     # true: run mode may raise a group's parallel up to the lane cap
         takeover_agreement_min = 95   # percent of shadow decisions that must match reality (`gov agreement`)
         order_file = ""            # "release-order.toml": order = [12, "level-07"]; listed tasks go first, unlisted = "hold" or "after"
+        disk_sample_minutes = 0    # 10: measure each running task's folder every 10 minutes (0 = off)
+        disk_warn_gb_per_hour = 0  # 5: say so once when a task folder grows faster than this (0 = no warning)
+        disk_scan_entries = 20000  # directory entries read per folder per sample, at most
 
         [governor.groups]          # external group -> Trefoil lane
         agents = "codex"
@@ -158,7 +163,7 @@ def governor_settings_from_table(
     problems: list[str] = []
     known = {"groups", "folder_pattern", "brief_files", "infer", "warmup_seconds", "stash_held_queued", "paused_by_governor",
              "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel",
-             "takeover_agreement_min", "order_file"}
+             "takeover_agreement_min", "order_file", "disk_sample_minutes", "disk_warn_gb_per_hour", "disk_scan_entries"}
     for key in table:
         if key not in known:
             problems.append(f"[governor] unknown key {key!r}")
@@ -245,6 +250,17 @@ def governor_settings_from_table(
     elif order_file.strip() and Path(order_file.strip()).suffix.lower() not in (".toml", ".json"):
         problems.append("[governor] order_file must end in .toml or .json")
         order_file = ""
+    disk_numbers: dict[str, float] = {}
+    for key in ("disk_sample_minutes", "disk_warn_gb_per_hour"):
+        value = table.get(key, 0)
+        if not _is_number(value) or not math.isfinite(value) or value < 0:
+            problems.append(f"[governor] {key} must be a number of 0 or more")
+            value = 0
+        disk_numbers[key] = float(value)
+    scan_entries = table.get("disk_scan_entries", diskwatch.DEFAULT_ENTRIES)
+    if not isinstance(scan_entries, int) or isinstance(scan_entries, bool) or scan_entries < 1:
+        problems.append("[governor] disk_scan_entries must be a whole number of 1 or more")
+        scan_entries = diskwatch.DEFAULT_ENTRIES
 
     if problems:
         raise ConfigError(problems)
@@ -265,6 +281,7 @@ def governor_settings_from_table(
         raise_parallel=raise_parallel,
         takeover_agreement_min=float(takeover),
         order_file=order_file.strip(),
+        disk=diskwatch.DiskSettings(disk_numbers["disk_sample_minutes"], disk_numbers["disk_warn_gb_per_hour"], scan_entries),
     )
 
 
@@ -724,6 +741,8 @@ class TickResult:
     idle: tuple[report.IdleEvent, ...] = ()
     reading: HardwareReading | None = None  # the hardware reading this tick decided on
     scale_changes: tuple[ScaleChange, ...] = ()  # lane caps that [lanes.X.scale] changed this tick
+    disk_sizes: tuple[diskwatch.Sample, ...] = ()  # running task folders measured this tick (not every tick)
+    disk_warnings: tuple[diskwatch.Growth, ...] = ()  # folders that began to grow faster than the warning
 
     @property
     def released(self) -> tuple[int, ...]:
@@ -857,6 +876,11 @@ class Governor:
         self.commit_percent: Callable[[], float | None] | None = None  # for the danger lines; None: read the machine
         self._order_problem: str | None = None  # the order-file note of the current episode (said once)
         self._danger_noted = False  # the idle-versus-danger note of the current danger episode was written
+        self._gpu_noted: tuple[str, ...] = ()  # the gpu-heavy slot notes last written (said again when they change)
+        self.measure_folder = diskwatch.measure  # (folder, entries) -> (MB, complete); reads only
+        self._disk_history: list[tuple[datetime, diskwatch.Sample]] | None = None  # None: not read from the log yet
+        self._disk_sampled: datetime | None = None
+        self._disk_warned: dict[str, set[tuple[int, str]]] = {}  # mode -> folders named in the current episode
         self.tasks: tuple[ExternalTask, ...] = ()  # what the last tick read
         self.last_snapshot: GovernorSnapshot | None = None
         self.last_profiles: Mapping[int, TaskProfile] = MappingProxyType({})
@@ -935,6 +959,9 @@ class Governor:
         outcomes = self._finished(tasks, mode, now, errors, actions, groups)
         self._note_succeeded(tasks)
         tick = _TickState(self, now, by_id, profiles, groups)
+        notes.extend(self._gpu_slot_notes(tick))
+        disk_sizes = self._disk_sample(tasks, profiles, now)
+        tick.growers = self._disk_growers(tasks, now)
         tick.order = self._ordering(tasks, profiles, notes)
         tick.scale_caps = scale_caps
         shared = (tuple(tasks), MappingProxyType(dict(locks)), MappingProxyType(dict(groups)), MappingProxyType(profiles),
@@ -1003,9 +1030,99 @@ class Governor:
         self._state_errors.clear()
         idle = self._idle_events(tick, mode, reading, notes) if self.record else ()
         result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes),
-                            idle=idle, reading=reading, scale_changes=tuple(scale_changes))
+                            idle=idle, reading=reading, scale_changes=tuple(scale_changes), disk_sizes=disk_sizes,
+                            disk_warnings=self._disk_warnings(tick.growers, mode))
         self._log_tick(result, taken, by_id)
         return result
+
+    # -- the gpu-heavy slot by use, and disk growth per task (GOVERNOR.md 8.13, 8.14) ------
+
+    def gpu_slot_unused(self, task: ExternalTask, task_profile: TaskProfile | None, now: datetime) -> tuple[bool, str]:
+        """``(True, why)`` when a running task's ``slot:gpu-heavy`` claim is not counted: it declared
+        a ``gpu_lock`` file (card, else lane), has run past the warm-up, and the file is clearly
+        absent. ``(False, why)`` keeps the claim; ``why`` is empty unless the check was unsure."""
+        if task.status != RUNNING or task_profile is None:
+            return False, ""
+        lane = self.config.lane(task_profile.lane or "")
+        path, source = gpuslot.lock_file(task_profile.card, lane.gpu_lock if lane else "", task.path, self.config.root)
+        if path is None:
+            return False, f"task {task.id} keeps its {GPU_SLOT} slot: {source}" if source else ""
+        if task.start is None or now - task.start < self.warmup:
+            return False, ""  # it may not have opened the GPU yet
+        unused, unsure = gpuslot.unused(path)
+        if unused:
+            return True, (f"task {task.id} is not counted in the {GPU_SLOT} slot: its gpu_lock file "
+                          f"{diskwatch.shown(path, self.config.root)} (from {source}) is absent")
+        return False, f"task {task.id} keeps its {GPU_SLOT} slot: {unsure}" if unsure else ""
+
+    def _gpu_slot_notes(self, tick: _TickState) -> list[str]:
+        """The slot notes of this tick, written when they change, not on every tick."""
+        current = tuple(tick.gpu_notes)
+        if current == self._gpu_noted:
+            return []
+        self._gpu_noted = current
+        return list(current)
+
+    def _disk_sample(self, tasks: Sequence[ExternalTask], profiles: Mapping[int, TaskProfile],
+                     now: datetime) -> tuple[diskwatch.Sample, ...]:
+        """Measure every running task's folder, at most once per ``disk_sample_minutes``."""
+        settings = self.settings.disk
+        if not settings.enabled:
+            return ()
+        history = self._disk_rows()
+        if self._disk_sampled is not None and now - self._disk_sampled < timedelta(minutes=settings.sample_minutes):
+            return ()
+        self._disk_sampled = now
+        samples = []
+        for task in tasks:
+            task_profile = profiles.get(task.id)
+            if task.status != RUNNING or task_profile is None or task_profile.folder is None:
+                continue
+            try:
+                size, complete = self.measure_folder(task_profile.folder, settings.entries)
+            except OSError:
+                continue
+            samples.append(diskwatch.Sample(
+                task=task.id, start=to_iso(task.start) if task.start else "",
+                folder=diskwatch.shown(task_profile.folder, self.config.root), mb=size, complete=complete,
+                label=task.label or "", lane=task_profile.lane or ""))
+        history.extend((now, sample) for sample in samples)
+        oldest = now - timedelta(minutes=diskwatch.window_minutes(settings.sample_minutes))
+        history[:] = [(at, sample) for at, sample in history if at >= oldest]
+        return tuple(samples)
+
+    def _disk_rows(self) -> list[tuple[datetime, diskwatch.Sample]]:
+        """The sizes measured so far; the first call reads them back from the decision log, so a
+        restarted governor still knows how fast a folder grew."""
+        if self._disk_history is None:
+            rows = _tail_records(self.log_path, HOLDS_READ_LIMIT) if self.record else []
+            self._disk_history = diskwatch.samples_from_rows(rows)
+            if self._disk_history:
+                self._disk_sampled = self._disk_history[-1][0]
+            for row in rows:
+                if row.get("event") == DISK_WARN_EVENT and isinstance(row.get("task"), int):
+                    self._disk_warned.setdefault(str(row.get("mode")), set()).add((row["task"], str(row.get("folder") or "")))
+        return self._disk_history
+
+    def _disk_growers(self, tasks: Sequence[ExternalTask], now: datetime) -> tuple[diskwatch.Growth, ...]:
+        settings = self.settings.disk
+        if not settings.enabled:
+            return ()
+        running = {task.id: to_iso(task.start) if task.start else "" for task in tasks if task.status == RUNNING}
+        return tuple(diskwatch.growth(self._disk_rows(), running, now, diskwatch.window_minutes(settings.sample_minutes)))
+
+    def _disk_warnings(self, growers: Sequence[diskwatch.Growth], mode: str) -> tuple[diskwatch.Growth, ...]:
+        """Folders growing faster than ``disk_warn_gb_per_hour``, each named once per episode:
+        again only after it dropped below the warning (or its task ended) and crossed it again."""
+        limit = self.settings.disk.warn_gb_per_hour
+        if limit <= 0 or not self.record:
+            return ()
+        over = {item.key: item for item in growers if item.gb_per_hour >= limit}
+        warned = self._disk_warned.setdefault(mode, set())
+        warned &= set(over)
+        fresh = tuple(item for key, item in over.items() if key not in warned)
+        warned.update(over)
+        return fresh
 
     def _idle_events(self, tick: _TickState, mode: str, reading: HardwareReading | None = None,
                      notes: list[str] | None = None) -> tuple[report.IdleEvent, ...]:
@@ -1206,6 +1323,9 @@ class Governor:
         reasons.extend(fit.reasons)
         notes.extend(note for note in fit.notes if reading is not None or not note.startswith("hardware"))
         reasons.extend(guard_holds)
+        growing = diskwatch.top_reason(tick.growers)
+        if growing:  # a hold for disk space also says who is using the disk
+            reasons = [f"{reason} ({growing})" if "free disk" in reason else reason for reason in reasons]
         if reasons:
             if paused and any(reason not in slot_counts for reason in reasons):
                 # it waits for more than a free slot (a lock, a named slot, the hardware), so a slot
@@ -1840,6 +1960,11 @@ class Governor:
             records.append({"at": at, "mode": result.mode, "event": "error", "detail": error})
         for event in result.idle:
             records.append({**event.to_dict(), "at": at, "mode": result.mode, "event": "idle"})
+        if result.disk_sizes:
+            records.append({"at": at, "mode": result.mode, "event": diskwatch.EVENT,
+                            "tasks": [sample.to_dict() for sample in result.disk_sizes]})
+        for grower in result.disk_warnings:
+            records.append({"at": at, "mode": result.mode, "event": DISK_WARN_EVENT, **grower.to_dict()})
         for outcome in result.outcomes:
             task = (by_id or {}).get(outcome.task_id)
             record = {"at": at, "mode": result.mode, "event": "outcome", **outcome.to_dict(), "taken": True}
@@ -1959,6 +2084,8 @@ class _TickState:
         self._warming: dict[int, Demands] = {}
         self._views: dict[int, JobView] = {}  # governed running and starting tasks, for the lane caps
         self._groups: dict[int, str] = {}  # running and starting tasks, for the group limits
+        self.gpu_notes: list[str] = []  # gpu-heavy claims not counted this tick, and unsure checks
+        self.growers: tuple[diskwatch.Growth, ...] = ()  # running task folders that grew, fastest first
         warmup = governor.warmup
         for task in by_id.values():
             if task.status == RUNNING:
@@ -1980,6 +2107,12 @@ class _TickState:
         demands = self.demands(task)
         if task.status == PAUSED:
             demands = demands.without_amounts()  # a resumed task's memory is already in the reading
+        if GPU_SLOT in demands.slots and not warming:
+            unused, why = self.governor.gpu_slot_unused(task, self.profiles.get(task.id), self.now)
+            if why:
+                self.gpu_notes.append(why)
+            if unused:  # the engine is closed: the task runs, but holds no unit of the GPU slot
+                demands = replace(demands, slots=demands.slots - {GPU_SLOT})
         self._occupying[task.id] = demands
         if warming:
             self._warming[task.id] = demands

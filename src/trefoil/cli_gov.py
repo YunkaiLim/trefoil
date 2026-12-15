@@ -17,11 +17,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from trefoil import agreement, brieflint, danger, guards, methods, planner, quick, report, routing, skills
+from trefoil import agreement, brieflint, danger, diskwatch, guards, methods, planner, quick, report, routing, skills
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
-from trefoil.governor import LOG_FILE, RELEASE, SHADOW, Governor, TickResult, load_governor_settings, make_client
+from trefoil.governor import (
+    LOG_FILE, RELEASE, SHADOW, Governor, GovernorSettings, TickResult, find_folder, load_governor_settings, make_client,
+)
 from trefoil.governor import profile as profile_task
 from trefoil.hardware.history import HardwareHistory, RecordingBackend, history_path
 from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError, load_max_hours, parse_until
@@ -296,6 +298,8 @@ def _print_tick(ctx: Any, result: TickResult, shown: dict[int, tuple[Any, ...]])
     _log(ctx, f"{result.mode}: {summary or 'no candidates'}{taken}", result.at)
     for event in result.idle:
         ctx.say(f"  idle: {event.message}")
+    for grower in result.disk_warnings:
+        ctx.say(f"  disk: {grower.describe()}")
     for outcome in result.outcomes:
         ctx.say(f"  {outcome.decision} {outcome.task_id} ({outcome.lane or '-'}): {outcome.failure_class or '-'}"
                 + (f" - {outcome.evidence}" if outcome.evidence and outcome.failure_class != "ok" else ""))
@@ -583,6 +587,22 @@ def _report(ctx: Any) -> int:
     return EXIT_OK if built else EXIT_PROBLEMS
 
 
+def _drives(config: Any, settings: GovernorSettings, tasks: Any) -> list[diskwatch.Drive]:
+    """Free space for every drive the lanes' paths live on: the working directory and the task
+    folder of each task of a governed group, and the path the disk floor is read at."""
+    pairs: dict[tuple[str, str], None] = {(str(config.disk_path), ""): None}
+    for task in tasks:
+        lane = settings.groups.get(task.group)
+        if not lane:
+            continue
+        if task.path:
+            pairs[(task.path, lane)] = None
+        folder = find_folder(task, settings.folder_pattern)
+        if folder is not None:
+            pairs[(str(folder), lane)] = None
+    return diskwatch.drives(pairs)
+
+
 def _deliver_report(ctx: Any, *, governor: Governor | None = None, since: datetime | None = None,
                     deliver: bool = True, as_json: bool = False, quiet: bool = False, first: bool = False,
                     hooks: bool = True) -> bool:
@@ -613,6 +633,7 @@ def _deliver_report(ctx: Any, *, governor: Governor | None = None, since: dateti
         ctx.config, read_decision_log(ctx.config.state_dir / LOG_FILE), tasks, now, since=since, settings=settings,
         report_settings=report_settings, rules=rules, planner_settings=planner.load_settings(ctx.config.root),
         power=FullPower(ctx.config.state_dir, rules, ctx.services.clock), lane_holds=holds, notes=notes,
+        drives=_drives(ctx.config, settings, tasks),
     )
     if not quiet:
         ctx.say(json.dumps(built.to_dict(), indent=2, ensure_ascii=False) if as_json else built.markdown.rstrip("\n"))
