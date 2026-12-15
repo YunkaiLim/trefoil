@@ -94,3 +94,87 @@ port = 8737
 ```
 
 **Not built.** Push notifications; a native app; posting from the phone (the page is read-only); a post when the governor releases a task (the board reads releases from the decision log instead, so nothing in the tick changed); MCP tools for the channel.
+
+## 3. Scores and points
+
+**What the owner asked.** A points system: for each model generation or AI, record how correct it is and how effectively it spends, and why. He listed dimensions as examples (token conversion efficiency, tokens used, goal drift, honesty, backend, frontend, commanding accuracy, requirements work, creativity, companionship, "and so on"), and set one condition: the algorithm must not be rigid; it has to rest on data produced in real use, or it does not motivate.
+
+**Evidence, not opinions.** `.trefoil/score-events.jsonl` holds one line per observation: who (`lane`, and `model` when known), which `dimension`, a `value` from 0 to 1, a `weight`, the `source`, and `why`. A reason is required; an observation without one is refused. Where evidence comes from:
+
+| Source | Dimension | When |
+| --- | --- | --- |
+| The governor | `correctness`, and the skill dimension of the task's category or seat | a governed task ends (a quota stop, a lock, a cancel, a hard limit or a decline is not evidence about the work) |
+| The request screen (GOVERNOR.md 8.12) | `goal_drift` | the result says `met`, `partly` or `not met` |
+| The channel against the record | `honesty` | the lane said done or blocked about the task, and the governor saw how it ended |
+| `USAGE.json` in the task folder, or `trefoil score usage` | `token_cost`, `token_conversion` | the run's own CLI reported its tokens |
+| Feedback verdicts (section 4) | the dimension of the mistake's kind; `review_accuracy` for the reporter | a report is settled |
+| The owner's verdicts on versions (section 1) | `acceptance` | a version is accepted or rejected |
+| The owner | any, above all `creativity`, `companionship`, `commanding` | `trefoil score rate DIMENSION 0-10 --lane L --why "..."` |
+| The entropy check (section 5) | `goal_drift` | a goal check is measured |
+
+Nothing measures creativity or companionship by itself; those two have scores only when the owner rates them.
+
+**How a score is computed.** Nothing in the formula is a fixed answer:
+
+1. *Recency.* Each observation loses half its weight every `half_life_days` (30). A model is scored on what it does now.
+2. *The crew's own baseline.* For each dimension the crew average is measured from the same evidence. A subject's score is `(its weighted sum + k x crew average) / (its weight + k)`, with `k = prior_strength` (4): three perfect runs are not yet a 100, sixty nearly are.
+3. *Relative token cost.* A task's tokens are compared with the median of the same category in this project (with fewer than three, the median of all tasks): `1 / (1 + tokens / median)`. Token conversion is the share of tokens that went into work that was kept, so an expensive failure costs more than a cheap one.
+4. *No data, no score.* Under `min_samples` (3) observations a dimension shows "not enough data". The overall score uses only dimensions with enough, each weighted by the owner's weight and by its confidence (`weight / (weight + k)`).
+5. *Dimensions are data.* The defaults follow the owner's list. A new name in the evidence, or in `[scoring.dimensions]`, is a new dimension.
+6. *Per generation.* A subject is `lane/model` when the model is known (the card's `model`, or `USAGE.json`), so a new generation starts its own record.
+
+**Points.** The running total: each observation adds `weight x (value - crew average of its dimension) x 10`, with no decay. Doing better than the crew earns points, doing worse costs them. A dimension only one subject has evidence on is compared with the midpoint. Scores say how good a subject is now; points say how much it has contributed.
+
+**Commands.** `trefoil score board [--json]`; `trefoil score why SUBJECT [--dimension D]` (the evidence, newest first, each with its reason); `trefoil score rate`; `trefoil score usage --lane L --tokens N [--kept | --not-kept]`. The channel page shows the scores.
+
+**Settings.**
+
+```toml
+[scoring]
+half_life_days = 30
+prior_strength = 4
+min_samples = 3
+owner_weight = 3            # an owner's rating counts as three observations
+
+[scoring.dimensions]
+honesty = { weight = 2.0 }  # weight in the overall score; default 1
+translation = { label = "Translation" }
+
+[scoring.categories]         # which task categories count toward which skill dimension
+backend = ["backend", "api", "server", "database"]
+
+[scoring.seats]
+commander = "commanding"
+```
+
+**What scores do not do.** They are shown, not obeyed: routing, release order and reroutes do not read them. A model does not work harder for a number; the number matters once it decides who gets the next task, and that switch is the owner's (PROPOSALS P26).
+
+## 4. Feedback between lanes
+
+**What the owner asked.** When a model makes a serious mistake in its own work, other models can report it on their own, and it is recorded; valid and wrong judgments are both quantified; this helps correction and cuts the questions to the owner that are not needed to move on.
+
+**Reports.** `.trefoil/feedback.jsonl`. A report names the `reporter`, the `subject` (the lane whose work it is), a `kind` (`wrong_result`, `goal_drift`, `false_claim`, `bad_instruction`, `broke_rule`, `wasted_tokens`, `other`), a `severity` (`minor`, `major`, `critical`), the `claim`, and optionally the `task`, the `evidence` (where to look) and the `correction` (what to do instead). A lane does not report itself.
+
+**Verdicts.** A report is a claim until it is judged `valid`, `invalid` or `unclear`:
+
+- *by the record:* when the governor sees a task fail, open `wrong_result` and `false_claim` reports about that task are confirmed. A task that ends well settles nothing.
+- *by a third lane:* any lane that is neither the reporter nor the subject, with a reason.
+- *by the owner:* final. Taken only at an interactive terminal.
+
+The owner's newest verdict wins, then the record's, then the lanes' when they agree. Lanes that disagree make the report `disputed`.
+
+**When the owner is asked** (`trefoil feedback inbox`): the report is disputed; the judge could not tell; its severity is in `ask_owner_for` (`critical` by default); or nobody judged it within `owner_after_hours` (24). Everything else is settled inside the crew, and `feedback stats` counts how many were ("settled without the owner").
+
+**The numbers** (`trefoil feedback stats`): per reporter, reports judged right and wrong, with a reliability figure (the lower end of the 90% Wilson interval, so two right out of two is not yet certain); per subject, confirmed mistakes by kind, and reports about it that were cleared; per judging lane, verdicts later upheld or overturned by the owner or the record. Settled reports feed the scores: a confirmed mistake counts against the subject on the dimension of its kind, weighted by severity; the reporter's `review_accuracy` gains from a right report and loses from a wrong one. A cleared report costs its subject nothing.
+
+**Correction.** `trefoil feedback digest LANE` prints that lane's confirmed mistakes with their corrections, newest first: the lines to put into its next brief.
+
+**Settings.**
+
+```toml
+[feedback]
+owner_after_hours = 24
+ask_owner_for = ["critical"]
+```
+
+**Not built.** The governor does not hold or stop a task because of a report (a report never touches a task); digests are not inserted into briefs automatically; no report is filed automatically from a board check.

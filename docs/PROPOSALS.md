@@ -210,3 +210,22 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **What was done meanwhile.** `auto` exists and is opt-in; the default stays `nvml`, so nothing changes for a configuration that does not set it. `trefoil doctor` names the probe and why, and on macOS suggests `none` or `auto`.
 
 **Proposal.** Make `auto` the default. On Windows with NVIDIA it picks `nvidia-smi` instead of `nvml` (both read the same card); everywhere else it reads what is there or, on macOS, turns GPU checks into a note.
+
+## P26. Let scores take part in choosing the lane
+
+**Observed.** The scores of CREW.md section 3 are shown on the board and the phone page and change nothing. A model is not motivated by a number; what a score can change is which lane gets the next task of a kind.
+
+**Proposal.** An opt-in `[routing] prefer = "score"`: among the lanes a category already allows (and only those), order candidates by the score on the category's skill dimension, when at least two of them have enough data and their confidence intervals do not overlap. Keep the owner's listed order otherwise. Log the scores that decided next to the routing decision. Not built because it changes who does the work, which the owner has not asked for in words.
+
+## P27. Learn the dimension weights from the owner's own verdicts
+
+**Observed.** The overall score weights each dimension by the owner's setting (default 1) and by the amount of evidence. Which dimensions actually predict that the owner accepts a result is measurable once versions carry verdicts.
+
+**Proposal.** With enough accepted and rejected versions, fit the weights to those verdicts (a regularised logistic fit on per-task dimension evidence) and show them next to the configured ones; apply them only if the owner turns that on.
+
+## P28. Crew records over MCP, and the status line in the seat templates
+
+**Observed.** Lanes post to the channel, file feedback and record usage through the `trefoil` command. Agents that reach Trefoil over MCP have no tool for these. The seat templates do not yet ask a seat to post its status or to write `OUTPUTS.txt` and `USAGE.json`.
+
+**Proposal.** Add MCP tools `channel_post`, `feedback_report` and `score_usage` (never the owner's verdicts or ratings). Add one line per template once the open hardening PRs that also touch the templates are merged.
+
