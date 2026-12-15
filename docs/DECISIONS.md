@@ -260,3 +260,15 @@ The owner asked that other models report a model's serious mistakes, that valid 
 - **The owner is the last judge, not the first.** He is asked for disputes, unclear verdicts, the severities he lists, and reports nobody judged in time. The rest is settled in the crew and counted as such.
 - **Reliability, not a raw ratio.** A reporter's precision is shown with a Wilson lower bound so a short record does not read as certainty.
 - **A report never touches a task.** Holding work because of an unjudged report would let one lane stop another.
+
+## D56. Entropy is the share of the owner's criteria that were lost; a guess warns, a judgment holds
+
+The owner asked for an entropy number that shows when his request has been compressed to nearly nothing, and for a comparison of goal and result, by him or by a check, before the work goes on ([CREW.md](CREW.md) section 5). He described it as the part of his first instruction that was weakened during the task.
+
+- **Criteria, not one distance.** His sealed words are read as numbered criteria, and entropy is the weighted share of them that were lost. A single similarity number cannot say *what* was lost, and he is asked to compare goal and result: the list is what he compares. Alternative: one embedding distance between request and brief (rejected as the base: unexplainable, needs a model at every release, and blind across languages unless that model is good; kept as P30).
+- **Another lane judges; counting only warns.** Marks by a different lane are a judgment and hold a release from the first day. Shared wording is a guess: a faithful rewording in other words reads as loss, and a brief in another script cannot be read at all (`unmeasured`). So the word count holds only after its threshold has been fitted to production labels. Alternative: hold on the word count from the start (rejected as the default: it would stop production on a number nobody has checked against this project; the owner can choose it with `words_hold = "always"`).
+- **The threshold is fitted to what the owner and the record said.** His confirmations are false alarms on record, failed request checks and valid goal-drift reports are misses. The fit weighs a miss three times a needless question by default and stays inside bounds he sets. This is the same rule as D54: no constant decides.
+- **A lane does not mark its own work,** and a check is tied to one version of the brief by fingerprint, so an edited brief needs a new check.
+- **Only the next release waits.** Nothing running is stopped or paused (D35). The hold is lifted by marks, by a repaired brief, or by the owner's own comparison at a terminal.
+- **The word count never scores a lane.** Only marks become `goal_drift` evidence.
+- **The first reading of his words is replaceable.** Splitting sentences is mechanical and will sometimes split badly; his own list wins.

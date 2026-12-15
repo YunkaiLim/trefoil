@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from trefoil import channel, feedback, ownerwords, reclaim, scoring
+from trefoil import channel, entropy, feedback, ownerwords, reclaim, scoring
 from trefoil.config import Config
 
 
@@ -33,7 +33,7 @@ def work_name(config: Config, task: Any, profile: Any) -> str:
 
 def finished(config: Config, task: Any, profile: Any, outcome: Any, answer: str, now: datetime) -> list[str]:
     notes: list[str] = []
-    for part in (_version, _score, _feedback, _channel):
+    for part in (_version, _score, _entropy, _feedback, _channel):
         try:
             notes.extend(part(config, task, profile, outcome, answer, now))
         except Exception as exc:  # noqa: BLE001 - a record that cannot be written must not change the outcome
@@ -190,3 +190,46 @@ def score_board(config: Config, now: datetime, settings: scoring.ScoreSettings |
     settings = settings or scoring.load_settings(config)
     evidence, bad = gather(config, settings)
     return scoring.compute(evidence, now, settings, unreadable=bad)
+
+
+def entropy_gate(config: Config) -> entropy.Gate:
+    """The entropy settings, the owner's confirmations and the threshold as production has
+    fitted it so far; tasks a valid goal-drift report was about count as drifted (requirement 5)."""
+    if entropy.load_settings(config).check == "off":
+        return entropy.load_gate(config)
+    reported = [item.task for item in feedback.load(config.state_dir).reports
+                if item.kind == "goal_drift" and item.status == "valid" and item.task]
+    return entropy.load_gate(config, reported)
+
+
+def _entropy(config: Config, task: Any, profile: Any, outcome: Any, answer: str, now: datetime) -> list[str]:
+    """What a finished task measured: the brief's own wording, and another lane's marks when
+    a ``GOAL_CHECK.md`` was written during the run. The request check labels the measurement,
+    which is what the threshold is later fitted to. Only marks become score evidence."""
+    brief = getattr(profile, "brief", "") or ""
+    if not ownerwords.quoted_request(brief):
+        return []
+    gate = entropy_gate(config)
+    if gate.settings.check == "off":
+        return []
+    lane = getattr(outcome, "lane", None) or getattr(profile, "lane", None) or ""
+    folder = getattr(profile, "folder", None)
+    card = getattr(profile, "card", None) or {}
+    fresh = folder is not None and _fresh(Path(folder) / entropy.CHECK_FILE, task)
+    found = entropy.assess_task(brief, card, folder, lane, gate, check_text=None if fresh else "")
+    off = getattr(outcome, "off_request", "") or ""
+    verdict = "not met" if off else ownerwords.screen(brief, card, answer).verdict
+    label = "drifted" if verdict in ("partly", "not met") else "consistent" if verdict == "met" else ""
+    task_id = str(getattr(task, "id", ""))
+    entropy.record_measure(config.state_dir, found, at=now, task=task_id, lane=lane, model=_model(profile), label=label)
+    if found.basis != "marks" or found.entropy is None:
+        return []
+    marked = sum(1 for item in found.states if item.state in entropy.MARKS)
+    lost = ", ".join(f"{item.criterion.id} {item.state}" for item in found.lost)
+    name = getattr(task, "label", "") or f"task {task_id}"
+    if lane:
+        scoring.record(config.state_dir, at=now, lane=lane, model=_model(profile), task=task_id, dimension="goal_drift",
+                       value=round(1 - found.entropy, 3), source="entropy",
+                       why=f"{name}: {found.by} marked {len(found.lost)} of {marked} criteria of the owner's request "
+                           f"dropped or violated" + (f" ({lost})" if lost else ""))
+    return [f"entropy [high] at the finish: {found.summary()}"] if found.level == "high" else []

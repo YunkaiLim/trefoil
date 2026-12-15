@@ -178,3 +178,52 @@ ask_owner_for = ["critical"]
 ```
 
 **Not built.** The governor does not hold or stop a task because of a report (a report never touches a task); digests are not inserted into briefs automatically; no report is filed automatically from a board check.
+
+## 5. Entropy: how much of the owner's request a task still carries
+
+**What the owner asked.** An entropy number: when the goal of a task and the requirements drift apart, his request has been compressed in the context to nearly nothing; then he, by interaction or by a check, compares the goal with the present result before the work goes on, so that the entropy of a running task stays reasonable. In his later words: entropy counts the part of his first instruction that was weakened while the task ran.
+
+**The number.** 0 means all of his request is there, 1 means none of it. It is always the weighted share of *criteria* that were lost, so it can be shown as a list: which of his points are gone.
+
+**Criteria.** His sealed words (`trefoil seal`, D49) are read as numbered criteria, `C1`, `C2` and so on: one per list item or sentence; a remark in brackets stays with its sentence. A criterion with a must or a must-not in it (`不可以`, `必须`, `never`, `must`) is *hard* and counts twice. `trefoil entropy criteria` shows the reading. It is a first reading: the owner replaces it with his own list (`trefoil entropy criteria --set FILE`, one per line, a hard one starts with `!`), taken only at an interactive terminal. A brief for one part of the work says which criteria it covers (`Criteria in scope: C1, C3-C5`, or `criteria` in the card); the others are shown as out of scope.
+
+**Two measurements.**
+
+- *Marks, by another lane.* A different lane marks each criterion `met`, `violated` or `dropped` in `GOAL_CHECK.md` in the task folder. `trefoil entropy request FOLDER` writes what it is asked (`GOAL_CHECK_REQUEST.md`: his words, the criteria, the brief or `--result FILE`); `trefoil entropy judge FOLDER` runs the command the owner configured under `[entropy.judge]` and keeps its answer. The file names the brief it was made for (a fingerprint) and who checked; a check for another version of the brief, without a checker, or by the task's own lane is not counted.
+- *Words, by counting.* With no marks: how much of each criterion's wording the brief still carries outside the verbatim line (Latin words; pairs of neighbouring CJK characters; wording shared by many criteria weighs less). Half of a criterion's wording counts as carried, since a faithful rewording keeps about that much. A brief that adds almost nothing to his words has rewritten nothing (entropy 0). When his words and the brief are in different scripts, shared wording says nothing: the result is `unmeasured` and marks are needed.
+
+**Levels and the hold.** `ok`, `watch`, `high`. At every new release (`[entropy] check = "hold"`):
+
+- marks at or above `marks_hold_at` (0.5), or any hard criterion marked dropped or violated: the task is held, and the reason lists the criteria and the checker's reasons;
+- words at or above the threshold (0.75 to start with: the brief keeps under a quarter of his request): the task is held *once the threshold has been fitted to production*; before that it is released with a warning that names the lost criteria and asks for marks (`words_hold = "fitted"`; `"always"` holds from the first day, `"never"` only warns).
+
+A hold lifts when another lane's marks show the goal is kept, when the brief is repaired (a changed brief is a new brief), or when the owner has compared goal and brief himself: `trefoil entropy confirm FOLDER`. `trefoil entropy drifted FOLDER` records the opposite and keeps it held. Both are taken only at an interactive terminal. `trefoil entropy check FOLDER` shows the same measurement by hand and exits with 1 when the task would be held.
+
+**At the finish.** Every finished governed task whose brief carries his request is measured again and logged in `.trefoil/entropy.jsonl`, with what its request check said (D49). A `GOAL_CHECK.md` written during the run is read as marks on the result; those marks become `goal_drift` evidence for the lane's score (section 3). The word count never scores anyone. The phone page lists the latest high measurements.
+
+**The threshold is fitted, not fixed.** `trefoil entropy calibrate` shows it. Labels come from production only: the owner's `confirm` and `drifted`, the request check of finished tasks, and tasks a goal-drift report judged valid was about (section 4). With `min_labels` (20) of them, and both kinds present, the threshold becomes the value that minimizes needless questions times `ask_cost` plus missed drifts times `miss_cost`, kept inside `hold_min` .. `hold_max`. Each time the owner confirms a held brief, that is one needless question on record, and the threshold moves away from it.
+
+**Settings.**
+
+```toml
+[entropy]
+check = "hold"          # hold | note | off
+words_hold = "fitted"   # fitted | always | never
+hold_at = 0.75
+watch_at = 0.4
+marks_hold_at = 0.5
+hard_weight = 2.0
+calibrate = true
+min_labels = 20
+ask_cost = 1.0
+miss_cost = 3.0
+hold_min = 0.5
+hold_max = 0.95
+
+[entropy.judge]
+lane = "gemini"
+command = ["gemini", "-p"]   # reads the request on standard input, prints the marks
+timeout_seconds = 600
+```
+
+**Not built.** The governor does not start a goal check by itself (P29); a running task is never stopped or paused for entropy, only the next release waits; meaning is not compared by an embedding model (P30); the seat templates do not yet ask for the scope line.

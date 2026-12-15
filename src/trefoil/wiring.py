@@ -33,7 +33,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from trefoil import crewhooks, failures, ownerwords, planner, preflight, research, routing
+from trefoil import crewhooks, entropy, failures, ownerwords, planner, preflight, research, routing
 from trefoil.config import Config
 from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask
@@ -137,6 +137,7 @@ def guard_evaluator(
     released: list[dict[str, HistoryEvent]] = [{}]  # task id -> its first release in this mode, for the streak
     seals: list[tuple[ownerwords.Seal, ...]] = [()]  # the owner's sealed words, read once per tick (D49)
     seal_problems: list[tuple[str, ...]] = [()]
+    drift: list[Any] = [None, ""]  # the entropy gate (CREW.md section 5), read once per tick, and why it could not be
 
     def remember(snapshot: GovernorSnapshot) -> None:
         """Keep what each governed task looked like, so its submission still counts after it finished."""
@@ -155,6 +156,10 @@ def guard_evaluator(
         released[0] = _logged_releases(log_path, snapshot.mode) if streak_at == "release" else {}
         if settings.owner_words != "off":
             seals[0], seal_problems[0] = ownerwords.load_seals(config.state_dir)
+        try:
+            drift[0], drift[1] = crewhooks.entropy_gate(config), ""
+        except Exception as exc:  # noqa: BLE001 - a broken [entropy] table or ledger must not stop the governor
+            drift[0], drift[1] = entropy.Gate(), f"{type(exc).__name__}: {exc}"
 
     def info(other: ExternalTask) -> _Known:
         """What an earlier task looked like; a task finished before this governor started is
@@ -191,6 +196,7 @@ def guard_evaluator(
             hits.append(("refuse", f"hard-limit [{name or 'owner limit'}]: {reason}; it is not released in any lane (D39)"))
         hits.extend(owner_words_checks(profile, settings.owner_words, seals[0], seal_problems[0]))
         hits.extend(handoff_order_checks(task, profile, settings))
+        hits.extend(entropy_checks(config, profile, drift[0], drift[1]))
         for guard in guard_set.guards:
             if guard.name != STREAK_GUARD:
                 hits.extend(evaluate_guards(ctx, [guard]))
@@ -250,6 +256,22 @@ def handoff_order_checks(task: ExternalTask, profile: TaskProfile, settings: Gov
     if mode == "hold":
         return [("hold", f"{reason}; it is held until the brief is laid out that way ([governor] handoff_order = \"hold\")")]
     return [("warn", reason)]
+
+
+def entropy_checks(config: Config, profile: TaskProfile, gate: entropy.Gate | None, problem: str = "") -> list[tuple[str, str]]:
+    """How much of the owner's request the brief still carries (CREW.md section 5, D56), at
+    every new release. A brief another lane marked as having lost the goal is held; a brief
+    whose own wording carries almost none of the request is held once that threshold rests
+    on production labels, and warned about before. ``[entropy] check``: hold | note | off."""
+    if gate is None or not profile.brief:
+        return []
+    found = entropy.release_check(profile.brief, profile.card, profile.folder, profile.lane or "", gate,
+                                  _shown(config, profile.folder) if profile.folder is not None else "")
+    if found is None:
+        return []
+    if problem:
+        return [(found[0], f"{found[1]}; [entropy] could not be read ({problem}), so its defaults were used")]
+    return [found]
 
 
 def guard_profile(
@@ -363,7 +385,7 @@ def card_id(config: Config, task: ExternalTask, profile: TaskProfile) -> str:
 
 
 REPORT_ONLY_FILES = ("PREFLIGHT.md", "DONE.txt", "EFFORT.txt", "EFFORT_REASON.txt", ownerwords.REQUEST_CHECK_FILE,
-                     NEEDS_LEAD_FILE)  # a seat may write these and still have done no work
+                     NEEDS_LEAD_FILE, entropy.CHECK_FILE, entropy.REQUEST_FILE)  # a seat may write these and still have done no work
 
 
 def changed_files(folder: Path | None, since: float, settings: GovernorSettings, limit: int = LISTING_LIMIT) -> list[str]:

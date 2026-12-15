@@ -229,3 +229,15 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 
 **Proposal.** Add MCP tools `channel_post`, `feedback_report` and `score_usage` (never the owner's verdicts or ratings). Add one line per template once the open hardening PRs that also touch the templates are merged.
 
+
+## P29. Let the governor ask for a goal check by itself
+
+**Observed.** A brief the word count marks high, or cannot measure, needs another lane's marks. Today someone runs `trefoil entropy judge FOLDER`, or a lane answers `GOAL_CHECK_REQUEST.md`. The governor only reads the result.
+
+**Proposal.** When a brief is high or unmeasured and has no valid check, let the governor add one small checker task for a different lane (as it adds a reroute copy, D50), with a cap per day. It spends another lane's tokens without the owner asking each time, so it is his decision; it also needs the seat-template line for `GOAL_CHECK.md`.
+
+## P30. A meaning signal next to the word count
+
+**Observed.** The word count cannot compare a Chinese request with an English brief, and reads a faithful rewording as partial loss.
+
+**Proposal.** Allow an optional local embedding command under `[entropy.embed]` that returns one vector per text; use cosine similarity per criterion where it is configured, and keep the word count as the fallback. It adds a dependency the owner has to choose and a model that has to be on the machine.

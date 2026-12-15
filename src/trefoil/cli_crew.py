@@ -1,7 +1,8 @@
 """Commands for the v1.2 owner requirements (CREW.md): ``version`` and ``reclaim`` (release
 storage), ``channel`` (the crew channel and its phone page). Kept out of ``cli.py`` and
-``cli_gov.py`` to keep them readable. ``score`` (evidence, scores and points) and ``feedback``
-(reports between lanes and their verdicts) are here too. None of these commands talks to the external queue or
+``cli_gov.py`` to keep them readable. ``score`` (evidence, scores and points), ``feedback``
+(reports between lanes and their verdicts) and ``entropy`` (how much of the owner's request
+a brief still carries) are here too. None of these commands talks to the external queue or
 touches a process."""
 
 from __future__ import annotations
@@ -16,10 +17,10 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from trefoil import channel, crewhooks, feedback, reclaim, scoring
+from trefoil import channel, crewhooks, entropy, feedback, ownerwords, reclaim, scoring
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 
-_ERRORS = (reclaim.ReclaimError, channel.ChannelError, scoring.ScoreError, feedback.FeedbackError)
+_ERRORS = (reclaim.ReclaimError, channel.ChannelError, scoring.ScoreError, feedback.FeedbackError, entropy.EntropyError)
 TOKEN_ENV = "TREFOIL_CHANNEL_TOKEN"
 
 
@@ -175,6 +176,37 @@ def _register_feedback(commands: Any) -> None:
     lessons.add_argument("lane", metavar="LANE")
     lessons.add_argument("--limit", type=int, default=10, metavar="N")
     lessons.set_defaults(handler=_feedback_digest)
+    _register_entropy(commands)
+
+
+def _register_entropy(commands: Any) -> None:
+    ent = commands.add_parser("entropy", help="how much of the owner's request a brief still carries, and who says so")
+    actions = ent.add_subparsers(dest="entropy_command", required=True, metavar="ACTION")
+    crit = actions.add_parser("criteria", help="the numbered criteria the owner's sealed words are read as")
+    crit.add_argument("--seal", default="", metavar="ID", help="a seal's fingerprint (default: the latest seal)")
+    crit.add_argument("--set", dest="set_file", metavar="FILE",
+                      help="the owner's own list: one criterion per line, a hard one starts with !")
+    crit.add_argument("--json", action="store_true")
+    crit.set_defaults(handler=_entropy_criteria)
+    for name, text, handler in (
+            ("check", "measure a task folder's brief; exit code 1 when it would be held", _entropy_check),
+            ("request", f"write {entropy.REQUEST_FILE}: what another lane is asked to mark", _entropy_request),
+            ("judge", f"run the configured judge and keep its marks as {entropy.CHECK_FILE}", _entropy_judge),
+            ("confirm", "the owner compared goal and brief: they agree, release it", _entropy_verdict),
+            ("drifted", "the owner compared goal and brief: it drifted, keep it held until it is repaired", _entropy_verdict)):
+        action = actions.add_parser(name, help=text)
+        action.add_argument("folder", metavar="FOLDER", help="the task folder, or its brief file")
+        action.add_argument("--lane", default="", help="the lane that does the task; its own marks are not counted")
+        if name == "check":
+            action.add_argument("--json", action="store_true")
+        if name in ("request", "judge"):
+            action.add_argument("--result", metavar="FILE", help="compare this result with the request, not the brief")
+        if name in ("confirm", "drifted"):
+            action.add_argument("--note", default="", help="a short note kept with the verdict")
+        action.set_defaults(handler=handler, consistent=name == "confirm")
+    fit = actions.add_parser("calibrate", help="the hold threshold and the production labels it rests on")
+    fit.add_argument("--json", action="store_true")
+    fit.set_defaults(handler=_entropy_calibrate)
 
 
 # -- version ---------------------------------------------------------------------------------------
@@ -364,6 +396,14 @@ def _page(ctx: Any, settings: channel.ChannelSettings) -> str:
         extra.append("<h2>Feedback that needs the owner</h2><ul>" + "".join(
             f"<li>{html.escape(item.claim)}<small>{html.escape(item.reporter)} about {html.escape(item.subject)}, "
             f"{html.escape(item.severity)}: {html.escape(reason)}</small></li>" for item, reason in waiting) + "</ul>")
+    drifted = [row for row in entropy.load_log(ctx.config.state_dir).rows
+               if row.get("event") == "measure" and row.get("level") == "high"][-5:]
+    if drifted:
+        extra.append("<h2>Goal drift (entropy)</h2><ul>" + "".join(
+            f"<li>task {html.escape(str(row.get('task') or '?'))} on {html.escape(str(row.get('lane') or '?'))}: entropy "
+            f"{html.escape(str(row.get('entropy')))}<small>lost: "
+            f"{html.escape(', '.join(str(item) for item in row.get('lost') or []) or 'see trefoil entropy check')}</small></li>"
+            for row in reversed(drifted)) + "</ul>")
     return channel.render_html(found, settings=settings, project=ctx.config.root.name, extra=extra)
 
 
@@ -599,4 +639,185 @@ def _feedback_digest(ctx: Any) -> int:
         ctx.say(f"No confirmed mistake is recorded for {ctx.args.lane}.")
     for line in lines:
         ctx.say(f"- {line}")
+    return EXIT_OK
+
+
+# -- entropy ---------------------------------------------------------------------------------------
+
+
+def _brief_at(ctx: Any) -> tuple[Path, str, dict[str, Any]]:
+    """``(folder, brief text, front matter)`` for a task folder or a brief file."""
+    from trefoil.governor import load_governor_settings
+    from trefoil.seats import split_front_matter
+
+    target = Path(ctx.args.folder)
+    if not target.is_absolute():
+        target = Path.cwd() / target if (Path.cwd() / target).exists() else ctx.config.root / target
+    names = [target] if target.is_file() else [target / name for name in load_governor_settings(ctx.config).brief_files]
+    for path in names:
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            continue
+        try:
+            front = split_front_matter(text)[0] or {}
+        except Exception:  # noqa: BLE001 - a brief with broken front matter is still measured as text
+            front = {}
+        if not ownerwords.quoted_request(text):
+            raise entropy.EntropyError(f"{path} carries no \"Owner's request, verbatim:\" line, so there is nothing to "
+                                       f"measure it against")
+        return path.parent, text, dict(front)
+    raise entropy.EntropyError(f"no brief found at {target}")
+
+
+def _measured(ctx: Any) -> tuple[Path, str, dict[str, Any], entropy.Assessment, entropy.Gate]:
+    folder, text, card = _brief_at(ctx)
+    gate = crewhooks.entropy_gate(ctx.config)
+    return folder, text, card, entropy.assess_task(text, card, folder, ctx.args.lane, gate), gate
+
+
+def _state_line(item: entropy.State) -> str:
+    share = f" {round(item.share * 100)}%" if item.share is not None else ""
+    reason = f" ({item.reason})" if item.reason else ""
+    hard = " (hard)" if item.criterion.hard else ""
+    return f"  {item.criterion.id}{hard}: {item.state}{share}{reason}  {ownerwords.normalize(item.criterion.text)[:90]}"
+
+
+@_problems
+def _entropy_criteria(ctx: Any) -> int:
+    args = ctx.args
+    seals, problems = ownerwords.load_seals(ctx.config.state_dir)
+    for problem in problems:
+        ctx.complain(f"trefoil: {problem}")
+    chosen = [item for item in seals if item.id.startswith(args.seal) or item.id.startswith("sha256:" + args.seal)] \
+        if args.seal else list(seals[-1:])
+    if len(chosen) != 1:
+        raise entropy.EntropyError("no such seal" if args.seal else "the owner has sealed no words yet (`trefoil seal`)")
+    [seal] = chosen
+    if args.set_file:
+        if not _owner_present(ctx, "the owner's own list of criteria"):
+            return EXIT_USAGE
+        try:
+            listed = entropy.parse_criteria(Path(args.set_file).read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError) as exc:
+            raise entropy.EntropyError(f"cannot read {args.set_file}: {exc}") from exc
+        entropy.set_criteria(ctx.config.state_dir, seal.id, listed, at=ctx.services.clock())
+    criteria, source = entropy.criteria_for(seal.text, entropy._owner_criteria(ctx.config.state_dir), {seal.id: seal.text})
+    if args.json:
+        ctx.say(json.dumps({"seal": seal.id, "source": source, "criteria": [
+            {"id": item.id, "text": item.text, "hard": item.hard} for item in criteria]}, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    ctx.say(f"{seal.id}: {len(criteria)} criteria, " + ("the owner's own list" if source == "owner" else
+            "a first reading of his words (replace it with --set FILE)"))
+    for item in criteria:
+        ctx.say(f"  {item.id}{' (hard)' if item.hard else ''}: {item.text}")
+    return EXIT_OK
+
+
+@_problems
+def _entropy_check(ctx: Any) -> int:
+    folder, text, card, found, gate = _measured(ctx)
+    held = entropy.release_check(text, card, folder, ctx.args.lane, gate, str(ctx.args.folder))
+    would_hold = held is not None and held[0] == "hold"
+    if getattr(ctx.args, "json", False):
+        ctx.say(json.dumps({
+            "level": found.level, "entropy": found.entropy, "basis": found.basis, "threshold": found.threshold,
+            "words_entropy": found.words_entropy, "by": found.by, "confirmed": found.confirmed, "held": would_hold,
+            "criteria_from": found.source, "threshold_fitted": gate.fitted, "notes": list(found.notes),
+            "criteria": [{"id": item.criterion.id, "hard": item.criterion.hard, "state": item.state, "share": item.share,
+                          "reason": item.reason, "text": item.criterion.text} for item in found.states],
+        }, ensure_ascii=False, indent=2))
+        return EXIT_PROBLEMS if would_hold else EXIT_OK
+    number = "not measured" if found.entropy is None else f"{found.entropy:.2f}"
+    basis = {"marks": f"marks by {found.by}", "words": "shared wording"}.get(found.basis, "")
+    ctx.say(f"entropy: {number} ({found.level}" + (f", from {basis}" if basis else "") + ")")
+    if found.reason:
+        ctx.say(f"  {found.reason}")
+    if found.basis == "words":
+        ctx.say(f"  held at {found.threshold:.2f}: " + (gate.fit or "the default"))
+    for item in found.states:
+        ctx.say(_state_line(item))
+    for note in found.notes:
+        ctx.say(f"  note: {note}")
+    if found.confirmed:
+        ctx.say("the owner confirmed this brief; it is released")
+    elif held is not None:
+        ctx.say(held[1])
+    return EXIT_PROBLEMS if would_hold else EXIT_OK
+
+
+def _result_text(ctx: Any) -> str:
+    if not ctx.args.result:
+        return ""
+    try:
+        return Path(ctx.args.result).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise entropy.EntropyError(f"cannot read {ctx.args.result}: {exc}") from exc
+
+
+def _request(ctx: Any, by: str = "") -> tuple[Path, str, str]:
+    folder, text, _card = _brief_at(ctx)
+    words = ownerwords.quoted_request(text) or ""
+    gate = crewhooks.entropy_gate(ctx.config)
+    criteria, _source = entropy.criteria_for(words, gate.owner_lists, gate.sealed)
+    words = gate.sealed.get(ownerwords.fingerprint(words), words)
+    if not criteria:
+        raise entropy.EntropyError("the owner's words give no criteria to mark")
+    return folder, text, entropy.request_text(words, criteria, text, _result_text(ctx), by)
+
+
+@_problems
+def _entropy_request(ctx: Any) -> int:
+    folder, _text, request = _request(ctx)
+    _write_whole(folder / entropy.REQUEST_FILE, request)
+    ctx.say(f"wrote {folder / entropy.REQUEST_FILE}; another lane answers it in {entropy.CHECK_FILE}")
+    return EXIT_OK
+
+
+@_problems
+def _entropy_judge(ctx: Any) -> int:
+    settings = entropy.load_settings(ctx.config)
+    if settings.judge_command and ctx.args.lane and ctx.args.lane == settings.judge_lane:
+        raise entropy.EntropyError(f"the judge is {settings.judge_lane}, the lane that does this task; "
+                                   f"a lane does not mark its own work")
+    folder, text, request = _request(ctx, settings.judge_lane)
+    answer = entropy.judge(settings, request, cwd=folder)
+    kept = entropy.write_goal_check(folder, text, settings.judge_lane, answer)
+    ctx.say(f"{settings.judge_lane} marked {len(kept.marks)} criteria; kept as {folder / entropy.CHECK_FILE}")
+    return _entropy_check(ctx)
+
+
+@_problems
+def _entropy_verdict(ctx: Any) -> int:
+    consistent = ctx.args.consistent
+    folder, _text, _card, found, _gate = _measured(ctx)
+    if not _owner_present(ctx, "the owner's comparison of goal and brief"):
+        return EXIT_USAGE
+    entropy.record_confirm(ctx.config.state_dir, found, at=ctx.services.clock(), consistent=consistent, note=ctx.args.note)
+    if consistent:
+        ctx.say(f"confirmed: the brief in {folder} agrees with the owner's request; the governor releases it")
+    else:
+        ctx.say(f"recorded as drifted: the brief in {folder} stays held until it is repaired or checked again")
+    return EXIT_OK
+
+
+@_problems
+def _entropy_calibrate(ctx: Any) -> int:
+    settings = entropy.load_settings(ctx.config)
+    book = feedback.load(ctx.config.state_dir)
+    reported = [item.task for item in book.reports if item.kind == "goal_drift" and item.status == "valid" and item.task]
+    found = entropy.samples(entropy.load_log(ctx.config.state_dir), reported)
+    fit = entropy.calibrate(found, settings)
+    by_source: dict[str, int] = {}
+    for item in found:
+        by_source[item.source] = by_source.get(item.source, 0) + 1
+    if ctx.args.json:
+        ctx.say(json.dumps({"threshold": fit.threshold, "basis": fit.basis, "labelled": fit.labelled, "drifted": fit.drifted,
+                            "false_alarms": fit.false_alarms, "misses": fit.misses, "reason": fit.reason,
+                            "labels_from": by_source, "default": settings.hold_at}, indent=2))
+        return EXIT_OK
+    ctx.say(f"hold threshold: {fit.threshold:.2f} ({fit.basis})")
+    ctx.say(f"  {fit.reason}")
+    if found:
+        ctx.say("  labels: " + ", ".join(f"{count} from {name}" for name, count in sorted(by_source.items())))
     return EXIT_OK
