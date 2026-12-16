@@ -32,4 +32,16 @@ Trefoil has only just started running against a real queue, and it is still bein
 - Agreement with the release script (`trefoil gov agreement`). It needs a day of real releases, and those started in the afternoon.
 - Run mode, quota resume and the effort planner on this queue.
 
-**Assessment so far.** The shadow decisions were right in every case seen. Trefoil is not ready to replace the release script yet: that waits for the agreement report and for #43, #44 and #45.
+**Afternoon update (same day, about 5 hours of shadow while the release script really ran work).**
+- `trefoil gov agreement --since` the start of the window compared 15 real starts: **0 agreed**. Shadow would have released no task at all that afternoon.
+- **8 of the 15** come from one design gap (#47). The owner keeps the heavy group paused on purpose and force-starts one task at a time, because resuming the group wakes every paused task at once. Trefoil reads a paused group as "start nothing".
+- **7 of the 15** were holds on limits that the real queue passed anyway:
+  - the GPU-memory estimates were above the configured 6 GB ceiling;
+  - the Gemini lane cap was held at 2, while the release script raises and lowers it with free RAM;
+  - the rework-round guard asked for an owner approval file before round 3 and later rounds. That guard pointed at real waste: the same day, those image jobs needed four failed rework rounds before the lead changed the method.
+  
+  These are partly owner tuning (thresholds, scaled caps) and partly correct strictness.
+- **What worked.** The idle alert fired five times when the Gemini lane sat empty for 10 minutes, and the lane really was idle while waiting for reviews. The loop kept running for the whole window. Some ticks took up to 4 minutes instead of 1.
+- **Failures.** Three failed runs were classed `unknown`: two quota stops of a wrapper, and one launcher that refused a task file not named TASK.md (#41).
+
+**Assessment so far.** The decisions Trefoil makes are mostly safe, but it is **not ready** to replace the release script. Today it would have stalled the queue completely (#47), and its limits need tuning against the owner's real setup. Next: fix #43, #44, #45 and #47, tune the thresholds, run another shadow day and repeat the agreement report.
