@@ -968,6 +968,7 @@ class Governor:
         self._research_state: dict[str, dict[str, Any]] | None = None  # task folder -> its research record (D51)
         self.scale_path = self.log_path.parent / SCALE_FILE
         self._scale_caps: dict[str, dict[str, int]] | None = None  # mode -> lane -> current scaled cap
+        self.scale_mode: str | None = None  # read and keep the scaled caps of this mode instead (gov explain)
         self._memory: deque[dict[str, Any]] = deque(maxlen=config.hardware.cpu_samples)  # with "at": the time read
         self._raise_since: dict[str, dict[str, datetime]] = {}  # mode -> lane -> since when a higher cap is asked for
         self._scale_set: dict[str, int] = {}  # group -> the parallel the scaling last set (run mode)
@@ -1048,8 +1049,7 @@ class Governor:
         errors: list[str] = []
         notes: list[str] = []
         try:
-            tasks = list(self.client.status())
-            groups = dict(self.client.groups())
+            tasks, groups = self._read_queue()
         except Exception as exc:  # nothing is released when the queue cannot be read
             result = TickResult(mode, now, errors=(f"cannot read the queue: {exc}",))
             self._log_tick(result, {})
@@ -1168,6 +1168,16 @@ class Governor:
                             restart_hazards=hazards, hazard_rows=hazard_rows)
         self._log_tick(result, taken, by_id)
         return result
+
+    def _read_queue(self) -> tuple[list[ExternalTask], dict[str, GroupState]]:
+        """Tasks and groups from one ``pueue status --json`` (``read``): two calls would cost the
+        parse twice and could see the queue at two moments. A client with only ``status`` and
+        ``groups`` (a test's fake) is asked for each."""
+        read = getattr(self.client, "read", None)
+        if callable(read):
+            tasks, groups = read()
+            return list(tasks), dict(groups)
+        return list(self.client.status()), dict(self.client.groups())
 
     def _until_sealed_notes(self, profiles: Mapping[int, TaskProfile]) -> list[str]:
         """The checks that hold only briefs whose owner request is sealed, because trefoil.toml
@@ -1308,7 +1318,7 @@ class Governor:
         """The sizes measured so far; the first call reads them back from the decision log, so a
         restarted governor still knows how fast a folder grew."""
         if self._disk_history is None:
-            rows = _tail_records(self.log_path, HOLDS_READ_LIMIT) if self.record else []
+            rows = _tail_records(self.log_path, HOLDS_READ_LIMIT)  # read also for `gov explain`, which writes nothing
             self._disk_history = diskwatch.samples_from_rows(rows)
             if self._disk_history:
                 self._disk_sampled = self._disk_history[-1][0]
@@ -2374,6 +2384,7 @@ class Governor:
         if self._scale_caps is None:
             self._load_scale_state()
         assert self._scale_caps is not None
+        mode = self.scale_mode or mode  # gov explain decides as shadow with the caps gov run has in force
         current = self._scale_caps.setdefault(mode, {})
         raising = self._raise_since.setdefault(mode, {})
         if reading is not None:
@@ -2537,7 +2548,15 @@ class Governor:
         drift = []
         for group, lane in self.settings.groups.items():
             cap, state = self._lane_cap(lane), groups.get(group)
-            if self._scaled(lane) or cap is None or state is None or state.parallel == cap:
+            if cap is None or state is None or state.parallel == cap:
+                continue
+            if self._scaled(lane):
+                # the scaling moves this group's parallel at or below max_parallel; only one above it
+                # (or unlimited) is drift, and shadow mode would never say so otherwise
+                if state.parallel and state.parallel < cap:
+                    continue
+                drift.append(f"group {group} parallel is {state.parallel or 'unlimited'}, lane {lane} cap is {cap} "
+                             f"(its [lanes.{lane}.scale] cap is never above that)")
                 continue
             if state.parallel and state.parallel < cap and not self.settings.raise_parallel:
                 continue  # an owner's lower limit; said once when run mode starts
@@ -2803,12 +2822,7 @@ class _TickState:
 
     def demands(self, task: ExternalTask) -> Demands:
         task_profile = self.profiles.get(task.id)
-        demands = task_profile.demands if task_profile else Demands()
-        if demands.wants_gpu and (demands.ram_mb == 0 or demands.vram_mb == 0):
-            estimate = self.governor.config.estimate("gpu-heavy")  # a GPU task that gave no amounts
-            demands = replace(demands, ram_mb=demands.ram_mb or estimate.ram_mb,
-                              vram_mb=demands.vram_mb or estimate.gpu_vram_mb, gpu=True)
-        return demands
+        return counted_demands(self.governor.config, task_profile.demands if task_profile else Demands())[0]
 
     def view(self, task: ExternalTask) -> JobView:
         task_profile = self.profiles.get(task.id)
@@ -2844,6 +2858,22 @@ class _TickState:
 
 
 # -- small helpers ---------------------------------------------------------------------
+
+
+def counted_demands(config: Config, demands: Demands) -> tuple[Demands, tuple[str, ...]]:
+    """What a task is counted as at admission, and a line for each amount that comes from
+    ``[hardware.estimates.gpu-heavy]``: a GPU task that gives no RAM or no VRAM amount is
+    counted with the estimate's."""
+    if not demands.wants_gpu or (demands.ram_mb and demands.vram_mb):
+        return demands, ()
+    estimate = config.estimate("gpu-heavy")  # a GPU task that gave no amounts
+    added = []
+    if not demands.ram_mb and estimate.ram_mb:
+        added.append(f"ram_mb:{estimate.ram_mb:g} from [hardware.estimates.gpu-heavy] ram_mb")
+    if not demands.vram_mb and estimate.gpu_vram_mb:
+        added.append(f"vram_mb:{estimate.gpu_vram_mb:g} from [hardware.estimates.gpu-heavy] gpu_vram_mb")
+    return replace(demands, ram_mb=demands.ram_mb or estimate.ram_mb, vram_mb=demands.vram_mb or estimate.gpu_vram_mb,
+                   gpu=True), tuple(added)
 
 
 def _guard_item(hit: Any) -> tuple[str, str] | None:

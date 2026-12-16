@@ -297,6 +297,8 @@ def test_the_page_is_written_whole_and_can_be_rewritten_on_a_timer(cli):
     assert out.startswith("<!doctype html>")
     code, out, err = cli("channel", "html", "-", "--watch", "5")
     assert code == EXIT_USAGE
+    for bad in ("nan", "inf", "-inf"):  # argparse's float takes them; time.sleep does not
+        assert cli("channel", "html", str(target), "--watch", bad)[0] == EXIT_USAGE
 
 
 def test_serve_from_the_command_line_stays_on_this_machine_by_default(cli):

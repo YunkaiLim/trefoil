@@ -52,6 +52,7 @@ class Cli:
         self.processes: list = []  # the fake process table (danger.ProcessInfo)
         self.commit = None  # the fake commit charge in percent
         self.gh = None  # stands in for `gh pr list` ([report] debt_repos); None: the real subprocess.run
+        self.reading = IDLE  # what the fake machine reads
 
     def ask(self, prompt):
         self.prompts.append(prompt)
@@ -60,7 +61,7 @@ class Cli:
     def __call__(self, *argv):
         capture = Capture()
         services = Services(
-            backend=lambda config: FakeBackend(IDLE),
+            backend=lambda config: FakeBackend(self.reading),
             adapters=lambda config: {},
             clock=self.clock,
             out=capture.out,
@@ -199,6 +200,111 @@ def test_gov_explain_shows_after_waits_and_the_order_position(cli):
     assert "decision now: hold" in out and "  - waiting for #1 (Running)" in out
     code, out, _ = cli("gov", "explain", "3")
     assert code == EXIT_OK and "  note: order position 1 of 2 (release-order.toml)" in out
+
+
+@pytest.mark.parametrize("argv", [
+    ("gov", "shadow", "--once", "--interval", "nan"),
+    ("gov", "shadow", "--ticks", "2", "--interval", "inf"),
+    ("gov", "run", "--once", "--interval", "-5"),
+    ("gov", "agreement", "--window-min", "nan"),
+    ("gov", "agreement", "--window-min", "1e12"),
+    ("gov", "agreement", "--tick-s", "inf"),
+    ("gov", "agreement", "--tick-s", "nan"),
+    ("gov", "agreement", "--since", "999999999d"),
+])
+def test_gov_refuses_numbers_that_are_not_finite_or_too_large(cli, argv):
+    """Audit 2, medium: NaN, infinity and an overflowing span crashed with a traceback."""
+    code, _, err = cli(*argv)
+    assert code == EXIT_USAGE and "trefoil: " in err and "Traceback" not in err
+    assert [call for call in cli.pueue.calls if call[0] != "status"] == []
+
+
+def _log_rows(cli, *rows):
+    state = cli.root / ".trefoil"
+    state.mkdir(exist_ok=True)
+    with (state / "governor.jsonl").open("a", encoding="utf-8") as stream:
+        for row in rows:
+            stream.write(json.dumps(row) + "\n")
+
+
+def test_gov_explain_names_an_event_row_and_the_groups_config_note(cli):
+    """Audit 2, medium: `last logged: None` for an event row, and no group-level config note."""
+    from trefoil.timeutil import to_iso
+
+    add(cli, 1, "seen", f"Ran by itself.\n{TIME_BOX}\n", status="Running", started=cli.clock())
+    cli.pueue.groups["agents"]["parallel_tasks"] = 5
+    _log_rows(cli, {"at": to_iso(cli.clock()), "mode": "run", "event": "unreleased", "task": 1, "group": "agents"})
+    code, out, _ = cli("gov", "explain", "1")
+    assert code == EXIT_OK
+    assert "last logged: unreleased at " in out and "last logged: None" not in out
+    assert "config note: group agents parallel is 5, lane codex cap is 2" in out
+
+
+SCALED = """
+[lanes.codex]
+max_parallel = 2
+scale = [{ ram_free_mb_below = 12288, cap = 1 }, { ram_free_mb_at_least = 16384, cap = 2 }]
+
+[governor.groups]
+agents = "codex"
+"""
+
+
+def test_gov_explain_decides_with_run_modes_scaled_caps(cli):
+    """Audit 2, medium: explain read shadow's scaled caps also where gov run is the one deciding."""
+    from trefoil.timeutil import to_iso
+
+    (cli.root / "trefoil.toml").write_text(SCALED, encoding="utf-8")
+    add(cli, 1, "running", f"A.\n{TIME_BOX}\n", status="Running", started=cli.clock())
+    add(cli, 2, "waiting", f"B.\n{TIME_BOX}\n")
+    state = cli.root / ".trefoil"
+    state.mkdir(exist_ok=True)
+    scale_file = state / "governor_scale.json"
+    scale_file.write_text(json.dumps({"run": {"codex": 1}, "shadow": {"codex": 2}}), encoding="utf-8")
+    _log_rows(cli, {"at": to_iso(cli.clock()), "mode": "run", "event": "tick", "candidates": 1})
+    before = scale_file.read_text(encoding="utf-8")
+    code, out, _ = cli("gov", "explain", "2")  # the newest log line is run mode's
+    assert code == EXIT_OK and "decided as shadow would, with the scaled lane caps of run mode" in out
+    assert "decision now: hold" in out and "lane codex scaled cap 1 reached" in out
+    code, out, _ = cli("gov", "explain", "2", "--mode", "shadow")
+    assert "decision now: release" in out and "scaled cap 1" not in out
+    assert scale_file.read_text(encoding="utf-8") == before  # explain writes nothing
+    assert [call for call in cli.pueue.calls if call[0] != "status"] == []
+
+
+def test_gov_explain_names_the_disk_growers_and_the_counted_estimate(cli):
+    """Audit 2, medium: a disk hold in explain lost its growers, and a GPU task's estimate was not shown."""
+    from dataclasses import replace
+
+    from trefoil.timeutil import to_iso
+
+    (cli.root / "trefoil.toml").write_text(CONFIG + """
+[hardware.thresholds]
+disk_free_mb_min = 25600
+
+[hardware.estimates.gpu-heavy]
+gpu_vram_mb = 6000
+ram_mb = 6000
+
+[governor]
+disk_sample_minutes = 5
+""", encoding="utf-8")
+    cli.reading = replace(IDLE, disk_free_mb=10000.0)
+    started = cli.clock() - timedelta(minutes=20)
+    add(cli, 1, "grower", f"Bake.\n{TIME_BOX}\n", status="Running", started=started)
+    folder = cli.root / "work" / "gpu"
+    task_folder(cli.root, "gpu", f"Render it.\n{TIME_BOX}\n")
+    (folder / "RESOURCES.txt").write_text("slot:gpu-heavy\n", encoding="utf-8")
+    cli.pueue.add(2, folder="gpu", root=cli.root)
+    sample = {"task": 1, "start": to_iso(started), "folder": "work/grower"}
+    _log_rows(cli, {"at": to_iso(cli.clock() - timedelta(minutes=10)), "mode": "shadow", "event": "disk",
+                    "tasks": [{**sample, "mb": 100.0}]},
+              {"at": to_iso(cli.clock() - timedelta(minutes=2)), "mode": "shadow", "event": "disk",
+               "tasks": [{**sample, "mb": 3200.0}]})
+    code, out, _ = cli("gov", "explain", "2")
+    assert code == EXIT_OK
+    assert "free disk 10000 MB is below the 25600 MB minimum (largest disk growth among running tasks: task 1" in out
+    assert "counted at admission with ram_mb:6000 from [hardware.estimates.gpu-heavy] ram_mb; vram_mb:6000 from " in out
 
 
 def test_gov_status_shows_a_scaled_lane_cap(cli):

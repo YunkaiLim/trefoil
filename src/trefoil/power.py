@@ -78,7 +78,10 @@ def parse_until(value: str | datetime | timedelta, now: datetime) -> datetime:
         text = value.strip()
         match = _DURATION.fullmatch(text)
         if text and match and (match.group(1) or match.group(2)):
-            until = now + timedelta(hours=float(match.group(1) or 0), minutes=float(match.group(2) or 0))
+            try:
+                until = now + timedelta(hours=float(match.group(1) or 0), minutes=float(match.group(2) or 0))
+            except OverflowError:
+                raise PowerError(f"the end time {value!r} is too far ahead") from None
         else:
             try:
                 until = from_iso(text)

@@ -88,7 +88,8 @@ def test_without_an_order_file_or_after_list_the_copy_is_delayed_as_before(root,
 def test_a_lane_at_its_scaled_cap_is_not_reported_idle(root, clock):
     # shadow leaves the group's parallel at 2, so only the scaled cap says the lane is full
     config = write_config(root, lanes="[lanes.codex]\nmax_parallel = 2\n"
-                                      "scale = [{ ram_free_mb_below = 999999, cap = 1 }]\n")
+                                      "scale = [{ ram_free_mb_below = 999999, cap = 1 }, "
+                                      "{ ram_free_mb_at_least = 9999999, cap = 2 }]\n")
     queue = LoggingPueue(clock)
     queue.add(1, "Running", started=clock())
     gov = wired(root, clock, queue, config)

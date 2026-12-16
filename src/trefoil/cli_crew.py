@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import html
 import json
+import math
 import os
 import secrets
 import sys
@@ -451,7 +452,7 @@ def _page(ctx: Any, settings: channel.ChannelSettings) -> str:
 def _channel_html(ctx: Any) -> int:
     args = ctx.args
     settings = channel.load_settings(ctx.config)
-    if args.watch is not None and (args.watch <= 0 or args.file == "-"):
+    if args.watch is not None and (not math.isfinite(args.watch) or args.watch <= 0 or args.file == "-"):
         ctx.complain("trefoil: --watch needs a file and a number of seconds above 0")
         return EXIT_USAGE
     if args.file == "-":

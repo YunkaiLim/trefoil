@@ -97,6 +97,30 @@ def test_bands_are_read_and_checked(root):
         make_config(root, lanes={"codex": {"max_parallel": 2, "scale": []}})
 
 
+def test_only_below_bands_that_never_reach_max_parallel_are_refused(root):
+    """Audit 2, low: with no *_at_least band the cap starts at the lowest band cap and stays there."""
+    problems: list[str] = []
+    assert parse_scale([{"ram_free_mb_below": 12288, "cap": 1}], "[lanes.x.scale]", 2, problems) is None
+    assert problems == ["[lanes.x.scale] has only *_below bands: the cap starts at 1 and nothing ever raises it to "
+                        "max_parallel 2; add a band such as { ram_free_mb_at_least = 16384, cap = 2 }"]
+    with pytest.raises(ConfigError, match="only \\*_below bands"):
+        make_config(root, lanes={"codex": {"max_parallel": 2, "scale": [{"ram_free_mb_below": 12288, "cap": 1},
+                                                                         {"vram_free_mb_below": 2000, "cap": 1}]}})
+    # a below band whose cap is max_parallel itself traps nothing, and an at_least band can raise
+    assert parse_scale([{"ram_free_mb_below": 12288, "cap": 1}], "[lanes.x.scale]", 1, []) is not None
+    assert parse_scale(BANDS, "[lanes.x.scale]", 2, []) is not None
+
+
+def test_shadow_names_a_scaled_groups_parallel_above_max_parallel(root, clock, pueue, machine):
+    """Audit 2, low: the drift note skipped every scaled lane."""
+    pueue.groups["agents"]["parallel_tasks"] = 5
+    result = scaled(root, clock, pueue, machine).tick("shadow")
+    assert "group agents parallel is 5, lane codex cap is 2 (its [lanes.codex.scale] cap is never above that)" in (
+        result.config_notes_new)
+    pueue.groups["agents"]["parallel_tasks"] = 1  # below: the scaling's own business
+    assert not any("parallel is" in note for note in scaled(root, clock, pueue, machine).tick("shadow").config_notes)
+
+
 def test_raise_after_s_defaults_to_600_and_is_checked(root):
     assert make_config(root, lanes=LANES).lane("codex").scale.raise_after_s == 600
     quick = make_config(root, lanes={"codex": {"max_parallel": 2, "scale": {"bands": BANDS, "raise_after_s": 0}}})

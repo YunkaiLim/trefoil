@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import re
 import secrets
 import sqlite3
@@ -24,7 +25,8 @@ from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
 from trefoil.doctor import GovernedQueue
 from trefoil.governor import (
-    LOG_FILE, RELEASE, SHADOW, Governor, GovernorSettings, TickResult, find_folder, load_governor_settings, make_client,
+    LOG_FILE, MODES, RELEASE, SHADOW, Governor, GovernorSettings, TickResult, counted_demands, find_folder,
+    load_governor_settings, make_client,
 )
 from trefoil.governor import profile as profile_task
 from trefoil.hardware.history import HardwareHistory, RecordingBackend, history_path
@@ -75,6 +77,8 @@ def register(commands: Any) -> None:
         loop.set_defaults(handler=_gov_loop, gov_mode=mode)
     explain = actions.add_parser("explain", help="why a task is released, held or skipped right now; writes nothing")
     explain.add_argument("task", type=int, metavar="TASK_ID")
+    explain.add_argument("--mode", choices=MODES, help="whose scaled lane caps to decide with (default: the mode of "
+                                                       "the newest decision-log line, else shadow)")
     explain.set_defaults(handler=_gov_explain)
     agree = actions.add_parser(
         "agreement", help="compare shadow decisions with what the queue really started (the takeover gate); "
@@ -227,8 +231,9 @@ def _governor(ctx: Any, record: bool = True) -> Governor:
 @_problems
 def _gov_loop(ctx: Any) -> int:
     args = ctx.args
-    if args.interval <= 0 or (args.ticks is not None and args.ticks < 1):
-        ctx.complain("trefoil: --interval must be above 0 and --ticks at least 1")
+    if not _positive(args.interval, MAX_INTERVAL_S) or (args.ticks is not None and args.ticks < 1):
+        ctx.complain(f"trefoil: --interval must be a number of seconds above 0 and at most {MAX_INTERVAL_S:g}, "
+                     f"and --ticks at least 1")
         return EXIT_USAGE
     mode = args.gov_mode
     governor = _governor(ctx)
@@ -453,8 +458,10 @@ def _gov_agreement(ctx: Any) -> int:
         except ValueError as exc:
             ctx.complain(f"trefoil: --since: {exc}")
             return EXIT_USAGE
-    if args.window_min is None or args.window_min <= 0 or (args.tick_s is not None and args.tick_s <= 0):
-        ctx.complain("trefoil: --window-min and --tick-s must be more than 0")
+    if not _positive(args.window_min, MAX_WINDOW_MIN) or (args.tick_s is not None
+                                                          and not _positive(args.tick_s, MAX_INTERVAL_S)):
+        ctx.complain(f"trefoil: --window-min must be above 0 and at most {MAX_WINDOW_MIN:g} minutes, and --tick-s "
+                     f"above 0 and at most {MAX_INTERVAL_S:g} seconds")
         return EXIT_USAGE
     settings = load_governor_settings(ctx.config)
     client = make_client(ctx.config, settings, run=ctx.services.pueue_run or subprocess.run)
@@ -476,13 +483,28 @@ def _since(text: str, now: datetime) -> datetime:
     value = text.strip().lower()
     units = {"m": 1, "h": 60, "d": 1440}
     if value[-1:] in units and value[:-1].replace(".", "", 1).isdigit():
-        return now - timedelta(minutes=float(value[:-1]) * units[value[-1]])
+        try:
+            return now - timedelta(minutes=float(value[:-1]) * units[value[-1]])
+        except OverflowError:
+            raise ValueError(f"{text!r} reaches back before the year 1") from None
     return from_iso(text)
+
+
+MAX_INTERVAL_S = 86400.0  # --interval and --tick-s: a day
+MAX_WINDOW_MIN = 10080.0  # --window-min: a week
+
+
+def _positive(value: float | None, upper: float) -> bool:
+    """A number above 0 and at most ``upper``: not NaN, not infinite (argparse's float takes both)."""
+    return value is not None and math.isfinite(value) and 0 < value <= upper
 
 
 @_problems
 def _gov_explain(ctx: Any) -> int:
+    rows = read_decision_log(ctx.config.state_dir / LOG_FILE)
+    mode = ctx.args.mode or next((row["mode"] for row in reversed(rows) if row.get("mode") in MODES), SHADOW)
     governor = _governor(ctx, record=False)
+    governor.scale_mode = mode  # decided as shadow (nothing is released), with that mode's scaled lane caps
     result = governor.tick(SHADOW)
     task = next((item for item in governor.tasks if item.id == ctx.args.task), None)
     if task is None:
@@ -508,12 +530,18 @@ def _gov_explain(ctx: Any) -> int:
     if governor.model_for is not None and task_profile.effort:
         ctx.say(f"model: {governor.model_for(lane, task_profile.effort)}")
     ctx.say(f"resources: {', '.join(task_profile.resources) or 'none'}; estimate {task_profile.estimate_minutes:g} min")
+    _, added = counted_demands(ctx.config, task_profile.demands)
+    if added:  # a GPU task without amounts is counted with the gpu-heavy estimate: say so, or a RAM hold looks odd
+        ctx.say(f"counted at admission with {'; '.join(added)}")
     if task_profile.after:
         ctx.say(f"after: {', '.join(task_profile.after)} (released only once each of these succeeded)")
     for note in task_profile.notes:
         ctx.say(f"profile note: {note}")
-    for note in task_profile.config_notes:
+    group_notes = [note for note in result.config_notes if note.startswith(f"group {task.group} ")]
+    for note in dict.fromkeys([*task_profile.config_notes, *group_notes]):  # the task's, and its group's (D48)
         ctx.say(f"config note: {note}")
+    if mode != SHADOW:
+        ctx.say(f"decided as shadow would, with the scaled lane caps of {mode} mode")
     decision = result.decision(task.id)
     if decision is not None:
         ctx.say(f"decision now: {decision.action}" + (f" via {decision.via}" if decision.via else ""))
@@ -540,14 +568,16 @@ def _gov_explain(ctx: Any) -> int:
         ctx.say("guards: " + ("none fired" if not hits else ""))
         for hit in hits:
             ctx.say("  - " + (hit.describe() if hasattr(hit, "describe") else f"{hit[0]}: {hit[1]}"))
-    rows = read_decision_log(ctx.config.state_dir / LOG_FILE)
     for item in paused_runs(rows, [task], governor.settings, result.at):
         if item["task"] == task.id and item["start"] == (to_iso(task.start) if task.start else ""):
             ctx.say(f"pause: {item['line'].split(': ', 1)[-1]}")  # with the answer files written while paused (D76)
     logged = [row for row in rows if str(row.get("task")) == str(task.id) and row.get("event") not in PAUSE_EVENTS]
     if logged:
         row = logged[-1]
-        ctx.say(f"last logged: {row.get('decision')} at {row.get('at')} ({row.get('mode')} mode)")
+        what = row.get("decision") or row.get("event") or "a line"
+        if row.get("event") == "outcome" and row.get("class"):
+            what = f"{what}:{row['class']}"
+        ctx.say(f"last logged: {what} at {row.get('at')} ({row.get('mode')} mode)")
     for error in result.errors:
         ctx.say(f"error: {error}")
     return EXIT_OK

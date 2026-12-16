@@ -121,7 +121,8 @@ def test_parse_until(value, expected):
     assert parse_until(value, NOW) == expected
 
 
-@pytest.mark.parametrize("value", ["", "soon", "2x", "2026-01-05T13:00:00", "0m", "2026-01-05T20:00:00+08:00", datetime(2026, 1, 6), "-1h"])
+@pytest.mark.parametrize("value", ["", "soon", "2x", "2026-01-05T13:00:00", "0m", "2026-01-05T20:00:00+08:00", datetime(2026, 1, 6), "-1h",
+                                   "99999999999999h"])
 def test_parse_until_refuses_unusable_values(value):
     with pytest.raises(PowerError):
         parse_until(value, NOW)

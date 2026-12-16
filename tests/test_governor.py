@@ -171,6 +171,33 @@ def pueue(clock):
 # -- lane caps ------------------------------------------------------------------------
 
 
+def test_a_tick_reads_pueue_status_once(root, clock, pueue):
+    """Audit 2, medium: the tick asked for the tasks and the groups with two `status --json` calls."""
+    pueue.add(1, root=root)
+    pueue.add(2, "Running", started=clock() - timedelta(minutes=5), root=root)
+    gov = governor(root, clock, pueue)
+    for mode in ("shadow", "run"):
+        before = len([call for call in pueue.calls if call[0] == "status"])
+        gov.tick(mode)
+        assert len([call for call in pueue.calls if call[0] == "status"]) - before == 1, mode
+
+
+def test_a_client_without_read_is_asked_for_tasks_and_groups(root, clock, pueue):
+    class Plain:  # only the QueueClient protocol, as a test's own fake may have
+        def __init__(self, inner):
+            self.inner = inner
+
+        def status(self):
+            return self.inner.status()
+
+        def groups(self):
+            return self.inner.groups()
+
+    pueue.add(1, root=root)
+    gov = governor(root, clock, pueue, client=Plain(PueueClient(run=pueue)))
+    assert gov.tick("shadow").decision(1).action == RELEASE
+
+
 def test_never_releases_beyond_the_lane_cap(root, clock, pueue):
     pueue.groups["agents"]["parallel_tasks"] = 8  # an owner script reset it high
     pueue.add(1, "Running", started=clock() - timedelta(minutes=5), root=root)

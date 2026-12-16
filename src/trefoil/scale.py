@@ -144,4 +144,12 @@ def parse_scale(raw: Any, where: str, max_parallel: int | None, problems: list[s
         bands.append(ScaleBand(cap, measure, side, float(value)))
     if len(problems) > before:
         return None
+    lowest = min(band.cap for band in bands)
+    if lowest < max_parallel and not any(band.side == "at_least" for band in bands):
+        # the cap starts at the lowest band cap and only an *_at_least band raises it: with none, the lane
+        # would stay at that cap however much memory is free
+        problems.append(f"{where} has only *_below bands: the cap starts at {lowest} and nothing ever raises it to "
+                        f"max_parallel {max_parallel}; add a band such as {{ ram_free_mb_at_least = 16384, "
+                        f"cap = {max_parallel} }}")
+        return None
     return LaneScale(tuple(bands), max_parallel, raise_after)
