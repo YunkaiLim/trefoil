@@ -1,5 +1,5 @@
 """The look of the work against the owner's references (REQUIREMENTS "v1.2 owner
-requirements" 5, the addition of 2026-12-16; CREW.md section 6, D57).
+requirements" 5, the addition of 2026-12-16; CREW.md section 6, D73).
 
 The owner's example: he asks for a AAA game and, step by step, the work turns into the look
 of a browser game. Every written criterion can still read ``met`` (there is combat, a map, a

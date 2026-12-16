@@ -242,8 +242,61 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 
 **Proposal.** Allow an optional local embedding command under `[entropy.embed]` that returns one vector per text; use cosine similarity per criterion where it is configured, and keep the word count as the fallback. It adds a dependency the owner has to choose and a model that has to be on the machine.
 
-## P31. Let the governor take the look at checkpoints, and keep copies of the references
+## P40. Let the governor take the look at checkpoints, and keep copies of the references
 
-**Observed.** The look check (D57) holds and warns, but someone has to run `trefoil entropy look-judge`, or a lane has to answer `LOOK_CHECK_REQUEST.md`. The governor says "look check due" after three finished tasks and does nothing more. References are kept as path and hash: if the owner moves or edits a file, the look check stops until he seals again.
+**Observed.** The look check (D73) holds and warns, but someone has to run `trefoil entropy look-judge`, or a lane has to answer `LOOK_CHECK_REQUEST.md`. The governor says "look check due" after three finished tasks and does nothing more. References are kept as path and hash: if the owner moves or edits a file, the look check stops until he seals again.
 
 **Proposal.** (a) When a look is due, let the governor add one small task for the looking lane that runs the capture command and the look, with a cap per day, as P29 proposes for goal checks. It starts the owner's build and spends another lane's tokens without him asking each time, so it is his decision. (b) Optionally copy sealed references into `.trefoil/references/` under their hash, with a size limit, so a moved file does not stop the check. (c) Optionally require that the looking lane is from another vendor than the working lane, read from the two lanes' `adapter` in config.
+## P31. Let arena results into the score ledger, opt-in
+
+**Observed.** D54 keeps scores to production evidence, so the arena feeds nothing (D62). A new model generation has no production record on its first day, and the arena is the only data there is.
+
+**Proposal.** An `[arena] feed_scores` switch that writes one evidence line per finished contest into the score ledger under its own source name and a low weight, so `trefoil score why` can show it apart. It changes what a score means, so it is the owner's decision.
+
+## P32. A smoke match when a bot is handed in
+
+**Observed.** A hand-in is checked as text only. A bot that passes the check and crashes on its first decision is found out at `play`, after the round is used.
+
+**Proposal.** Run one match against the random baseline at acceptance and reject a bot that crashes or times out on every decision. It gives a lane a free look at whether its bot runs, which is information the other lanes do not get from a rejected size check; hence a decision.
+
+## P33. A deeper analysis than one step
+
+**Observed.** The referee's analysis looks one action ahead with the game's own evaluation. It flatters cautious play and misses plans that pay off later.
+
+**Proposal.** Rollouts with the greedy baseline from each legal action on analyzed seeds, with a budget per match. It makes `play` several times slower.
+
+## P34. Private variants, so a public game cannot be learned by heart
+
+**Observed.** Rules, engines and baselines are public in this repository. A later model may have seen them in training, and then a good bot shows memory, not reasoning.
+
+**Proposal.** A variant file the owner keeps outside the repository (shifted numbers, renamed actions, a changed rule or two per game) applied at `prepare` and `play`, with the report showing the public and the private result side by side: a lane that drops sharply on the variant was leaning on memory.
+
+## P35. Run the rendering comparison in a headless browser
+
+**Observed.** `arena render page` has to be opened by a person; its measurements stay on the screen.
+
+**Proposal.** Where a browser with a headless mode is installed, let a command open the page, wait for the measurements and write them to the arena ledger. It starts a process Trefoil does not start today.
+
+## P36. Keep the results of old rounds, and a memory limit on Windows
+
+**Observed.** Every `play` replays the older rounds' bots against the baselines, although neither changed. On Windows a bot has a clock and no memory limit.
+
+**Proposal.** Reuse a finished table when the bot file, the engine version and the seeds are the same; and limit a bot's memory on Windows with a job object.
+
+## P37. Seeds balanced by kind of market
+
+**Observed.** The default 20 seeds of `market` hold 13 spliced, 5 mixed and 2 real markets. A per-kind figure from 2 matches says nothing.
+
+**Proposal.** Draw the kind by position in the run instead of by seed alone (for example every fourth seed real, every fourth mixed), or raise the default seeds for this game. The owner's "some rounds fully real" does not fix a share.
+
+## P38. More ways to see help across the camps
+
+**Observed.** The collusion table counts one pattern: a paid lift followed by the other camp getting out of a loss. Standing aside, not shorting what the farmers hold, or a slow lift under the threshold are not seen.
+
+**Proposal.** Add a second reading that needs no pattern: compare each pair's joint result with the same two bots' results against baselines only, per seed, and show the excess. And count "the banker held a down hint on a stock a farmer holds and did not short it".
+
+## P39. Feed a lane's placement into the points ledger as a starting point
+
+**Observed.** The owner's line makes the arena the interview and the points ledger the training. Today the two do not touch (D62, P31).
+
+**Proposal.** When a lane has no production record yet, let the governor show the arena's placement next to its empty score, clearly marked as an interview result, and stop showing it once real evidence exists. Still steering nothing by itself.

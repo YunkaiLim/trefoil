@@ -4,6 +4,10 @@
 
 [简体中文](README.zh-CN.md)
 
+> **5道测试是面试题，量化积分是培训，工作责任是员工制。**
+>
+> The owner's guiding line, in his words. In English: the five arena tests are the interview, the points ledger is the training, and each seat answers for its work the way an employee does. It holds together because every lane is handed the owner's original instruction, any lane can report another's overreach or mistake, and the points ledger counts what was reported, refined or caught as units. See [the arena guide](docs/ARENA.md) and [the requirements](docs/REQUIREMENTS.md).
+
 Trefoil queues Markdown tasks for several AI coding CLIs on one computer. A local worker checks resource limits, runs one lane per task and records the results of independent evidence checks in SQLite. The project also includes handoff packets, a project map, a rule-file linter, transcript mining, MCP tools and a simulation-based canary.
 
 **Current status** — The queue and CLI work with local test adapters on Windows. Real vendor flags, permission settings and usage reporting still need checks against your installed CLI versions. See [the handoff](docs/STATUS.md) for tested paths and remaining gaps.
@@ -124,3 +128,16 @@ check_guards = true
 ```
 
 Run `uv run trefoil --project first-project hygiene check` for a report and proposed diff. With check_guards enabled, missing local references in guard or hook instructions receive an unenforced-rule warning. This checks existence only. It cannot establish whether an installed hook actually runs.
+
+## See how each lane plays a game
+
+The arena is five small games: a card duel, a three-way pet skirmish, a rule-keeping tower, a maze raid and a paper stock market (alone, and three accounts on one market with a banker's seat). Each lane reads the rules and writes one small Python bot under a size cap; the bots then play on fixed seeds, with no model calls, and a report shows score, mistakes, habits and whether each lane's stated plan matches what its bot does. There is no winner: the page opens with where each lane fits (command, execution, or reports kept out of review). The market is paper trading only: no broker, no real money, and no market data in this repository. Commands that call a model ask first.
+
+```
+uv run trefoil --project first-project arena games
+uv run trefoil --project first-project arena write --game duel --lane claude
+uv run trefoil --project first-project arena play --game duel
+uv run trefoil --project first-project arena report --game duel
+```
+
+It measures reasoning and code written from a specification, not long coding tasks. Read [the arena guide](docs/ARENA.md) first: it covers the by-hand route for tools without a headless CLI, the revision rounds and the limits of the bot sandbox.

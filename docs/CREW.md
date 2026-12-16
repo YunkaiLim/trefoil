@@ -237,7 +237,7 @@ timeout_seconds = 600
 
 **Why section 5 does not see it.** Every written criterion can still read `met` (there is combat, there is a map, there is a story). What drifted is the look, and the look is only seen by looking.
 
-**References.** `trefoil entropy refs --add FILE ...` seals pictures (`.png`, `.jpg`, `.webp`, `.gif`, `.bmp`) or clips (`.mp4`, `.webm`, `.mov`, `.mkv`) for the newest sealed words, or for `--seal ID`. Taken only at an interactive terminal, since they are the owner's. A sealed reference is its path and the SHA-256 of its content in `.trefoil/references.jsonl`, tied to the seal of his words; the set has its own fingerprint. The file itself stays where it is (P31). A file that changed or is gone is no longer his reference: `trefoil entropy refs` says so and no look is taken until he seals again (`--replace`). `--clear` removes the references of a request; a request without references has no look check. At most 20 per request.
+**References.** `trefoil entropy refs --add FILE ...` seals pictures (`.png`, `.jpg`, `.webp`, `.gif`, `.bmp`) or clips (`.mp4`, `.webm`, `.mov`, `.mkv`) for the newest sealed words, or for `--seal ID`. Taken only at an interactive terminal, since they are the owner's. A sealed reference is its path and the SHA-256 of its content in `.trefoil/references.jsonl`, tied to the seal of his words; the set has its own fingerprint. The file itself stays where it is (P40). A file that changed or is gone is no longer his reference: `trefoil entropy refs` says so and no look is taken until he seals again (`--replace`). `--clear` removes the references of a request; a request without references has no look check. At most 20 per request.
 
 **Shots.** The present state of the work, as pictures or clips: the newest `max_shots` files under `[entropy.look] shots` (globs from the project root, `shots/*` by default). `capture` is an optional command of the owner's that makes them (it starts the build and takes screenshots, for example); Trefoil starts it in the project root and waits for it, and only when `trefoil entropy look-judge` is run.
 
@@ -261,7 +261,7 @@ With `check = "hold"` the governor holds **every** new release whose brief carri
 
 The hold lifts when a later counted look is back above the line, or when the owner has looked himself: `trefoil entropy look-ok` (at an interactive terminal). After his ok the look he accepted is the baseline: he is asked again only if it falls further. `trefoil entropy look-off` records the opposite and holds until a later look by another lane is back above the line. The phone page lists requests whose look is off.
 
-**When a look is due.** The governor counts the tasks finished under the request since anybody looked; from `due_after` (3) it warns on each release that a look is due. It does not run the look itself (P31).
+**When a look is due.** The governor counts the tasks finished under the request since anybody looked; from `due_after` (3) it warns on each release that a look is due. It does not run the look itself (P40).
 
 **The line is fitted.** It starts at `hold_below` and is then fitted to the owner's own `look-ok` and `look-off` verdicts on builds that had been scored, with the same rule and costs as the words threshold in section 5 (`min_labels`, `ask_cost`, `miss_cost`), kept between 0.2 and 0.8.
 
@@ -285,4 +285,4 @@ capture = []              # optional: the owner's command that makes the shots
 capture_timeout_seconds = 300
 ```
 
-**Not built.** Trefoil takes no screenshot and compares no pixels itself: the capture command and the model that looks are the owner's. It does not check that the looking lane is from another vendor than the working lane, only that it is another lane. The governor does not start a look at a checkpoint by itself, and references are not copied into the state folder (both P31). Clips are passed as files; whether the looking model can open them is not checked.
+**Not built.** Trefoil takes no screenshot and compares no pixels itself: the capture command and the model that looks are the owner's. It does not check that the looking lane is from another vendor than the working lane, only that it is another lane. The governor does not start a look at a checkpoint by itself, and references are not copied into the state folder (both P40). Clips are passed as files; whether the looking model can open them is not checked.

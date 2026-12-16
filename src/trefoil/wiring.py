@@ -283,7 +283,7 @@ def entropy_checks(config: Config, profile: TaskProfile, gate: entropy.Gate | No
 
 def look_checks(profile: TaskProfile, gate: lookcheck.LookGate | None, problem: str = "") -> list[tuple[str, str]]:
     """The look of the work against the references the owner sealed with his words (CREW.md
-    section 6, D57), at every new release under that request. A look another lane scored under
+    section 6, D73), at every new release under that request. A look another lane scored under
     the line, or one that fell far from its best, holds the release and names what looks off;
     a look nobody compared for a while is said to be due. ``[entropy.look] check``: hold | note | off."""
     if gate is None:

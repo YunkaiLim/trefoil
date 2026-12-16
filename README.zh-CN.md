@@ -2,6 +2,10 @@
 
 [English](README.md)
 
+> **5道测试是面试题，量化积分是培训，工作责任是员工制。**
+>
+> 这是项目主人定的总纲（原话）。之所以站得住：每条 lane 拿到的都是主人的原始指令，任何一条 lane 都可以举报别的 lane 越权或出错，积分账本把被举报的、被细化的、被补上的遗漏都记成可以量化的单位。详见[竞技场说明](docs/ARENA.md)和[需求文档](docs/REQUIREMENTS.md)（英文）。
+
 Trefoil 在一台电脑上为多个 AI 编程命令行工具排队执行 Markdown 任务。本地 worker 先检查资源上限，每个任务只交给一条 lane 运行，并把各项独立证据检查的结果记录到 SQLite。项目还包含交接包（handoff packet）、项目地图、规则文件检查器、对话记录挖掘、MCP 工具，以及基于模拟的 canary 测试。
 
 **当前状态**：队列和命令行已在 Windows 上用本地测试 adapter 跑通。各厂商 CLI 的真实参数、权限设置和用量上报，仍需对照你安装的版本逐一核实。已测试的路径和尚未解决的问题见[交接文档](docs/STATUS.md)（英文）。
@@ -123,3 +127,16 @@ check_guards = true
 ```
 
 运行 `uv run trefoil --project first-project hygiene check`，得到一份报告和建议的修改 diff。开启 check_guards 后，守卫或 hook 说明里引用的本地文件如果不存在，会得到“规则未被执行”（unenforced-rule）的警告。这只检查文件是否存在，无法确认已安装的 hook 是否真的在运行。
+
+## 看每条 lane 怎么玩游戏
+
+竞技场（arena）是五个小游戏：卡牌对决、三人宠物混战、守规则的十层空楼、迷宫撤离，还有纸面股票市场（单人版，以及三个账户同场、带庄家位的版本）。每条 lane 读完规则后，在大小上限内写一个 Python 小算法；之后算法在固定种子上互相对战，不再调用模型，报告会给出得分、失误、打法习惯，以及每条 lane 说的打法和它的算法实际做的是否一致。这些测试没有赢家：页面开头给的是每条 lane 适合的位置（指挥、执行，或者只写汇报、不做审核）。股票市场只是纸面模拟：不连券商、不碰真钱，仓库里也不放任何行情数据。会调用模型的命令都会先问一句。
+
+```
+uv run trefoil --project first-project arena games
+uv run trefoil --project first-project arena write --game duel --lane claude
+uv run trefoil --project first-project arena play --game duel
+uv run trefoil --project first-project arena report --game duel
+```
+
+它测的是推理和按规格写代码，不是长时间的编码任务。请先读[竞技场说明](docs/ARENA.md)：里面有给没有无界面 CLI 的工具用的手动路线、改算法的轮次，以及算法沙箱的限制。

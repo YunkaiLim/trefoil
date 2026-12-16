@@ -1,5 +1,5 @@
 """The look of the work against the owner's sealed references (REQUIREMENTS "v1.2 owner
-requirements" 5, the addition of 2026-12-16; CREW.md section 6, D57), and reports about a
+requirements" 5, the addition of 2026-12-16; CREW.md section 6, D73), and reports about a
 reviewer. Synthetic picture files, a fake queue, a fake judge; nothing real is looked at."""
 
 import json
