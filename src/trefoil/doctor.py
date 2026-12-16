@@ -58,6 +58,8 @@ class DoctorReport:
     governed_groups: tuple[str, ...] = ()  # [governor.groups]; empty: the governor section is left out
     started_without_release: tuple[Unreleased, ...] = ()  # governed tasks the queue started past the governor
     governor_error: str = ""  # why the external queue could not be read
+    governed_counts: Mapping[str, int] = field(default_factory=dict)  # status -> tasks in the governed groups
+    antigravity_lane: bool = False  # a lane already runs Antigravity (`agy` in its command)
 
     def to_dict(self) -> dict[str, Any]:
         reading = self.hardware
@@ -106,6 +108,7 @@ class DoctorReport:
                 "groups": list(self.governed_groups),
                 "started_without_release": [item.to_dict() for item in self.started_without_release],
                 "error": self.governor_error,
+                "external_queue": dict(self.governed_counts),
             },
         }
 
@@ -128,8 +131,15 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
         command = getattr(adapter, "command", ()) or (lane.adapter,)
         clis.append(CliStatus(lane=name, adapter=lane.adapter, command=command[0], path=adapter.find() if adapter else None))
 
-    if not any(cli.command == "agy" for cli in clis):
+    antigravity_lane = any(_runs_agy(lane.command or getattr(adapters.get(name), "command", ()) or (lane.adapter,))
+                           for name, lane in config.lanes.items())
+    if not antigravity_lane:
         clis.append(CliStatus("agy", "gemini", "agy", shutil.which("agy")))
+    governed_counts: dict[str, int] = {}
+    if governed and not governed.error:
+        for task in governed.tasks:
+            if task.group in governed.groups:
+                governed_counts[task.status] = governed_counts.get(task.status, 0) + 1
     counts: dict[str, int] = {}
     state_error = ""
     if queue is not None and config.db_path.exists():
@@ -160,7 +170,18 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
         started_without_release=(started_without_release(governed.records, governed.tasks, governed.groups)
                                  if governed and not governed.error else ()),
         governor_error=governed.error if governed else "",
+        governed_counts=governed_counts,
+        antigravity_lane=antigravity_lane,
     )
+
+
+def _runs_agy(command: Sequence[str]) -> bool:
+    """True when a lane command runs Antigravity: ``agy`` itself or through a wrapper such as ``wsl -e agy``."""
+    for part in command:
+        name = str(part).replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if name in ("agy", "agy.exe"):
+            return True
+    return False
 
 
 def render(report: DoctorReport) -> str:
@@ -217,13 +238,22 @@ def render(report: DoctorReport) -> str:
             lines.extend(f"    - {item.describe()}" for item in report.started_without_release)
         else:
             lines.append("  started without release: none")
-    lines.extend(["", "Optional Antigravity lane (unverified flags, check your installed CLI)",
-                  "[lanes.agy]", 'adapter = "gemini"', 'command = ["agy"]', ""])
+        if report.governed_counts:
+            summary = ", ".join(f"{count} {state}" for state, count in sorted(report.governed_counts.items()))
+            lines.append(f"  external queue, governed groups: {summary}")
+        elif not report.governor_error:
+            lines.append("  external queue, governed groups: no tasks")
+    if not report.antigravity_lane:
+        lines.extend(["", "Optional Antigravity lane (unverified flags, check your installed CLI)",
+                      "[lanes.agy]", 'adapter = "gemini"', 'command = ["agy"]'])
+    lines.append("")
+    # Trefoil's own job queue (`trefoil run`). With a governor, say so: the external queue is counted above.
+    label = "Own jobs:" if report.governed_groups else "Queue:   "
     if report.state_error:
         lines.append(f"State:    could not read the queue: {report.state_error}")
     elif report.queue_counts:
         summary = ", ".join(f"{count} {state}" for state, count in sorted(report.queue_counts.items()))
-        lines.append(f"Queue:    {summary}")
+        lines.append(f"{label} {summary}")
     else:
-        lines.append("Queue:    empty")
+        lines.append(f"{label} empty" + (" (Trefoil's own queue, `trefoil run`)" if report.governed_groups else ""))
     return "\n".join(lines)

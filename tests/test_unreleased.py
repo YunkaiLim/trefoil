@@ -203,6 +203,20 @@ def test_doctor_flags_them_and_says_none_when_there_is_none(root):
     assert {call[0] for call in cli.pueue.calls} == {"status"}  # doctor only reads
 
 
+def test_doctor_counts_the_external_queue_and_labels_its_own_jobs_apart(root):
+    (root / "trefoil.toml").write_text(CONFIG, encoding="utf-8")
+    cli = Cli(root)
+    code, out, _ = cli("doctor")
+    assert code == EXIT_OK and "external queue, governed groups: no tasks" in out
+    assert "Own jobs: empty (Trefoil's own queue, `trefoil run`)" in out and "Queue:    empty" not in out
+    cli.pueue.add(7, "Running", started=cli.clock() - timedelta(minutes=5))
+    cli.pueue.add(8, "Stashed")
+    cli.pueue.add(9, "Stashed")
+    code, out, _ = cli("doctor")
+    assert "external queue, governed groups: 1 Running, 2 Stashed" in out
+    assert json.loads(cli("doctor", "--json")[1])["governor"]["external_queue"] == {"Running": 1, "Stashed": 2}
+
+
 def test_doctor_without_governed_groups_never_calls_the_queue_and_survives_a_dead_one(root):
     (root / "trefoil.toml").write_text("[lanes.codex]\n", encoding="utf-8")
     cli = Cli(root)

@@ -451,7 +451,7 @@ A resumed paused task was released before it was paused, so it is not named. A r
 |---|---|
 | `gov run` | one tick note per task, once: `task 7 (label) in group agents (lane codex) started at ... without a governor release: <why>`, and one `event: unreleased` line in the decision log (`task, group, lane, start, why, label`). A restarted governor reads the log and does not repeat it. |
 | `trefoil gov agreement` | a "Started without release" section listing the same tasks. It is not part of the agreement percentage or the verdict. |
-| `trefoil doctor` | under "Governor": `started without release: none`, or a WARNING with the list. Without governed groups the section is absent; when the external queue cannot be read, it says so. |
+| `trefoil doctor` | under "Governor": `started without release: none`, or a WARNING with the list, then `external queue, governed groups:` with the task count per status. Trefoil's own job queue is shown apart as `Own jobs:`. Without governed groups the section is absent; when the external queue cannot be read, it says so. The optional Antigravity lane hint is left out when a lane's command already runs `agy`. |
 
 `<why>` is one of: the governor never saw the task waiting (added without `--stashed`); a delayed add that the queue enqueued by itself; or the last reasons the governor held or skipped it for, when it had said no and the task started anyway.
 

@@ -272,6 +272,15 @@ def test_doctor_finds_agy_despite_bad_config(cli, root, monkeypatch):
     assert "[lanes.agy]" in out and "unverified flags" in out
 
 
+def test_doctor_leaves_out_the_antigravity_hint_when_a_lane_already_runs_it(root):
+    for command in ('["agy"]', '["wsl", "-e", "agy"]', '["C:/tools/agy.exe"]'):
+        (root / "trefoil.toml").write_text(f'[lanes.gemini]\ncommand = {command}\n', encoding="utf-8")
+        code, out, _ = Cli(root)("doctor")
+        assert code == EXIT_OK and "[lanes.agy]" not in out and "Optional Antigravity lane" not in out, command
+    (root / "trefoil.toml").write_text('[lanes.gemini]\ncommand = ["agyx"]\n', encoding="utf-8")
+    assert "Optional Antigravity lane" in Cli(root)("doctor")[1]
+
+
 def test_readme_offline_example(root):
     from pathlib import Path
     text = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
