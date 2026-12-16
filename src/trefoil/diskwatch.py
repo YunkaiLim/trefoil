@@ -1,5 +1,5 @@
 """Who is using the disk: the size of each running task's folder over time, and free
-space per drive (GOVERNOR.md 8.14).
+space per drive (GOVERNOR.md 3.2).
 
 Everything here only reads. A folder is measured with a bounded walk (at most
 ``entries`` directory entries, links not followed); a walk that hit the bound is marked

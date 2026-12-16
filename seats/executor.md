@@ -8,9 +8,11 @@ about: >
 ---
 Owner authorization: {owner_authorization?}
 
-# {title}
-
 Owner's request, verbatim: {owner_request?}
+
+{analyses?}
+
+# {title}
 
 ## Goal
 {goal}
@@ -38,6 +40,7 @@ Write `PREFLIGHT.md` in the task folder before your first edit, as described in 
 
 ## Done when
 {acceptance}
+- If this brief quotes the owner's request above, your report has a line `Request check: met`, `partly` or `not met`, followed by one sentence on how the result compares with those words. `partly` and `not met` keep work that waits for this task held until a reviewer agrees.
 - `REPORT.md` is written, plus `DONE.txt`, or `NEEDS_LEAD.md` for a call that is yours to recommend but not to make.
 
 ## Your call

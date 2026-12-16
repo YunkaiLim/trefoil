@@ -112,6 +112,48 @@ These come from the project owner after running Trefoil next to a busy productio
 8. **Governor mode.** Trefoil can govern an existing external queue (pueue first) without owning its processes: it only releases tasks and keeps a decision log. A shadow mode logs decisions without acting.
 9. **Seats.** Commander, executor and writer seats map to lanes in config. Each seat has a brief template; briefs are linted before submit; the executor writes a preflight note before it starts; a seat that will not do a task says so plainly.
 
+## v1.2 owner requirements: storage, channel, scores, feedback, entropy
+
+These come from the project owner on 2026-12-15 (UTC). His words come first, unchanged, in the language he wrote them in; the English under them is the reading the code follows. Where the two differ, his words are right and the reading is wrong. Design: `CREW.md`.
+
+> ok，接下来还需要你帮我在增加几个需求和代码工呢个部分。
+> 1.我需要在里面增加释放储存的部分。举一个例子：当第一版执行后被我拒绝，第二版我满意后，就可以删掉第一版的，避免占储存。
+> 2.增加一个AI沟通频道以及手机端显示功能，让每一个ai在忙，进度，可互相监督可视化。
+> 3.增加积分制。每一代模型或ai执行任务以及本职工作，正确率以及有效消耗率记录下来为什么有效，评分标准为token转化有效率，消耗token量，任务目标飘移，诚实度，后端，前端，指挥准确度，需求开发，创意，情感陪伴等等的评分算法（算法不可以死板，而是要真正在生产环境中做出数据才能激励）
+> 4.反馈机制，当有模型在自己的工作内大失误，其他模型可以主动回报并记录在内，并量化出来有效判断以及错误判断，来协助纠正并减少没必要的提问用户需求来推进。
+> 5.熵数算法，当任务目标和需求出现偏移或不一致的时候，就是上下文内用户的需求已经被压缩到近乎没有了，这个时候需要用户透过互动或检测回去目标和现在成果看是否一致再来制作，这能保证任务执行时候的熵数是合理的。
+
+Two later messages from the owner the same day, on items 3 to 5:
+
+> 计算熵数是在计算我的初始指令在任务执行期间被减弱的部分
+
+> 这也是为啥有第3和第4点就是给真实使用环境的
+
+The reading:
+
+1. **Release storage.** Work that is tried more than once leaves versions behind. Once the owner has rejected a version and is satisfied with a later one, the rejected version's files can be deleted so they stop taking disk space. The first-and-second version is his example, not the boundary: any number of rejected versions of the same work is covered.
+2. **An AI channel, shown on a phone.** One shared channel where every AI says what it is busy with and how far it is, and where the AIs can write to each other, so that each can see and check what the others are doing. The channel has a view that reads well on a phone.
+3. **A score system.** For every model generation and every AI, for the tasks it runs and for the work of its own seat, Trefoil records how often it was right and how much of what it consumed was effective, with the reason why a piece of work was effective. The scoring dimensions he names are token conversion efficiency, tokens consumed, drift from the task goal, honesty, backend, frontend, command accuracy, requirement development, creativity and emotional companionship; the list ends in "and so on", so it is open. The algorithm must not be rigid: a score has to come from data that real production runs produced, because only then does it motivate.
+4. **A feedback mechanism.** When a model makes a serious mistake inside its own work, the other models can report it on their own initiative. Reports are recorded, and Trefoil counts which reports proved to be valid judgments and which proved wrong. The record helps correct the work and lets it move on with fewer unnecessary questions to the owner.
+5. **An entropy number.** When the task goal and the requirements drift apart or disagree, the owner's requirement has been compressed to almost nothing inside the context. The number measures how much of his first instruction was weakened while the task ran. When it is too high, work goes on only after the owner has been brought back in through an interaction, or after the goal has been checked against the present result. This keeps the entropy of a running task reasonable. Items 3 and 4 exist so that this check works on data from real use.
+
+### Addition to item 5 and item 4, 2026-12-16
+
+The owner's words, unchanged:
+
+> 对，一旦ai工作期间用户初始观点已经偏了，就会拉回来，举一个例子：我要一个3A级别的游戏，ai坐着坐着就做成那种页游风，真人就需要干涉，然后文案位的看审核偷懒也能举报越权汇报。
+
+He was then asked whether the entropy check should also seal reference pictures or reference game clips that he approves next to his words at the start, take a few pictures of the present build at each checkpoint, and let a different model score how close they are to the references, pulling him back early with a list of what looks off once the score falls past the line. His answer:
+
+> 加进去
+
+The reading:
+
+- **The look drifts too, and words do not see it.** As soon as the work has moved away from what he first had in mind, he is pulled back in. His example: he asks for a AAA-level game and, while the AI works, it turns into the style of a cheap browser game; then a person has to step in. A check of text against his written criteria can pass every point and still miss this, so the look itself is compared. The game is his example, not the boundary: any work whose result is seen (a site, an interface, a picture, a clip) is covered.
+- **References are sealed with his words.** The pictures or clips he approves at the start are kept as his, like his words: what a later check compares against cannot be swapped quietly.
+- **At a checkpoint the present work is looked at by a different model,** which scores how close it is to the references and says what looks off. A fall past the line brings him back early, with that list.
+- **A reviewer who slacks can be reported.** The copy seat, when it sees that the reviewer waved something through without really checking, can report it, and the report goes past the reviewer, up to him. The copy seat is his example: any seat can. (`越权汇报` is read as "report over the reviewer's head"; if he meant something else by it, this reading is wrong and his words are right.)
+
 ## Technical direction
 - Python 3.11+, managed with `uv`; the official MCP Python SDK; `nvidia-ml-py` and `psutil` for hardware; SQLite for state; `pytest`.
 - Windows 11 with NVIDIA comes first. Keep OS- and GPU-specific code behind a small backend interface so contributors can add others.

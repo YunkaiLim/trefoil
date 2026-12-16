@@ -33,7 +33,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from trefoil import confignotes, debt, diskwatch, failures, planner, preflight, routing
+from trefoil import confignotes, crewhooks, debt, diskwatch, entropy, failures, lookcheck, ownerwords, planner, preflight, research, routing
 from trefoil.cards import done_paths
 from trefoil.config import Config
 from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
@@ -136,6 +136,10 @@ def guard_evaluator(
     seen_tasks: list[Any] = [None]  # the task list of the tick last remembered (one per tick)
     outcomes: list[tuple[routing.RouteOutcome, ...]] = [()]
     released: list[dict[str, HistoryEvent]] = [{}]  # task id -> its first release in this mode, for the streak
+    seals: list[tuple[ownerwords.Seal, ...]] = [()]  # the owner's sealed words, read once per tick (D49)
+    seal_problems: list[tuple[str, ...]] = [()]
+    drift: list[Any] = [None, ""]  # the entropy gate (CREW.md section 5), read once per tick, and why it could not be
+    look: list[Any] = [None, ""]  # the look gate (CREW.md section 6), the same way
 
     def remember(snapshot: GovernorSnapshot) -> None:
         """Keep what each governed task looked like, so its submission still counts after it finished."""
@@ -152,6 +156,16 @@ def guard_evaluator(
                     other.lane, other.effort or "", task_goal(item, other), _shown(config, other.folder))
         outcomes[0] = routing.load_history(config.state_dir).outcomes if policy.hard_limits else ()
         released[0] = _logged_releases(log_path, snapshot.mode) if streak_at == "release" else {}
+        if settings.owner_words != "off":
+            seals[0], seal_problems[0] = ownerwords.load_seals(config.state_dir)
+        try:
+            drift[0], drift[1] = crewhooks.entropy_gate(config), ""
+        except Exception as exc:  # noqa: BLE001 - a broken [entropy] table or ledger must not stop the governor
+            drift[0], drift[1] = entropy.Gate(), f"{type(exc).__name__}: {exc}"
+        try:
+            look[0], look[1] = crewhooks.look_gate(config), ""
+        except Exception as exc:  # noqa: BLE001 - nor must a broken [entropy.look] table or references ledger
+            look[0], look[1] = None, f"{type(exc).__name__}: {exc}"
 
     def info(other: ExternalTask) -> _Known:
         """What an earlier task looked like; a task finished before this governor started is
@@ -186,6 +200,10 @@ def guard_evaluator(
         if blocked is not None:
             name, reason = blocked
             hits.append(("refuse", f"hard-limit [{name or 'owner limit'}]: {reason}; it is not released in any lane (D39)"))
+        hits.extend(owner_words_checks(profile, settings.owner_words, seals[0], seal_problems[0]))
+        hits.extend(handoff_order_checks(task, profile, settings))
+        hits.extend(entropy_checks(config, profile, drift[0], drift[1]))
+        hits.extend(look_checks(profile, look[0], look[1]))
         for guard in guard_set.guards:
             if guard.name != STREAK_GUARD:
                 hits.extend(evaluate_guards(ctx, [guard]))
@@ -198,6 +216,81 @@ def guard_evaluator(
         return hits
 
     return evaluate
+
+
+def owner_words_checks(
+    profile: TaskProfile,
+    mode: str,
+    seals: Sequence[ownerwords.Seal],
+    problems: Sequence[str] = (),
+) -> list[tuple[str, str]]:
+    """The owner's words in the brief against the seals (D49), for every new release.
+    ``hold`` (the default) holds a brief whose verbatim line was changed, names words the
+    owner never sealed or lost its verbatim line; ``note`` only warns; ``off`` skips it."""
+    if mode == "off" or not profile.brief:
+        return []
+    found = ownerwords.check(profile.brief, profile.card, seals)
+    if not found.problem:
+        return []
+    where = f" (in {profile.brief_file})" if profile.brief_file else ""
+    reason = f"owner-words [{found.status}]: {found.reason}{where}"
+    if problems:
+        reason += f"; seal store: {problems[0]}"
+    if mode == "hold":
+        return [("hold", f"{reason}; it is held until the brief carries the owner's words unchanged "
+                         f"([governor] owner_words = \"hold\")")]
+    return [("warn", reason)]
+
+
+def handoff_order_checks(task: ExternalTask, profile: TaskProfile, settings: GovernorSettings) -> list[tuple[str, str]]:
+    """The layout of a brief that carries the owner's words, at every new release (D51): the
+    owner's words come first, and right after them each ``[governor] analysis_from`` lane's
+    ``## Analysis from <lane>`` section (its judgment, analysis and breakdown), so every lane
+    that receives the brief starts from the same words and the same breakdown. A seat in
+    ``analysis_exempt_seats`` (the commander, by default) writes that analysis, and a
+    research task (``-rs``) only reads, so neither needs the sections yet."""
+    mode = settings.handoff_order
+    if mode == "off" or not profile.brief:
+        return []
+    analysts: Sequence[str] = settings.analysis_from
+    if (profile.seat or "") in settings.analysis_exempt_seats or research.is_research_label(task.label):
+        analysts = ()
+    found = ownerwords.order(profile.brief, profile.card, analysts)
+    if not found.problem:
+        return []
+    where = f" (in {profile.brief_file})" if profile.brief_file else ""
+    reason = f"handoff-order [{found.status}]: {found.reason}{where}"
+    if mode == "hold":
+        return [("hold", f"{reason}; it is held until the brief is laid out that way ([governor] handoff_order = \"hold\")")]
+    return [("warn", reason)]
+
+
+def entropy_checks(config: Config, profile: TaskProfile, gate: entropy.Gate | None, problem: str = "") -> list[tuple[str, str]]:
+    """How much of the owner's request the brief still carries (CREW.md section 5, D56), at
+    every new release. A brief another lane marked as having lost the goal is held; a brief
+    whose own wording carries almost none of the request is held once that threshold rests
+    on production labels, and warned about before. ``[entropy] check``: hold | note | off."""
+    if gate is None or not profile.brief:
+        return []
+    found = entropy.release_check(profile.brief, profile.card, profile.folder, profile.lane or "", gate,
+                                  _shown(config, profile.folder) if profile.folder is not None else "")
+    if found is None:
+        return []
+    if problem:
+        return [(found[0], f"{found[1]}; [entropy] could not be read ({problem}), so its defaults were used")]
+    return [found]
+
+
+def look_checks(profile: TaskProfile, gate: lookcheck.LookGate | None, problem: str = "") -> list[tuple[str, str]]:
+    """The look of the work against the references the owner sealed with his words (CREW.md
+    section 6, D57), at every new release under that request. A look another lane scored under
+    the line, or one that fell far from its best, holds the release and names what looks off;
+    a look nobody compared for a while is said to be due. ``[entropy.look] check``: hold | note | off."""
+    if gate is None:
+        return [("warn", f"look check not read: [entropy.look] or its records could not be read ({problem})")] \
+            if problem and ownerwords.quoted_request(profile.brief or "") else []
+    found = lookcheck.release_check(profile.brief or "", gate)
+    return [found] if found is not None else []
 
 
 def guard_profile(
@@ -309,6 +402,37 @@ def card_id(config: Config, task: ExternalTask, profile: TaskProfile) -> str:
     if profile.folder is not None:
         return _shown(config, profile.folder)
     return task.label or f"task-{task.id}"
+
+
+REPORT_ONLY_FILES = ("PREFLIGHT.md", "DONE.txt", "EFFORT.txt", "EFFORT_REASON.txt", ownerwords.REQUEST_CHECK_FILE,
+                     NEEDS_LEAD_FILE, entropy.CHECK_FILE, entropy.REQUEST_FILE, lookcheck.REQUEST_FILE)  # a seat may write these and still have done no work
+
+
+def changed_files(folder: Path | None, since: float, settings: GovernorSettings, limit: int = LISTING_LIMIT) -> list[str]:
+    """Files in the task folder changed at or after ``since`` (a timestamp), other than the
+    answer files and the report-only files; at most ``limit`` are looked at. Without a folder
+    nothing can be ruled out, so the folder's absence counts as one change."""
+    if folder is None or not folder.is_dir():
+        return ["(no task folder to check)"]
+    skip = {*settings.answer_files, *REPORT_ONLY_FILES}
+    found: list[str] = []
+    seen = 0
+    for path in sorted(folder.rglob("*")):
+        seen += 1
+        if seen > limit:
+            found.append(f"(more than {limit} entries; not all checked)")
+            break
+        relative = path.relative_to(folder)
+        if any(part in _SKIP_DIRS for part in relative.parts) or not path.is_file():
+            continue
+        if len(relative.parts) == 1 and relative.name in skip:
+            continue
+        try:
+            if path.stat().st_mtime >= since:
+                found.append(relative.as_posix())
+        except OSError:
+            continue
+    return found
 
 
 def folder_listing(folder: Path, limit: int = LISTING_LIMIT, depth: int = LISTING_DEPTH) -> tuple[str, ...]:
@@ -599,14 +723,26 @@ class FinishedTasks:
         handling = failure.handling
         outcome = Outcome(task.id, FINISHED if failure.kind == failures.OK else FAILED, lane, failure.kind,
                           handling.action, failure.evidence)
+        passed = failure.kind == failures.OK
+        if passed:
+            off = self.screen(task, profile, answer, notes)
+            if off:
+                outcome = replace(outcome, decision=FAILED, failure_class="off-request", handling="hold-dependents",
+                                  evidence=off[:240], off_request=off[:240])
+                notes.append("the result does not meet the owner's request, so tasks that wait for it stay held "
+                             "until a reviewer's REQUEST_CHECK.md says \"Request check: met\"")
+                passed = False
         category = _text(profile.card.get("category")) or _text(profile.card.get("task_type")) or "general"
         card = self.card_id(task, profile)
         shadow = mode == SHADOW
         if lane and failure.kind in ROUTED_KINDS and not shadow:
             try:
+                ended, model = task.end or now, _text(profile.card.get("model"))
                 routing.record_outcome(self.config.state_dir, routing.outcome_from_run(
-                    lane, category, failure.kind == failures.OK, answer, at=task.end or now, card=card,
-                    model=_text(profile.card.get("model"))))
+                    lane, category, True, answer, at=ended, card=card, model=model) if passed else
+                    routing.RouteOutcome(ended, lane, category, "failed", card, model, "", outcome.evidence)
+                    if outcome.off_request else routing.outcome_from_run(
+                    lane, category, False, answer, at=ended, card=card, model=model))
             except (OSError, ValueError) as exc:
                 notes.append(f"cannot record the routing outcome: {exc}")
         elif lane and failure.kind in ROUTED_KINDS:
@@ -621,8 +757,14 @@ class FinishedTasks:
                 outcome = replace(outcome, hold_lane_until=until)
             else:  # noticed after the window it ran out in had already reset
                 notes.append(f"lane {lane} ran out of quota at {to_iso(ended)}; its hold ended at {to_iso(until)}{hint}")
-        elif kind in ("declined", "punted") and lane:
-            notes.append(self.reroute(task, profile, category, card))
+        elif kind in ("declined", "punted") or (kind == "limit" and "limit" in self.policy.reroute_on):
+            if kind == "limit":
+                notes.append(_NEXT_STEP["limit"])
+            if lane:
+                note, target = self.reroute(task, profile, category, card, kind=kind, answer=answer)
+                notes.append(note)
+                if target:
+                    outcome = replace(outcome, reroute_lane=target)
         elif kind == "unknown" and shadow:
             notes.append("shadow mode: the unclassified failure is not counted for a guard proposal")
         elif kind == "unknown":
@@ -635,21 +777,101 @@ class FinishedTasks:
                              else "unclassified failure counted; a guard proposal is written when it repeats")
         elif kind != failures.OK:
             notes.append(_NEXT_STEP.get(kind, handling.note))
+        if not shadow:  # the v1.2 records: versions, channel, scores, feedback, entropy (CREW.md)
+            notes.extend(crewhooks.finished(self.config, task, profile, outcome, answer, now))
         return replace(outcome, notes=tuple(notes))
 
-    def reroute(self, task: ExternalTask, profile: TaskProfile, category: str, card_id: str) -> str:
-        """A suggestion, never an automatic resubmission: the owner or the commander sends
-        the same brief, with the same hard limits, to the suggested lane."""
+    def screen(self, task: ExternalTask, profile: TaskProfile, answer: str, notes: list[str]) -> str:
+        """Why a clean run's result does not meet the owner's request (D49), or ``""``.
+
+        Only a brief that carries the owner's request is screened. A fresh
+        ``REQUEST_CHECK.md`` (another seat's review) wins over the seat's own
+        ``Request check:`` line. ``[governor] request_screen``: ``hold`` (the default) fails
+        ``partly`` and ``not met``; ``strict`` also fails a result with no verdict; ``note``
+        only notes the verdict; ``off`` skips it."""
+        mode = self.settings.request_screen
+        if mode == "off" or not profile.brief:
+            return ""
+        review = ""
+        if profile.folder is not None:
+            path = profile.folder / ownerwords.REQUEST_CHECK_FILE
+            try:
+                if task.start is None or path.stat().st_mtime >= task.start.timestamp():
+                    review = _read(path) or ""
+            except OSError:
+                review = ""
+        found = ownerwords.screen(profile.brief, profile.card, answer, review)
+        if found.verdict == "n/a":
+            return ""
+        said = f"Request check: {found.verdict}" + (f" ({found.reason})" if found.reason else "")
+        if found.verdict == "met":
+            notes.append(f"{said}, from {found.source}")
+            return ""
+        if found.verdict == "missing":
+            if mode == "strict":
+                return f"{found.reason} ([governor] request_screen = \"strict\")"
+            notes.append(f"not screened against the owner's request: {found.reason}")
+            return ""
+        if mode == "note":
+            notes.append(f"{said}, from {found.source}; not held ([governor] request_screen = \"note\")")
+            return ""
+        return f"{said}, from {found.source}"
+
+    def reroute(self, task: ExternalTask, profile: TaskProfile, category: str, card_id: str, *,
+                kind: str = "declined", answer: str = "") -> tuple[str, str]:
+        """``(note, lane)``. The candidates are the category's lanes and, with ``[routing]
+        reroute_scope = "all"`` (the default), every other enabled lane a governed group runs,
+        local models included (D51). With ``reroute = "suggest"`` a suggestion only: the owner
+        or the commander sends the same brief, with the same hard limits, to the suggested
+        lane, and ``lane`` is empty. With ``"copy"`` (the default, D50, D51) ``lane`` names the
+        lane the governor adds one stashed copy for, when the card may be copied: a result
+        in ``reroute_on``, not a ``rule-conflict`` decline (the brief needs the commander,
+        not another lane), fewer than ``max_reroutes`` copies of the card so far, and a run
+        that changed no file in the task folder (it declined before doing any work). The
+        finished task and anything running are never touched; the copy waits stashed for
+        the governor's admission checks, the owner's words included."""
         history = routing.load_history(self.config.state_dir)
         governed = set(self.settings.groups.values())  # a suggestion names a lane a governed group can run
-        candidates = tuple(lane for lane in routing.candidates_for(category, self.policy, self.config) if lane in governed)
+        preferred = list(routing.candidates_for(category, self.policy, self.config))
+        if self.policy.reroute_scope == "all":
+            # every model that can take the card, local ones included: the category's lanes first, in their
+            # order, then every other enabled lane a governed group runs (D51)
+            preferred += [name for name, lane in self.config.lanes.items() if lane.enabled]
+        candidates = tuple(lane for lane in dict.fromkeys(preferred)
+                           if lane in governed and lane != profile.lane)  # the lane that just declined is not asked again
         text = "\n".join([task_goal(task, profile), profile.brief])
         decision = routing.next_lane(category, history, candidates, self.policy, card=card_id, text=text)
-        if decision.refused:
-            return f"not rerouted: {decision.reason}"
-        if decision.lane is None:
-            return f"not rerouted: {decision.reason}"
-        return f"reroute suggestion: lane {decision.lane} ({decision.reason}); submit the same brief there"
+        if decision.refused or decision.lane is None:
+            return f"not rerouted: {decision.reason}", ""
+        suggestion = f"reroute suggestion: lane {decision.lane} ({decision.reason}); submit the same brief there"
+        if self.policy.reroute != "copy":
+            return suggestion, ""
+        why_not = self.copy_blocker(task, profile, kind, answer)
+        if why_not:
+            return f"{suggestion}; not copied: {why_not}", ""
+        return (f"reroute: lane {decision.lane} ({decision.reason}); one stashed copy of the same command and brief "
+                f"goes to it ([routing] reroute = \"copy\")", decision.lane)
+
+    def copy_blocker(self, task: ExternalTask, profile: TaskProfile, kind: str, answer: str) -> str:
+        """Why a declined card is only suggested for another lane, not copied there; ``""`` when it may be."""
+        if kind not in self.policy.reroute_on:
+            return f"{kind} is not in [routing] reroute_on"
+        stated = routing.parse_decline(answer)
+        if stated is not None and stated.decline_class == "rule-conflict":
+            return "the seat named a conflict between rules, which the commander settles in the brief"
+        depth = routing.reroute_depth(task.label or "")
+        if depth >= self.policy.max_reroutes:
+            return f"the card was rerouted {depth} time{'s' if depth != 1 else ''} already ([routing] max_reroutes)"
+        if not (task.command or task.original_command) or not task.path:
+            return "the queue shows no command or working directory to copy"
+        if task.start is None:
+            return "the queue shows no start time, so work done in the run cannot be ruled out"
+        changed = changed_files(profile.folder, task.start.timestamp(), self.settings)
+        if changed:
+            shown = ", ".join(changed[:3]) + (" ..." if len(changed) > 3 else "")
+            return (f"the run changed {len(changed)} file{'s' if len(changed) != 1 else ''} in the task folder ({shown}), "
+                    f"so a copy would start from half-done work; look first, then submit it by hand")
+        return ""
 
     def card_id(self, task: ExternalTask, profile: TaskProfile) -> str:
         """The task folder (stable across resubmissions), else the label, else the task id."""

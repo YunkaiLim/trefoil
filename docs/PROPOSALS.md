@@ -210,3 +210,40 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **What was done meanwhile.** `auto` exists and is opt-in; the default stays `nvml`, so nothing changes for a configuration that does not set it. `trefoil doctor` names the probe and why, and on macOS suggests `none` or `auto`.
 
 **Proposal.** Make `auto` the default. On Windows with NVIDIA it picks `nvidia-smi` instead of `nvml` (both read the same card); everywhere else it reads what is there or, on macOS, turns GPU checks into a note.
+
+## P26. Let scores take part in choosing the lane
+
+**Observed.** The scores of CREW.md section 3 are shown on the board and the phone page and change nothing. A model is not motivated by a number; what a score can change is which lane gets the next task of a kind.
+
+**Proposal.** An opt-in `[routing] prefer = "score"`: among the lanes a category already allows (and only those), order candidates by the score on the category's skill dimension, when at least two of them have enough data and their confidence intervals do not overlap. Keep the owner's listed order otherwise. Log the scores that decided next to the routing decision. Not built because it changes who does the work, which the owner has not asked for in words.
+
+## P27. Learn the dimension weights from the owner's own verdicts
+
+**Observed.** The overall score weights each dimension by the owner's setting (default 1) and by the amount of evidence. Which dimensions actually predict that the owner accepts a result is measurable once versions carry verdicts.
+
+**Proposal.** With enough accepted and rejected versions, fit the weights to those verdicts (a regularised logistic fit on per-task dimension evidence) and show them next to the configured ones; apply them only if the owner turns that on.
+
+## P28. Crew records over MCP, and the status line in the seat templates
+
+**Observed.** Lanes post to the channel, file feedback and record usage through the `trefoil` command. Agents that reach Trefoil over MCP have no tool for these. The seat templates do not yet ask a seat to post its status or to write `OUTPUTS.txt` and `USAGE.json`.
+
+**Proposal.** Add MCP tools `channel_post`, `feedback_report` and `score_usage` (never the owner's verdicts or ratings). Add one line per template once the open hardening PRs that also touch the templates are merged.
+
+
+## P29. Let the governor ask for a goal check by itself
+
+**Observed.** A brief the word count marks high, or cannot measure, needs another lane's marks. Today someone runs `trefoil entropy judge FOLDER`, or a lane answers `GOAL_CHECK_REQUEST.md`. The governor only reads the result.
+
+**Proposal.** When a brief is high or unmeasured and has no valid check, let the governor add one small checker task for a different lane (as it adds a reroute copy, D50), with a cap per day. It spends another lane's tokens without the owner asking each time, so it is his decision; it also needs the seat-template line for `GOAL_CHECK.md`.
+
+## P30. A meaning signal next to the word count
+
+**Observed.** The word count cannot compare a Chinese request with an English brief, and reads a faithful rewording as partial loss.
+
+**Proposal.** Allow an optional local embedding command under `[entropy.embed]` that returns one vector per text; use cosine similarity per criterion where it is configured, and keep the word count as the fallback. It adds a dependency the owner has to choose and a model that has to be on the machine.
+
+## P31. Let the governor take the look at checkpoints, and keep copies of the references
+
+**Observed.** The look check (D57) holds and warns, but someone has to run `trefoil entropy look-judge`, or a lane has to answer `LOOK_CHECK_REQUEST.md`. The governor says "look check due" after three finished tasks and does nothing more. References are kept as path and hash: if the owner moves or edits a file, the look check stops until he seals again.
+
+**Proposal.** (a) When a look is due, let the governor add one small task for the looking lane that runs the capture command and the look, with a cap per day, as P29 proposes for goal checks. It starts the owner's build and spends another lane's tokens without him asking each time, so it is his decision. (b) Optionally copy sealed references into `.trefoil/references/` under their hash, with a size limit, so a moved file does not stop the check. (c) Optionally require that the looking lane is from another vendor than the working lane, read from the two lanes' `adapter` in config.

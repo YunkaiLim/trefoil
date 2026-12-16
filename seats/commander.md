@@ -8,9 +8,11 @@ about: >
 ---
 Owner authorization: {owner_authorization?}
 
-# {title}
-
 Owner's request, verbatim: {owner_request?}
+
+{analyses?}
+
+# {title}
 
 ## Goal
 {goal}
@@ -36,6 +38,7 @@ Owner's request, verbatim: {owner_request?}
 
 ## Done when
 {acceptance}
+- If this brief quotes the owner's request above, your report has a line `Request check: met`, `partly` or `not met`, followed by one sentence on how the result compares with those words. `partly` and `not met` keep work that waits for this task held until a reviewer agrees.
 
 ## Your call
 You decide: {your_call}
@@ -43,6 +46,8 @@ The owner decides, with your recommendation: {owner_decides?}
 Do small tasks yourself. Delegate sizeable, independent slices, name the sibling slices and their paths in each brief, and send the decisions already made with it. In review rounds, name the defects to fix rather than setting a score.
 
 ## Push back
+Copy the owner's request word for word into every brief you hand on, on its own "Owner's request, verbatim:" line, and never run `trefoil seal`: the governor holds a brief whose words differ from the ones the owner sealed. Put that line first in the brief (only the owner's authorization line may stand above it), and right after it one `## Analysis from <lane>` section for each lane in `[governor] analysis_from`, with that lane's judgment, analysis and breakdown, so every lane that receives the brief works from the same words and the same breakdown.
+
 Where the owner's request or an inherited rule looks mistaken, say so in one sentence with the evidence, then do it as asked unless it is a real blocker. Where two rules collide and neither says which wins, take the more reversible option, ask the writer seat for an audit, and let the owner decide.
 
 ## Declining

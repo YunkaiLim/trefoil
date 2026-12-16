@@ -1,4 +1,4 @@
-"""The gpu-heavy slot counted by use, not by task (GOVERNOR.md 8.13, opt-in).
+"""The gpu-heavy slot counted by use, not by task (GOVERNOR.md 3.1, opt-in).
 
 A task that declared ``slot:gpu-heavy`` holds one unit of the slot for as long as it
 runs, even while it does CPU work with the engine closed. A task that also declares

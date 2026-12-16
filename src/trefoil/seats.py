@@ -51,6 +51,7 @@ import yaml
 
 from trefoil.cards import SEATS, TaskCard
 from trefoil.config import Config, ConfigError, load_extension_table
+from trefoil.ownerwords import ANALYSIS_HEADING, fingerprint
 
 __all__ = [
     "AUTHORIZATION_LABEL", "END_OF_TEMPLATE", "HARD_LIMITS_HEADING", "LIMITS_MARKER", "METADATA_FIELDS", "SEATS", "WRITER_KINDS",
@@ -435,7 +436,7 @@ def render(
     if template is None:
         template, _ = load_template(seat, settings)
     problems: list[str] = []
-    values = _normalize_fields(fields, problems)
+    values = _normalize_fields(_with_analyses(fields), problems)
 
     time_box = values.get("time_box_minutes")
     if time_box is not None:
@@ -489,6 +490,17 @@ def _settings(config: SeatsConfig | Config | None) -> SeatsConfig:
 def _check_seat(seat: str) -> None:
     if seat not in SEATS:
         raise SeatError([f"unknown seat {seat!r} (seats: {', '.join(SEATS)})"])
+
+
+def _with_analyses(fields: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``analyses`` may be a mapping of lane name to that lane's judgment, analysis and
+    breakdown; it becomes one ``## Analysis from <lane>`` section per lane, in the given order,
+    right after the owner's words (``ownerwords.order``)."""
+    if not isinstance(fields, Mapping) or not isinstance(fields.get("analyses"), Mapping):
+        return fields
+    parts = [f"{ANALYSIS_HEADING.format(lane=str(lane).strip())}\n{str(text or '').strip()}"
+             for lane, text in fields["analyses"].items() if str(lane).strip()]
+    return {**fields, "analyses": "\n\n".join(parts)}
 
 
 def _normalize_fields(fields: Mapping[str, Any], problems: list[str]) -> dict[str, Any]:
@@ -634,6 +646,8 @@ def _front_matter(seat: str, values: Mapping[str, Any], settings: SeatsConfig) -
             meta[key] = values[key]
     if values.get("owner_request") or values.get("origin"):
         meta["origin"] = values.get("origin") or "owner"
+    if _filled(values.get("owner_request")):
+        meta["owner_words"] = fingerprint(str(values["owner_request"]))  # checked at every release (D49)
     if _filled(values.get("siblings")):
         siblings = values["siblings"]
         meta["siblings"] = list(siblings) if isinstance(siblings, tuple) else siblings

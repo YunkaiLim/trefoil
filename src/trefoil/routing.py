@@ -16,6 +16,10 @@ Configuration::
 
     [routing]
     recent = 20                       # outcomes per lane and category that count
+    reroute = "copy"                  # the governor adds one stashed copy on the next lane (D50); "suggest" only names it
+    reroute_scope = "all"             # also lanes outside the category's list, local models included; or "category"
+    reroute_on = ["declined", "punted"]   # results that reroute; "limit" may be added
+    max_reroutes = 2                  # copies of one card, so a chain of declines ends
     [routing.categories]              # candidate lanes per category, in order of preference
     tooling = ["codex", "claude"]
 """
@@ -46,18 +50,25 @@ from trefoil.seats import (
 from trefoil.timeutil import from_iso, to_iso
 
 __all__ = [
-    "DECLINE_CLASSES", "DEFAULT_RECENT", "RESULTS", "ROUTING_LOG", "Classified", "Decline", "History", "LaneScore",
+    "DECLINE_CLASSES", "DEFAULT_MAX_REROUTES", "DEFAULT_RECENT", "DEFAULT_REROUTE_ON", "REROUTABLE", "REROUTE_MODES", "REROUTE_SCOPES",
+    "RESULTS", "ROUTING_LOG", "Classified", "Decline", "History", "LaneScore",
     "RouteDecision", "RouteOutcome", "Routed", "RoutingPolicy", "blocking_limit", "candidates_for", "classify_result",
     "inject_authorization", "load_history", "load_policy", "next_lane", "outcome_from_run", "parse_decline",
-    "policy_from_tables", "record_outcome", "route",
+    "policy_from_tables", "record_outcome", "reroute_depth", "reroute_label", "route",
 ]  # fmt: skip
 
 RESULTS = ("passed", "failed", "declined", "punted", "limit")
+REROUTE_MODES = ("suggest", "copy")
+REROUTE_SCOPES = ("all", "category")
+REROUTABLE = ("declined", "punted", "limit")
+DEFAULT_REROUTE_ON = ("declined", "punted")
+DEFAULT_MAX_REROUTES = 2
 NOT_AGAIN = ("declined", "punted", "limit")  # a lane that answered this card so is not asked again for it
 DECLINE_CLASSES = ("hard-limit", "fit", "capacity", "rule-conflict")
 ROUTING_LOG = "routing.jsonl"
 DEFAULT_RECENT = 20
 
+_REROUTED = re.compile(r"-rr(\d*)$")
 _DECLINE_LINE = re.compile(r"(?m)^\s*(?:\*\*)?DECLINED(?:\*\*)?\s*(?:\(\s*([^)]*?)\s*\))?\s*[:：]\s*(.+?)\s*$")
 _NOTHING = re.compile(r"(?i)^(?:none|nothing|n/?a|-)\.?$")
 _CLASS_WORDS = {
@@ -75,6 +86,10 @@ class RoutingPolicy:
     hard_limits: tuple[HardLimit, ...] = ()
     recent: int = DEFAULT_RECENT
     categories: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: MappingProxyType({}))
+    reroute: str = "copy"  # copy | suggest (D50, D51)
+    reroute_scope: str = "all"  # all: every enabled lane a governed group runs; category: the category's lanes only
+    reroute_on: tuple[str, ...] = DEFAULT_REROUTE_ON
+    max_reroutes: int = DEFAULT_MAX_REROUTES
 
 
 def policy_from_tables(
@@ -94,7 +109,7 @@ def policy_from_tables(
     if not isinstance(routing_table, Mapping):
         raise ConfigError([*problems, "[routing] must be a table"])
     for key in routing_table:
-        if key not in {"recent", "categories"}:
+        if key not in {"recent", "categories", "reroute", "reroute_scope", "reroute_on", "max_reroutes"}:
             problems.append(f"[routing] unknown key {key!r}")
     recent = routing_table.get("recent", DEFAULT_RECENT)
     if isinstance(recent, bool) or not isinstance(recent, int) or recent < 1:
@@ -120,9 +135,28 @@ def policy_from_tables(
         if unknown:
             problems.append(f"{where} names unknown lanes: {', '.join(unknown)}")
         categories[str(category)] = tuple(dict.fromkeys(names))
+    reroute = routing_table.get("reroute", "copy")
+    if reroute not in REROUTE_MODES:
+        problems.append(f"[routing] reroute must be one of: {', '.join(REROUTE_MODES)}")
+        reroute = "copy"
+    reroute_scope = routing_table.get("reroute_scope", "all")
+    if reroute_scope not in REROUTE_SCOPES:
+        problems.append(f"[routing] reroute_scope must be one of: {', '.join(REROUTE_SCOPES)}")
+        reroute_scope = "all"
+    reroute_on = routing_table.get("reroute_on", list(DEFAULT_REROUTE_ON))
+    if isinstance(reroute_on, str):
+        reroute_on = [reroute_on]
+    if not isinstance(reroute_on, list) or not all(item in REROUTABLE for item in reroute_on):
+        problems.append(f"[routing] reroute_on must be a list of: {', '.join(REROUTABLE)}")
+        reroute_on = list(DEFAULT_REROUTE_ON)
+    max_reroutes = routing_table.get("max_reroutes", DEFAULT_MAX_REROUTES)
+    if isinstance(max_reroutes, bool) or not isinstance(max_reroutes, int) or not 1 <= max_reroutes <= 10:
+        problems.append("[routing] max_reroutes must be a whole number from 1 to 10")
+        max_reroutes = DEFAULT_MAX_REROUTES
     if problems:
         raise ConfigError(problems)
-    return RoutingPolicy(hard_limits=limits, recent=recent, categories=MappingProxyType(categories))
+    return RoutingPolicy(hard_limits=limits, recent=recent, categories=MappingProxyType(categories),
+                         reroute=reroute, reroute_scope=reroute_scope, reroute_on=tuple(dict.fromkeys(reroute_on)), max_reroutes=max_reroutes)
 
 
 def load_policy(config: Config) -> RoutingPolicy:
@@ -418,6 +452,21 @@ def _without_limits_block(text: str, limits: Sequence[HardLimit] = ()) -> str:
     out = [line for index, line in enumerate(lines)
            if index not in dropped and line.strip().lower() not in own]
     return "\n".join(out)
+
+
+def reroute_depth(label: str) -> int:
+    """How many reroute copies a label stands for: ``job`` 0, ``job-rr`` 1, ``job-rr2`` 2."""
+    match = _REROUTED.search(label or "")
+    if match is None:
+        return 0
+    return int(match.group(1)) if match.group(1) else 1
+
+
+def reroute_label(label: str) -> str:
+    """The label of the next reroute copy: ``job`` -> ``job-rr``, ``job-rr`` -> ``job-rr2``."""
+    depth = reroute_depth(label)
+    base = _REROUTED.sub("", label) if depth else label
+    return f"{base}-rr" if depth == 0 else f"{base}-rr{depth + 1}"
 
 
 # -- routing a card ---------------------------------------------------------------------------------

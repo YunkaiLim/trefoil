@@ -108,7 +108,7 @@ class Lane:
     requeue_on_quota: bool = False
     fallback_lanes: tuple[str, ...] = ()
     scale: LaneScale | None = None  # [lanes.X.scale]: caps that follow free memory (trefoil.scale)
-    gpu_lock: str = ""  # the file a task of this lane keeps while it uses the GPU (governor mode, GOVERNOR.md 8.13)
+    gpu_lock: str = ""  # the file a task of this lane keeps while it uses the GPU (governor mode, GOVERNOR.md 3.1)
 
 
 @dataclass(frozen=True)
@@ -287,6 +287,7 @@ _EXTENSION_TABLES = {
     "hygiene", "map", "crystallizer", "canary",
     "governor", "resources", "effort", "guards", "seats", "policy", "routing", "report", "methods", "skills", "quick",
     "power",
+    "reclaim", "channel", "scoring", "feedback", "entropy",  # the v1.2 owner requirements (CREW.md)
 }
 
 
