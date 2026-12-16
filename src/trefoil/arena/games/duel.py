@@ -1,6 +1,6 @@
 """The card duel: two seats, two heroes each, a shared deck, hidden hands.
 
-A small original engine. The hero cards are adapted from the owner's feiyue-world card game
+A small original engine. The hero cards are adapted from the card battler of a game project
 (see ``duel_cards.py``); that game's own engine is not here and nothing claims this one plays
 the same. What matters for the arena: skills interact, hands are hidden, resources are
 tight, and a match is fast enough to play by the thousand."""
@@ -336,7 +336,7 @@ def _options(S: _State) -> list[Action]:
     if S.phase == "prep":
         ally = _ally(S, hero)
         if ally is not None and ally.hand and ally.once.get("lend") != S.round:
-            if ally.id == "feiyue":
+            if ally.id == "fei":
                 out += [_skill(ally.seat * 2 + ally.row, "gift", card=index) for index in range(len(ally.hand))]
             elif ally.id == "seraphina" and "shielded" not in hero.st:
                 out += [_skill(ally.seat * 2 + ally.row, "aegis", card=index) for index in range(len(ally.hand))]
@@ -599,7 +599,7 @@ def _hero_view(S: _State, index: int, seat: int) -> dict[str, Any]:
 
 class Duel(Game):
     name = "duel"
-    title = "Card duel (星律对决, adapted)"
+    title = "Card duel (adapted)"
     seats = 2
     token_cap = 1900  # the greedy baseline below measures 770 with trefoil.arena.limits.count_tokens
     max_decisions = 1500

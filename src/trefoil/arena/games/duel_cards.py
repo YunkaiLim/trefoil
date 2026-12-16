@@ -1,7 +1,7 @@
 """The data of the card duel: the shared deck and the twenty hero cards.
 
-The heroes are adapted from the card game of the owner's project feiyue-world
-("星穹学园·星律对决"). That game's own rules engine is not part of Trefoil;
+The heroes are adapted from a card battler in one of the owner's game projects (the source
+game). That game's own rules engine is not part of Trefoil;
 these are the same characters and skill ideas restated for the small engine in ``duel.py``,
 with numbers tuned there by simulation (docs/arena/DUEL.md has the table). Every number a
 skill uses lives in ``p`` and is printed into the rules text from there, so the rules and the
@@ -40,7 +40,7 @@ ROUND_CAP = 12
 OFFER = 3
 
 HEROES: dict[str, dict[str, Any]] = {
-    "feiyue": {
+    "fei": {
         "name": "绯月", "hp": 4,
         "p": {"gift_draw": 2, "hand_limit": 1},
         "text": "Gift (skill `gift`, your ally's prep, once per round): discard 1 card from 绯月's hand, "

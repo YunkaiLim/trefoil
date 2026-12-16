@@ -1,7 +1,7 @@
 """Pets, skills and arenas of the pet skirmish, as plain data.
 
 The ten pets, their elements, skill names and the element chart come from the pet battle of
-the owner's feiyue-world project (its region-one species table); the owner allowed them to be
+one of the owner's game projects (its region-one species table); the owner allowed them to be
 public.
 Numbers were re-tuned for a three-seat grid fight: docs/arena/SKIRMISH.md says what changed
 and shows the matchup tables the tuning was checked against."""
