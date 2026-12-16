@@ -4,7 +4,11 @@ Three limits come from the owner's rules for the main mode (docs/REQUIREMENTS.md
 a fixed interface (``choose(view)`` and a short list of modules, so no network and no files),
 and a clock and a memory limit on every move. The check and the child's short builtins keep
 an honest bot inside the rules. They are not a security boundary: a bot is code written by
-the owner's own agents on the owner's machine, and it is treated as careless, not hostile."""
+the owner's own agents on the owner's machine, and it is treated as careless, not hostile.
+
+The clock is wall time, kept here, on every OS. The memory limit is set by the child on itself
+(RLIMIT_AS) on Linux and macOS, and on Windows by a job object this side holds (winjob.py). A
+bot whose limit cannot be set is not run (D78)."""
 
 from __future__ import annotations
 
@@ -31,6 +35,19 @@ METHOD_NAMES = frozenset({
     "__contains__", "__getitem__", "__setitem__", "__call__", "__bool__", "__add__", "__sub__", "__mul__",
 })
 _CHILD = Path(__file__).with_name("_botproc.py")
+_WINDOWS = sys.platform == "win32"
+
+
+class MemoryLimitUnavailable(RuntimeError):
+    """A bot's process could not be given its memory limit, so the bot's code was not run. The
+    match must not be played (D78)."""
+
+
+def _new_job(memory_mb: int) -> Any:
+    """A job object with the bot's memory limit (Windows only). Raises ``OSError``."""
+    from trefoil.arena import winjob
+
+    return winjob.Job(memory_mb)
 
 
 def check_source(source: str, cap: int) -> tuple[Size, list[str]]:
@@ -76,14 +93,15 @@ def check_source(source: str, cap: int) -> tuple[Size, list[str]]:
 @dataclass(frozen=True)
 class Reply:
     action: Any = None
-    problem: str = ""  # "", "timeout", "crash", "dead", "bad answer" or "error: ..."
+    problem: str = ""  # "", "timeout", "crash", "memory", "dead", "bad answer" or "error: ..."
     ms: float = 0.0
 
 
 class BotProcess:
     """One bot in one process, for one match at a time. ``start`` before a match, ``ask`` for
-    each decision, ``close`` after. A bot that runs past its clock or dies is stopped (it is a
-    process this object started) and answers "dead" until the next ``start``."""
+    each decision, ``close`` after. A bot that runs past its clock, goes over its memory limit
+    ("memory") or dies is stopped (it is a process this object started) and answers "dead"
+    until the next ``start``."""
 
     def __init__(self, path: Path, *, move_ms: int = 250, load_ms: int = 5000, memory_mb: int = 256, python: str = ""):
         self.path = Path(path)
@@ -91,21 +109,41 @@ class BotProcess:
         self.load_ms = load_ms
         self.memory_mb = memory_mb
         self.python = python or sys.executable
-        self.memory_limited = False
+        self.memory_limited = False  # True once a started bot runs under its memory limit
         self._proc: subprocess.Popen[str] | None = None
+        self._job: Any = None  # Windows: the job object the process runs in
         self._lines: queue.Queue[str | None] = queue.Queue()
 
     def start(self, seed: int) -> str:
-        """Start the process and load the bot. Returns a problem, or "" when it is ready."""
+        """Start the process and load the bot. Returns a problem, or "" when it is ready.
+        Raises ``MemoryLimitUnavailable`` when the memory limit cannot be set; the bot's code
+        has not run then, and no process is left."""
         self.close()
-        command = [self.python, "-I", "-S", str(_CHILD), str(self.path), str(self.memory_mb), ",".join(ALLOWED_IMPORTS)]
+        self.memory_limited = False
+        job = None
+        if _WINDOWS:
+            try:
+                job = _new_job(self.memory_mb)
+            except OSError as exc:
+                raise self._unlimited(f"no job object: {exc}") from exc
+        child_mb = 0 if job is not None else self.memory_mb  # 0: the job holds the limit
+        command = [self.python, "-I", "-S", str(_CHILD), str(self.path), str(child_mb), ",".join(ALLOWED_IMPORTS)]
         try:
             proc = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                text=True, encoding="utf-8", bufsize=1,
+                text=True, encoding="utf-8", bufsize=1, creationflags=job.creationflags if job is not None else 0,
             )
         except OSError as exc:
+            if job is not None:
+                job.close()
             return f"crash: {exc}"
+        self._proc, self._job = proc, job
+        if job is not None:
+            try:
+                job.adopt(proc)  # into the job while suspended, then running
+            except OSError as exc:
+                self.close()
+                raise self._unlimited(f"the process could not be put in its job object: {exc}") from exc
         lines: queue.Queue[str | None] = queue.Queue()
 
         def pump() -> None:
@@ -122,10 +160,13 @@ class BotProcess:
         if problem:
             self.close()
             return problem
+        if "unlimited" in reply:  # the child could not set its own limit, and did not run the bot
+            self.close()
+            raise self._unlimited(" ".join(str(reply["unlimited"]).split())[:200])
         if not reply.get("ready"):
             self.close()
             return "bad answer"
-        self.memory_limited = bool(reply.get("memory_limited"))
+        self.memory_limited = True
         return ""
 
     def ask(self, view: Any) -> Reply:
@@ -138,6 +179,7 @@ class BotProcess:
 
     def close(self) -> None:
         proc, self._proc = self._proc, None
+        job, self._job = self._job, None
         if proc is None:
             return
         try:
@@ -146,6 +188,8 @@ class BotProcess:
             proc.wait(timeout=5)
         except (OSError, subprocess.TimeoutExpired):
             pass
+        if job is not None:
+            job.close()  # kills what is left in the job: the interpreter a launcher started, and its children
         for stream in (proc.stdin, proc.stdout):
             try:
                 if stream is not None:
@@ -171,15 +215,24 @@ class BotProcess:
             self.close()
             return {}, "timeout", float(limit_ms)
         ms = (time.perf_counter() - started) * 1000
-        if line is None:
+        if line is None:  # the process ended; on Windows the job says whether memory was the cause
+            problem = "memory" if self._job is not None and self._job.over_memory() else "crash"
             self.close()
-            return {}, "crash", ms
+            return {}, problem, ms
         try:
             reply = json.loads(line)
         except ValueError:
             return {}, "bad answer", ms
         if not isinstance(reply, dict):
             return {}, "bad answer", ms
+        if reply.get("over_memory"):
+            self.close()
+            return {}, "memory", ms
         if "error" in reply:
             return {}, "error: " + " ".join(str(reply["error"]).split())[:200], ms
         return reply, "", ms
+
+    def _unlimited(self, why: str) -> MemoryLimitUnavailable:
+        return MemoryLimitUnavailable(
+            f"a bot's process cannot be given its memory limit of {self.memory_mb} MB on this computer ({why}), "
+            "and a bot does not play without one")

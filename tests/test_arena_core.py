@@ -1,16 +1,20 @@
 """The arena's sandbox, referee and schedule: a toy game for the logic, then every real game once."""
 
 import copy
+import importlib.util
 import json
+import subprocess
+import sys
+import time
 from datetime import datetime, timezone
 
 import pytest
 
 from trefoil import ledger
-from trefoil.arena import games, referee, store
+from trefoil.arena import _botproc, games, referee, sandbox, store
 from trefoil.arena.game import Game, Probe, random_bot
-from trefoil.arena.players import BASELINE, BOT, Answer, BotPlayer, FunctionPlayer, Player
-from trefoil.arena.sandbox import BotProcess, check_source
+from trefoil.arena.players import BASELINE, BOT, Answer, BotPlayer, FunctionPlayer, Player, PlayerFailure
+from trefoil.arena.sandbox import BotProcess, MemoryLimitUnavailable, check_source
 
 SLOW = 8000  # a generous clock, so a busy CI machine does not turn a good bot into a timeout
 
@@ -182,16 +186,140 @@ def test_a_bot_that_raises_or_breaks_the_rules_is_an_error_not_a_crash(tmp_path)
         importing.close()
 
 
-def test_memory_limit_where_the_platform_has_one(tmp_path):
-    source = "def choose(view):\n    return len([0] * (400 * 1024 * 1024))\n"
-    process = BotProcess(write_bot(tmp_path, source), move_ms=SLOW, load_ms=SLOW, memory_mb=128)
+HOG = "def choose(view):\n    return len([0] * (400 * 1024 * 1024))\n"  # a 3.2 GB list on a 64-bit Python
+GROWER = "kept = []\ndef choose(view):\n    while True:\n        kept.append(' ' * 1048576)\n"  # and it keeps it
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="the job object is Windows only")
+
+
+def test_a_bot_over_its_memory_limit_is_stopped_on_every_platform(tmp_path):
+    process = BotProcess(write_bot(tmp_path, HOG), move_ms=SLOW, load_ms=SLOW, memory_mb=128)
     try:
-        assert process.start(1) == ""
-        if not process.memory_limited:
-            pytest.skip("this platform sets no memory limit for a bot process")
-        assert "MemoryError" in process.ask({"legal": [1]}).problem
+        assert process.start(1) == "" and process.memory_limited
+        assert process.ask({"legal": [1]}).problem == "memory"
+        assert process.ask({"legal": [1]}).problem == "dead"  # stopped, like a bot over its clock
     finally:
         process.close()
+
+
+@windows_only
+@pytest.mark.parametrize("source", [HOG, GROWER], ids=["one block", "step by step"])
+def test_on_windows_a_bot_over_its_memory_limit_is_stopped_and_counted_as_a_crash(tmp_path, source):
+    player = BotPlayer("hog@r0", write_bot(tmp_path, source), lane="hog", round_number=0, move_ms=SLOW,
+                       load_ms=SLOW, memory_mb=128)
+    out = referee.play(Toy(seats=1), [player], 1, record=True)  # the referee plays the match to its end
+    tally = out["seats"][0]
+    assert (tally["crashes"], tally["errors"], tally["timeouts"], tally["asked"]) == (1, 0, 0, 1)
+    assert tally["fallbacks"] == tally["decisions"] == out["decisions"] > 1  # never asked again that match
+    assert out["record"]["decisions"][0][0]["problem"] == "memory"
+
+
+@windows_only
+def test_on_windows_a_referee_slow_to_fill_the_job_still_gets_the_interpreter_into_it(tmp_path, monkeypatch):
+    # A virtual environment's python.exe is a launcher that starts the real interpreter at once. Put in
+    # the job after the start, that interpreter escaped the limit with 5 ms of delay; started suspended,
+    # nothing runs before it joins.
+    from trefoil.arena import winjob
+
+    adopt = winjob.Job.adopt
+    monkeypatch.setattr(winjob.Job, "adopt", lambda job, proc: (time.sleep(0.05), adopt(job, proc))[1])
+    process = BotProcess(write_bot(tmp_path, HOG), move_ms=SLOW, load_ms=SLOW, memory_mb=128)
+    try:
+        assert process.start(1) == ""
+        assert process.ask({"legal": [1]}).problem == "memory"
+    finally:
+        process.close()
+
+
+def _ended(pid, seconds=10):
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return True  # no such process any more
+    try:
+        return kernel32.WaitForSingleObject(ctypes.c_void_p(handle), int(seconds * 1000)) == 0
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+@windows_only
+def test_on_windows_the_bot_and_what_it_started_die_with_the_process_that_holds_the_job(tmp_path):
+    # A virtual environment's python.exe is a launcher, so each "python" below is two processes; the
+    # pids printed are the interpreters', the processes a job joined after the start would miss.
+    script = tmp_path / "holder.py"
+    script.write_text(
+        "import os, subprocess, sys\n"
+        "from trefoil.arena import winjob\n"
+        "job = winjob.Job(64)\n"
+        "sleeper = 'import os, time; print(os.getpid(), flush=True); time.sleep(60)'\n"
+        "inner = ('import os, subprocess, sys, time; c = subprocess.Popen([sys.executable, \"-c\", %r], '\n"
+        "         'stdout=subprocess.PIPE, text=True); print(os.getpid(), c.stdout.readline().strip(), flush=True); '\n"
+        "         'time.sleep(60)') % sleeper\n"
+        "bot = subprocess.Popen([sys.executable, '-c', inner], stdout=subprocess.PIPE, text=True,\n"
+        "                       creationflags=job.creationflags)\n"
+        "job.adopt(bot)\n"
+        "print(bot.pid, bot.stdout.readline().strip(), flush=True)\n"
+        "os._exit(0)  # no close(): the end of the process that holds the job closes it\n",
+        encoding="utf-8")
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+    pids = [int(pid) for pid in done.stdout.split()]
+    assert len(pids) == 3, done.stdout + done.stderr
+    assert all(_ended(pid) for pid in pids)
+
+
+class NoJob:
+    def __init__(self, memory_mb):
+        raise OSError("job objects are turned off here")
+
+
+class UnadoptableJob:
+    creationflags = 0
+    closed = 0
+
+    def __init__(self, memory_mb):
+        pass
+
+    def adopt(self, proc):
+        raise OSError("AssignProcessToJobObject failed")
+
+    def close(self):
+        UnadoptableJob.closed += 1
+
+
+@pytest.mark.parametrize("job, why", [(NoJob, "job objects are turned off"), (UnadoptableJob, "AssignProcess")])
+def test_a_bot_without_its_memory_limit_is_not_started_and_the_run_stops_unrecorded(tmp_path, monkeypatch, job, why):
+    monkeypatch.setattr(UnadoptableJob, "closed", 0)
+    monkeypatch.setattr(sandbox, "_WINDOWS", True)  # the Windows path, on any OS: the job is a stand-in
+    monkeypatch.setattr(sandbox, "_new_job", job)
+    bot = write_bot(tmp_path, GOOD_BOT)
+    process = BotProcess(bot, move_ms=SLOW, load_ms=SLOW)
+    with pytest.raises(MemoryLimitUnavailable, match=f"memory limit of 256 MB on this computer .*{why}"):
+        process.start(1)
+    assert process._proc is None and process._job is None and not process.memory_limited
+    assert UnadoptableJob.closed == (job is UnadoptableJob)  # a job that was made is closed again
+    with pytest.raises(PlayerFailure, match="memory limit"):
+        BotPlayer("x@r0", bot).begin(Toy(), 1, 0)
+    entrants = [referee.Entrant("x@r0", BOT, lambda: BotPlayer("x@r0", bot, lane="x", round_number=0), lane="x",
+                                round=0)]
+    summary = referee.tournament(Toy(seats=1), entrants, [1], state_dir=tmp_path, clock=clock)
+    assert summary.matches == 0 and "memory limit of 256 MB" in summary.abandoned
+    assert not store.matches_path(tmp_path).exists()
+
+
+def test_a_child_that_cannot_set_its_own_limit_says_why(monkeypatch):
+    monkeypatch.setitem(sys.modules, "resource", None)
+    assert _botproc._limit_memory(64) == "this Python has no resource module"
+
+
+@pytest.mark.skipif(importlib.util.find_spec("resource") is not None, reason="this Python can set RLIMIT_AS itself")
+def test_a_child_that_cannot_set_its_own_limit_never_runs_the_bot(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "_WINDOWS", False)  # leave the limit to the child, which has no way to set one here
+    process = BotProcess(write_bot(tmp_path, "while True:\n    pass\n" + GOOD_BOT), move_ms=SLOW, load_ms=SLOW)
+    with pytest.raises(MemoryLimitUnavailable, match="no resource module"):
+        process.start(1)  # an answer, not a timeout: the endless top level never ran
+    assert process._proc is None
 
 
 # --- the referee ---------------------------------------------------------------------------------

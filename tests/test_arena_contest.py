@@ -8,7 +8,7 @@ import pytest
 from trefoil import ledger
 from trefoil.adapters import FakeAdapter
 from trefoil.adapters.base import RunResult
-from trefoil.arena import contest, games, metrics, referee, site, store
+from trefoil.arena import contest, games, metrics, referee, sandbox, site, store
 from trefoil.arena.players import BOT, BotPlayer
 from trefoil.arena.store import ArenaSettings
 from trefoil.cli import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE, Services, main
@@ -17,7 +17,7 @@ from trefoil.hardware import FakeBackend
 from trefoil.hardware.fake import IDLE
 
 from conftest import Capture, ManualClock
-from test_arena_core import SLOW, Toy
+from test_arena_core import SLOW, NoJob, Toy
 
 TWO = "def choose(view):\n    return 0\n"
 ONE = "def choose(view):\n    return {'add': 1, 'why': 'slow and steady'}\n"
@@ -358,6 +358,17 @@ def test_play_with_only_baselines_asks_nothing_and_calls_no_lane(cli, root, monk
     assert all(not adapter.requests for adapter in cli.adapters.values())
     assert cli("arena", "play", "--game", "toy", "--seeds", "0")[0] == EXIT_USAGE
     assert cli("arena", "play", "--game", "nope")[0] == EXIT_USAGE
+
+
+def test_play_stops_and_says_why_when_a_bot_cannot_be_given_its_memory_limit(cli, root, monkeypatch):
+    assert cli("arena", "write", "--game", "toy", "--lane", "claude")[0] == EXIT_OK
+    monkeypatch.setattr(sandbox, "_WINDOWS", True)
+    monkeypatch.setattr(sandbox, "_new_job", NoJob)
+    code, out, err = cli("arena", "play", "--game", "toy")
+    assert code == EXIT_PROBLEMS and "the run stopped: a bot's process cannot be given its memory limit" in err
+    assert "job objects are turned off here" in err and "was not recorded" in err
+    rows, _ = ledger.read(store.matches_path(state_of(root)))
+    assert not any(seat["label"] == "claude@r0" for row in rows for seat in row["seats"])  # baselines alone at most
 
 
 def test_write_play_revise_report_and_site(cli, root):

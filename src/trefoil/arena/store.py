@@ -63,7 +63,7 @@ class ArenaSettings:
     seed: int = 1  # the first seed; fixed, so rounds and lanes meet the same matches
     move_ms: int = 250  # a bot's clock for one decision
     load_ms: int = 5000  # a bot's clock to start
-    memory_mb: int = 256  # a bot's memory limit, where the platform has one
+    memory_mb: int = 256  # a bot's memory limit; a bot that cannot be given it is not played (D78)
     write_timeout_seconds: int = 900  # one bot-writing call to a lane's CLI
     live_timeout_seconds: int = 300  # one live decision
     live_matches: int = 2

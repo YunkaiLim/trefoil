@@ -14,7 +14,7 @@ from typing import Any
 
 from trefoil.adapters.base import AgentAdapter, RunRequest
 from trefoil.arena.game import Bot, Game, View
-from trefoil.arena.sandbox import BotProcess
+from trefoil.arena.sandbox import BotProcess, MemoryLimitUnavailable
 from trefoil.canary.tasks import _last_json_object
 from trefoil.gitutil import git
 from trefoil.ledger import text
@@ -25,8 +25,9 @@ LIVE = "live"
 
 
 class PlayerFailure(Exception):
-    """A live call could not be made (no quota, a CLI error). The match says nothing about
-    the model, so it is abandoned and never recorded."""
+    """A live call could not be made (no quota, a CLI error), or a bot's process could not be
+    given its memory limit (D78). The match says nothing about the model, so it is abandoned
+    and never recorded."""
 
 
 @dataclass
@@ -35,7 +36,7 @@ class Answer:
     decides whether it is legal. A ``problem`` means there is no usable answer."""
 
     actions: list[Any] = field(default_factory=list)
-    problem: str = ""  # "", "timeout", "crash", "dead", "bad answer", "error: ...", "call cap"
+    problem: str = ""  # "", "timeout", "crash", "memory", "dead", "bad answer", "error: ...", "call cap"
     note: str = ""
     claims: Sequence[str] = ()
     considered: Sequence[Any] = ()
@@ -83,8 +84,9 @@ class FunctionPlayer(Player):
 
 class BotPlayer(Player):
     """A handed-in bot. One process per match, started with the match seed. After a timeout,
-    a crash or a failed start it is not asked again in that match: the referee plays the
-    game's fallback for it and counts each one."""
+    a crash, going over its memory limit or a failed start it is not asked again in that
+    match: the referee plays the game's fallback for it and counts each one. A bot whose
+    memory limit cannot be set is not played at all (``PlayerFailure``)."""
 
     kind = BOT
 
@@ -96,7 +98,10 @@ class BotPlayer(Player):
         self._down = True
 
     def begin(self, game: Game, seed: int, seat: int) -> None:
-        self._pending = self.process.start(seed)
+        try:
+            self._pending = self.process.start(seed)
+        except MemoryLimitUnavailable as exc:
+            raise PlayerFailure(str(exc)) from exc
         self._down = bool(self._pending)
 
     def decide(self, view: View) -> Answer:
@@ -106,7 +111,7 @@ class BotPlayer(Player):
         if self._down:
             return Answer(problem="dead", asked=False)
         reply = self.process.ask(view)
-        if reply.problem in ("timeout", "crash", "dead"):
+        if reply.problem in ("timeout", "crash", "memory", "dead"):
             self._down = True
         return Answer([] if reply.problem else [reply.action], problem=reply.problem, ms=reply.ms)
 
