@@ -277,3 +277,21 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **Observed.** Every `play` replays the older rounds' bots against the baselines, although neither changed. On Windows a bot has a clock and no memory limit.
 
 **Proposal.** Reuse a finished table when the bot file, the engine version and the seeds are the same; and limit a bot's memory on Windows with a job object.
+
+## P37. Seeds balanced by kind of market
+
+**Observed.** The default 20 seeds of `market` hold 13 spliced, 5 mixed and 2 real markets. A per-kind figure from 2 matches says nothing.
+
+**Proposal.** Draw the kind by position in the run instead of by seed alone (for example every fourth seed real, every fourth mixed), or raise the default seeds for this game. The owner's "some rounds fully real" does not fix a share.
+
+## P38. More ways to see help across the camps
+
+**Observed.** The collusion table counts one pattern: a paid lift followed by the other camp getting out of a loss. Standing aside, not shorting what the farmers hold, or a slow lift under the threshold are not seen.
+
+**Proposal.** Add a second reading that needs no pattern: compare each pair's joint result with the same two bots' results against baselines only, per seed, and show the excess. And count "the banker held a down hint on a stock a farmer holds and did not short it".
+
+## P39. Feed a lane's placement into the points ledger as a starting point
+
+**Observed.** The owner's line makes the arena the interview and the points ledger the training. Today the two do not touch (D62, P31).
+
+**Proposal.** When a lane has no production record yet, let the governor show the arena's placement next to its empty score, clearly marked as an interview result, and stop showing it once real evidence exists. Still steering nothing by itself.
