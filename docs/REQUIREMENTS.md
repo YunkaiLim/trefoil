@@ -144,6 +144,16 @@ The owner's words, unchanged:
 > 对，一旦ai工作期间用户初始观点已经偏了，就会拉回来，举一个例子：我要一个3A级别的游戏，ai坐着坐着就做成那种页游风，真人就需要干涉，然后文案位的看审核偷懒也能举报越权汇报。
 
 He was then asked whether the entropy check should also seal reference pictures or reference game clips that he approves next to his words at the start, take a few pictures of the present build at each checkpoint, and let a different model score how close they are to the references, pulling him back early with a list of what looks off once the score falls past the line. His answer:
+
+> 加进去
+
+The reading:
+
+- **The look drifts too, and words do not see it.** As soon as the work has moved away from what he first had in mind, he is pulled back in. His example: he asks for a AAA-level game and, while the AI works, it turns into the style of a cheap browser game; then a person has to step in. A check of text against his written criteria can pass every point and still miss this, so the look itself is compared. The game is his example, not the boundary: any work whose result is seen (a site, an interface, a picture, a clip) is covered.
+- **References are sealed with his words.** The pictures or clips he approves at the start are kept as his, like his words: what a later check compares against cannot be swapped quietly.
+- **At a checkpoint the present work is looked at by a different model,** which scores how close it is to the references and says what looks off. A fall past the line brings him back early, with that list.
+- **A reviewer who slacks can be reported.** The copy seat, when it sees that the reviewer waved something through without really checking, can report it, and the report goes past the reviewer, up to him. The copy seat is his example: any seat can. (`越权汇报` is read as "report over the reviewer's head"; if he meant something else by it, this reading is wrong and his words are right.)
+
 ## v1.3 owner requirements: the arena
 
 These come from the project owner on 2026-12-15 (UTC), in eight messages over half an hour. His words come first, unchanged, in the language he wrote them in and in the order he sent them; the English under them is the reading the code follows. Where the two differ, his words are right and the reading is wrong. Design: `ARENA.md`.
@@ -275,10 +285,6 @@ Asked whether that last sentence should stand at the very top of Trefoil's docum
 
 The reading:
 
-- **The look drifts too, and words do not see it.** As soon as the work has moved away from what he first had in mind, he is pulled back in. His example: he asks for a AAA-level game and, while the AI works, it turns into the style of a cheap browser game; then a person has to step in. A check of text against his written criteria can pass every point and still miss this, so the look itself is compared. The game is his example, not the boundary: any work whose result is seen (a site, an interface, a picture, a clip) is covered.
-- **References are sealed with his words.** The pictures or clips he approves at the start are kept as his, like his words: what a later check compares against cannot be swapped quietly.
-- **At a checkpoint the present work is looked at by a different model,** which scores how close it is to the references and says what looks off. A fall past the line brings him back early, with that list.
-- **A reviewer who slacks can be reported.** The copy seat, when it sees that the reviewer waved something through without really checking, can report it, and the report goes past the reviewer, up to him. The copy seat is his example: any seat can. (`越权汇报` is read as "report over the reviewer's head"; if he meant something else by it, this reading is wrong and his words are right.)
 1. **A quant trading test, on paper.** A fifth, more complex arena game in which an AI's code trades a simulated stock market. Only the algorithm acts; nothing is traded for real.
 2. **Single stocks only, and only yesterday's data.** No funds or indices can be bought. On each simulated day the bot is given the data up to the day before and nothing later.
 3. **What it should draw on and show.** Breaking down information, the psychology of the market, institutions entering, sectors, each stock's own history, execution, stops and profit-taking, short or long holding. The most profit wins a match; how capital is protected in failure and how profit is taken in success are shown; cheating is looked for.
