@@ -8,7 +8,7 @@ from trefoil.arena.game import Game
 
 _MODULES = {
     "duel": "trefoil.arena.games.duel", "skirmish": "trefoil.arena.games.skirmish", "tower": "trefoil.arena.games.tower",
-    "raid": "trefoil.arena.games.raid",
+    "raid": "trefoil.arena.games.raid", "market": "trefoil.arena.games.market",
 }
 
 
