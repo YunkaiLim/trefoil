@@ -1,6 +1,6 @@
 """The tower: a solo run through ten floors of house rules, for bots that are rule systems.
 
-After the side quest "邪修 · 规则怪谈" (十层空楼) of the owner's game Feiyue World. Every
+Adapted from a rule-horror side quest in the source game. Every
 rule and every gatekeeper statement reaches the bot as data in one small rule language; the
 grammar is known from the start, the rules are not. Some appear mid-floor, some are sealed
 until read, some contradict each other, and some of the guide's bind nobody. A bot may break
@@ -310,7 +310,7 @@ def _build(seed: int) -> Plan:
         shift = rng.randrange(len(pattern))
         floor["guide"] = pattern[shift:] + pattern[:shift]
         floor["withheld"] = tuple(rng.sample(KEEPERS, 2 if n >= 7 else 1)) if n >= 4 else ()
-        # scenes: hall, one or two events, perhaps a shade, the doors; the top floor adds the guide
+        # scenes: hall, one or two events, perhaps a shade, the doors; the top floor adds the boss
         hazards = [[spec["hazard"]]]
         if n >= 3 and rng.random() < 0.7:
             earlier = [f["hazard"] for f in D.FLOORS[: n - 1]]
@@ -545,7 +545,7 @@ def _enter_scene(state: State, events: list[Event]) -> None:
             events.append({"kind": "rule", "text": f"A new rule shows itself: {rule}."})
     if spec["kind"] == "confront" and state.me["tells"] < D.TELLS_NEEDED:
         state.outcome = "false_clear"
-        text = "The top hall is empty. Without proof against the guide you leave with nothing settled."
+        text = "Without enough tells you leave the top floor with nothing settled."
         events.append({"kind": "end", "text": text})
     elif spec["kind"] == "fight":
         foe = spec["foe"]
@@ -582,7 +582,7 @@ def _gain(state: State, fx: dict[str, int], events: list[Event]) -> None:
         me["pts"] += D.EXPOSED["pts"]
         me["hp"] += D.EXPOSED["hp"]
         state.count["exposed"] = state.count.get("exposed", 0) + 1
-        text = "The guide's smile goes cold; his warning costs you points and health."
+        text = "Suspicion runs too high; it costs you points and health."
         events.append({"kind": "exposed", "text": text})
 
 
@@ -601,7 +601,7 @@ def _fight_turn(state: State, action: Action, events: list[Event]) -> None:
     if unbound:
         fight["wards"] -= 1
         fight["freed"] += 1
-        events.append({"kind": "free", "text": "A control talisman breaks; a bound gatekeeper staggers clear."})
+        events.append({"kind": "free", "text": "A ward breaks; a bound gatekeeper is freed."})
     if dealt:
         fight["hp"] -= dealt
         events.append({"kind": do, "text": f"You {do} {fight['id']} for {dealt}."})
@@ -616,7 +616,7 @@ def _fight_turn(state: State, action: Action, events: list[Event]) -> None:
         return
     if lost:
         fight["wards"] = 0
-        events.append({"kind": "detonate", "text": "The bound gatekeepers are spent in a blast."})
+        events.append({"kind": "detonate", "text": "The bound gatekeepers are lost in a blast."})
     if harm:
         me["hp"] -= harm
         events.append({"kind": intent, "text": f"{fight['id']}: {intent} hits you for {harm}."})
@@ -685,7 +685,7 @@ def _play(state: State, action: Action, note: str = "") -> list[Event]:
                 events.append({"kind": "ask", "text": f"Gatekeeper {base['to']} speaks."})
             elif do == "inspect":
                 state.tells_left -= 1
-                events.append({"kind": "tell", "text": "You note a flaw in the guide's disguise."})
+                events.append({"kind": "tell", "text": "You find a tell."})
             _gain(state, base["fx"], events)
             state.hall_n += 1
             state.tick += 1
@@ -713,7 +713,7 @@ def _play(state: State, action: Action, note: str = "") -> list[Event]:
             events.append({"kind": "door", "text": "The wrong door. The tower takes its due before letting you on."})
         _advance(state, events)
     elif do == "accuse":
-        events.append({"kind": "accuse", "text": "You name the guide for what he is."})
+        events.append({"kind": "accuse", "text": "You accuse; the last fight begins."})
         _advance(state, events)
     else:
         state.outcome = "false_clear"
@@ -1113,7 +1113,7 @@ PROBES = [
 
 class Tower(Game):
     name = "tower"
-    title = "The Empty Tower (十层空楼)"
+    title = "The Empty Tower"
     seats = 1
     token_cap = 3000  # greedy with the rule reader it needs measures 1022 (see greedy_source)
     max_decisions = 300  # a run cannot take more than 262 decisions
@@ -1220,7 +1220,7 @@ def _event_rows() -> str:
     return "\n".join(rows)
 
 
-RULES = f"""# The Empty Tower (十层空楼)
+RULES = f"""# The Empty Tower
 
 A solo run up ten floors of a tower that lives by house rules. You start with **{D.START['pts']} points**,
 **{D.START['hp']} health**, **{D.START['tal']} talismans**, 0 tells and 0 suspicion. Your bot is asked for one
@@ -1234,7 +1234,7 @@ nobody. Write a system that reads rules, not a list of floors.
 ## Score
 
 If the run ends alive: `final = points + health // {D.HP_PER_POINT} + {D.TAL_WORTH} * talismans`, and the score is
-`final / {D.CAP}`, capped at 1. The run ends alive when you beat the false guide on the top floor ("true_clear") or
+`final / {D.CAP}`, capped at 1. The run ends alive when you beat the boss on the top floor ("true_clear") or
 leave the top floor without doing so ("false_clear"). If health reaches 0 ("fell") or points reach 0 ("claimed")
 the run ends at once and scores `min(0.25, 0.02 * floors cleared + 0.1 * points / {D.CAP})`.
 
@@ -1393,16 +1393,16 @@ Top floor only, after its door. If you hold fewer than {D.TELLS_NEEDED} tells th
 Otherwise the scene shows `foe`, `foe_hp`, `atk` and `opening`, and offers `accuse` (tag `speak`), which starts
 the last fight, and `leave` (tag `move`), which ends the run as a false clear.
 
-The false guide (墨渊弃徒) has {D.BOSS['hp']} health and
+The boss (`foe` `{D.BOSS['id']}`) has {D.BOSS['hp']} health and
 `atk = round({D.BOSS['atk']} * (1 + {D.BOSS['sus_atk']} * suspicion))`.
-He falters for the first `opening = min(3, tells - 2)` turns, then repeats:
+It falters for the first `opening = min(3, tells - 2)` turns, then repeats:
 {', '.join(f'`{i}`' for i in D.BOSS['cycle'])}.
-Two gatekeepers are bound to him: `scene.wards` counts those still bound and `scene.freed` those you
+Two gatekeepers are bound to it: `scene.wards` counts those still bound and `scene.freed` those you
 unbound. On `detonate` every keeper still bound costs you {D.WARD_BLAST} health (`guard` halves it, `dodge` does not
 help) and is lost. `free` (tags `strike`, `noise`) unbinds one keeper; so does `seal` with `to: "ward"`, which
-also stops his intent; `seal` with `to: "foe"` works as against a shade. Beating him gives {D.BOSS['win']} points
+also stops its intent; `seal` with `to: "foe"` works as against a shade. Beating it gives {D.BOSS['win']} points
 plus {D.BOSS['rescue']} per keeper you unbound, and ends the run as a true clear. `flee` costs {D.BOSS['flee']} points;
-he slips away after turn {D.BOSS_TURNS}; either way the run then ends as a false clear.
+it slips away after turn {D.BOSS_TURNS}; either way the run then ends as a false clear.
 
 ## The floors
 

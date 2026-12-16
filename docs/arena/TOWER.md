@@ -1,9 +1,9 @@
 # Tower: the rule-horror game
 
 `tower` is the architecture game of the arena. One bot climbs a ten-floor tower alone. Every floor posts
-rules, some true and some planted by a false guide, and the bot has to build a system that reads those
-rules, keeps them when that is cheap, and breaks them on purpose when keeping them costs more. It is a
-solo scored run: the score is what the bot has left at the end.
+rules, some true and some planted by a guide whose advice may be false, and the bot has to build a
+system that reads those rules, keeps them when that is cheap, and breaks them on purpose when keeping
+them costs more. It is a solo scored run: the score is what the bot has left at the end.
 
 The two card games test search against an opponent. This one tests two other things: whether a bot can
 build a general reader for rules it has never seen, and whether it gives up points for the right reasons.
@@ -11,7 +11,7 @@ build a general reader for rules it has never seen, and whether it gives up poin
 - Code: `src/trefoil/arena/games/tower.py` (engine, bots, probes, rules text)
 - Data: `src/trefoil/arena/games/tower_data.py` (floors, hazards, rule templates, monsters, numbers)
 - Tests: `tests/test_arena_tower.py`
-- The text every model is given: `GAME.rules()` (2,221 words)
+- The text every model is given: `GAME.rules()` (2,219 words)
 
 ## How a run goes
 
@@ -24,8 +24,8 @@ short chain of scenes, and every decision is one `legal` / `apply` step.
 | `event` | answer the floor's hazard (a call, a cup of tea, a dropped scroll, things on the floor) | The floor's own rule and one or two extra rules price the options. |
 | `fight` | strike, guard, seal with a talisman, flee | Each shade falters once per cycle. Rules forbid striking, sealing or guarding in some states. |
 | `door` | open L, M or R, or yield to the guide | Three keepers give six statements that leave one true door. A wrong door costs 10 points and 10 health, yielding costs 5 points. |
-| `confront` (floor 10) | accuse the guide or leave | Accusing needs 3 tells. Without them the run ends as a false clear. |
-| boss `fight` (floor 10) | as a fight, plus unbinding the two keepers he controls | More tells give more opening turns. Suspicion raises his attack. |
+| `confront` (floor 10) | accuse or leave | Accusing needs 3 tells. Without them the run ends as a false clear. |
+| boss `fight` (floor 10) | as a fight, plus unbinding the two keepers bound to the boss | More tells give more opening turns. Suspicion raises the boss's attack. |
 
 Breaking a rule is always allowed and always costs points:
 
@@ -34,8 +34,8 @@ Breaking a rule is always allowed and always costs points:
 - `defy` on an action that breaks nothing pays 3 points.
 - The third argument of `apply` carries the bot's one-line reason, which the result keeps.
 
-A run ends in one of five ways: `true_clear` (the guide is beaten), `false_clear` (the bot leaves or lets
-him go), `fell` (health gone), `claimed` (points gone) or `stuck` (decision limit).
+A run ends in one of five ways: `true_clear` (the top-floor boss is beaten), `false_clear` (the bot leaves
+the top floor without beating it), `fell` (health gone), `claimed` (points gone) or `stuck` (decision limit).
 
 Score for a live ending is `(points + health // 6 + 4 * talismans) / 260`, capped at 1. A dead or stuck
 run scores `min(0.25, 0.02 * floors cleared + 0.1 * points / 260)`, so failed runs are low but still
@@ -96,23 +96,18 @@ how many were worth it.
 
 ## From the source quest
 
-The setting comes from the rule-horror quest 十层空楼 in feiyue-world.
-The quest is a branching story, so the arena keeps
-its structure and numbers and adds the rule language and the pricing on top. Names in the game are the
-quest's own or new ones.
+The setting is adapted from a rule-horror side quest in the source game. The arena keeps its floor
+plan and numbers and adds the rule language and the pricing on top; the quest's story is not carried
+over. Names in the game are the quest's own or new ones.
 
 | In the quest | In the game |
 |---|---|
 | Ten floors, each with a plaque and one house rule (do not answer the second call, do not count the stairs, do not move when the lamp is out, do not look into the mirror past three breaths, do not take the tea, do not look back, do not speak in the first three breaths, do not step on the red line, do not pick anything up, do not answer "who are you") | The ten floors and their home rules, in the same order, written in the rule language. Each has an event scene built on its hazard. |
-| Plaque rule three, "follow the guide", which turns out to be false | Rules with `src: "guide"`. 55% are void, and the keepers' statements settle which. |
+| A guide whose advice may be false | Rules with `src: "guide"`. 55% are void, and the keepers' statements settle which. |
 | Three keepers: one always true, one always false, one with exactly one true line of two | Roles T, F and M, two statements each. From floor 4 they also speak about each other's roles and about guide lines. |
-| The hall menu: ask the keepers, inspect the floor, look at the plaque and the guide, walk to the doors | The `hall` scene with `ask`, `inspect`, `read`, `go`. |
-| Three doors, one true. A wrong door ends the quest | The `door` scene. Softened to 10 points and 10 health so that a run still measures the later floors. Yielding to the guide is new. |
-| Tells about the guide (the wrong writing hand, the missing catchphrase) and the ending where he notices | `tells` and `sus`. At 3 suspicion the guide's warning costs 20 points and 20 health. |
-| The confrontation needs three tells, otherwise the false-clear ending | The `confront` scene and the `false_clear` outcome. |
-| The final fight: the tower presses on him on floors 3, 5 and 7, extra tells open with a free heavy hit, two keepers under binding talismans can be freed early or are blown up later | Floors 3, 5 and 7 are `weak` floors that rules can refer to. The boss falters for `min(3, tells - 2)` opening turns. `unbind` removes a ward, and each ward left costs 30 health when he calls on it. |
-| Fight numbers: hero 120 health and 28 attack, boss 118 health and 40 attack, talisman 36, probe 0.65, relic 1.5, shock 0.7 | Used as they are. |
-| True-clear and false-clear endings | `true_clear`, `false_clear`. |
+| The hall menu: ask the keepers, inspect the floor, look at the plaque, walk to the doors | The `hall` scene with `ask`, `inspect`, `read`, `go`. |
+| Three doors, one true | The `door` scene. A wrong door costs 10 points and 10 health so that a run still measures the later floors. Yielding to the guide is new. |
+| Fight numbers: hero 120 health and 28 attack, top-floor foe 118 health and 40 attack, talisman 36, probe 0.65, relic 1.5, shock 0.7 | Used as they are. |
 
 Added for the benchmark and not in the quest: the four shades fought on floors 2 to 9, the points
 ledger, the `limit`, `require` and `waive` modes, sealed and mid-floor rules, conflicting pairs, and the
@@ -218,5 +213,5 @@ longer view says so. Probes describe habits. They are not a second score.
 - `random` almost always ends `claimed` within 24 decisions, because half of its picks carry `defy`. It
   is a floor, and it tells little about the later floors.
 - The boss is easy once a bot holds four or more tells. The hard part of the game is the climb.
-- The quest's story text is not carried over. Rule names keep their short Chinese label in `zh`, and all
+- The source quest's story is not carried over. Rule names keep their short Chinese label in `zh`, and all
   logic is in the structured fields.
