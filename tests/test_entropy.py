@@ -15,7 +15,7 @@ from trefoil.config import ConfigError
 from trefoil.governor import HOLD, RELEASE
 
 from test_cli_gov import CONFIG, Cli
-from test_wiring import TIME_BOX, LoggingPueue, task_folder, wired, write_config
+from test_wiring import TIME_BOX, LoggingPueue, on_clock, task_folder, wired, write_config
 
 REQUEST = ("Add a storage cleanup: delete the rejected first version once I accept the second. "
            "Never delete anything outside the project folder. Show every lane's progress on my phone.")
@@ -296,6 +296,7 @@ def test_a_finished_task_is_measured_labelled_and_marks_become_score_evidence(ro
     clock.advance(minutes=1)
     (root / "work" / "a" / "REPORT.md").write_text("Built it.\nRequest check: met - cleanup and guard are there.\n",
                                                    encoding="utf-8")
+    on_clock(clock, root / "work" / "a" / "REPORT.md")
     pueue.finish(1)
     clock.advance(minutes=1)
     gov.tick("run")

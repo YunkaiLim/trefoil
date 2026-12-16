@@ -30,7 +30,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from trefoil import confignotes, danger, debt, diskwatch, gpuslot, ordering, ownerwords, report, research, routing, unreleased
+from trefoil import confignotes, danger, debt, diskwatch, failures, gpuslot, ordering, ownerwords, pausewatch, report, research, routing, unreleased
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
 from trefoil.config import CONFIG_FILE, STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
@@ -130,6 +130,8 @@ class GovernorSettings:
     analysis_from: tuple[str, ...] = ()  # lanes whose "## Analysis from <lane>" must follow the owner's words
     analysis_exempt_seats: tuple[str, ...] = ("commander",)  # seats that write the analysis, so need none yet
     research: research.ResearchSettings = field(default_factory=research.ResearchSettings)  # [governor.research]
+    # answer_grace_seconds, exit_codes, partial_markers: how a finished run's files and exit code are read (D74)
+    reading: failures.ReadingSettings = field(default_factory=failures.ReadingSettings)
 
 
 def governor_settings_from_table(
@@ -147,6 +149,9 @@ def governor_settings_from_table(
         paused_by_governor = []
         write_effort = true        # run mode writes the planner's tier to EFFORT.txt before a release
         answer_files = ["REPORT.md", "NEEDS_LEAD.md"]   # a finished task's final answer
+        answer_grace_seconds = 120 # a file counts for a run written from its start - 120 s to its end + 120 s
+        exit_codes = {}            # a wrapper's exit codes as failure kinds: { 10 = "blocked", 20 = "quota" }
+        partial_markers = ["partial", "blocked", "not done"]   # a done marker that opens so is `partial`
         log_lines = 200            # lines of a finished task's queue log read to classify it
         raise_parallel = false     # true: run mode may raise a group's parallel up to the lane cap
         takeover_agreement_min = 95   # percent of shadow decisions that must match reality (`gov agreement`)
@@ -172,7 +177,8 @@ def governor_settings_from_table(
     known = {"groups", "folder_pattern", "brief_files", "infer", "warmup_seconds", "stash_held_queued", "paused_by_governor",
              "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel",
              "owner_words", "request_screen", "handoff_order", "analysis_from", "analysis_exempt_seats", "research",
-             "takeover_agreement_min", "order_file", "disk_sample_minutes", "disk_warn_gb_per_hour", "disk_scan_entries"}
+             "takeover_agreement_min", "order_file", "disk_sample_minutes", "disk_warn_gb_per_hour", "disk_scan_entries",
+             "answer_grace_seconds", "exit_codes", "partial_markers"}
     for key in table:
         if key not in known:
             problems.append(f"[governor] unknown key {key!r}")
@@ -295,6 +301,7 @@ def governor_settings_from_table(
         exempt = ["commander"]
     research_settings = research.research_from_table(table.get("research"), tuple(config.lanes), groups, config.root,
                                                      problems)
+    reading = failures.reading_from_table(table, problems)
 
     if problems:
         raise ConfigError(problems)
@@ -322,6 +329,7 @@ def governor_settings_from_table(
         analysis_from=tuple(dict.fromkeys(item.strip() for item in analysis_from)),
         analysis_exempt_seats=tuple(dict.fromkeys(item.strip() for item in exempt)),
         research=research_settings,
+        reading=reading,
     )
 
 
@@ -797,6 +805,7 @@ class TickResult:
     started_unreleased: tuple[unreleased.Unreleased, ...] = ()  # run mode: tasks first seen started without a governor release
     disk_sizes: tuple[diskwatch.Sample, ...] = ()  # running task folders measured this tick (not every tick)
     disk_warnings: tuple[diskwatch.Growth, ...] = ()  # folders that began to grow faster than the warning
+    pauses: tuple[pausewatch.Pause, ...] = ()  # governed tasks first seen paused, or seen running again (D74)
 
     @property
     def released(self) -> tuple[int, ...]:
@@ -943,6 +952,8 @@ class Governor:
         self._disk_history: list[tuple[datetime, diskwatch.Sample]] | None = None  # None: not read from the log yet
         self._disk_sampled: datetime | None = None
         self._disk_warned: dict[str, set[tuple[int, str]]] = {}  # mode -> folders named in the current episode
+        # paused / resumed sightings of governed tasks; open pauses are read back from the log once per mode (D74)
+        self.pauses = pausewatch.PauseWatch(lambda: _tail_records(self.log_path, HOLDS_READ_LIMIT) if self.record else [])
         self.config_said = confignotes.Said(config.source or config.root / CONFIG_FILE)  # config notes, once per load
         self._config_logged: dict[str, tuple[str, ...]] = {}  # mode -> the notes of the newest config_notes row
         self.tasks: tuple[ExternalTask, ...] = ()  # what the last tick read
@@ -1030,6 +1041,7 @@ class Governor:
         tick = _TickState(self, now, by_id, profiles, groups)
         notes.extend(self._gpu_slot_notes(tick))
         disk_sizes = self._disk_sample(tasks, profiles, now)
+        pauses = self.pauses.observe(tasks, self.settings.groups, now, mode)
         tick.growers = self._disk_growers(tasks, now)
         tick.order = self._ordering(tasks, profiles, notes)
         tick.scale_caps = scale_caps
@@ -1107,7 +1119,7 @@ class Governor:
         result = TickResult(mode, now, tuple(decisions), tuple(actions), tuple(errors), tuple(notes), tuple(outcomes),
                             idle=idle, reading=reading, scale_changes=tuple(scale_changes),
                             started_unreleased=tuple(started_unreleased), owed=owed, disk_sizes=disk_sizes,
-                            disk_warnings=self._disk_warnings(tick.growers, mode),
+                            disk_warnings=self._disk_warnings(tick.growers, mode), pauses=pauses,
                             config_notes=tuple(dict.fromkeys(config_notes)), config_notes_new=config_new)
         self._log_tick(result, taken, by_id)
         return result
@@ -2382,6 +2394,8 @@ class Governor:
                             "tasks": [sample.to_dict() for sample in result.disk_sizes]})
         for grower in result.disk_warnings:
             records.append({"at": at, "mode": result.mode, "event": DISK_WARN_EVENT, **grower.to_dict()})
+        for pause in result.pauses:
+            records.append({"at": at, "mode": result.mode, "event": pause.event, **pause.to_dict()})
         for outcome in result.outcomes:
             task = (by_id or {}).get(outcome.task_id)
             record = {"at": at, "mode": result.mode, "event": "outcome", **outcome.to_dict(), "taken": True}

@@ -3,6 +3,9 @@
 ``classify`` maps an exit result, the tail of the run's log and the agent's final
 answer to one class; ``handling`` gives each class its default handling. An
 ``unknown`` failure that repeats becomes a draft guard through ``propose_guard``.
+``ReadingSettings`` holds the ``[governor]`` keys that say how a run's own files and
+exit code are read: the grace around the run's time window, the wrapper's exit codes
+(``exit_codes``) and the first lines that make a done marker ``partial``.
 
 Everything here is pattern matching on text. Nothing starts, stops or signals a
 process. The patterns are generic (vendor CLIs, build tools, networks, English and
@@ -17,14 +20,15 @@ import os
 import re
 import tempfile
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 KINDS = (
     "quota", "lock-timeout", "build-broken", "transient", "cancelled", "time-box",
-    "declined", "punted", "limit", "blocked", "content-filter", "unknown",
+    "declined", "punted", "limit", "blocked", "partial", "content-filter", "unknown",
 )  # fmt: skip
 OK = "ok"  # not a failure: the run ended normally and the answer neither declined nor punted
 HANDLINGS = (
@@ -49,6 +53,10 @@ _WORK_REPORT = re.compile(
 )
 
 _EVIDENCE_LIMIT = 240
+DEFAULT_GRACE_SECONDS = 120.0  # a run's files count from its start minus this to its end plus this
+MAX_GRACE_SECONDS = 3600.0
+DEFAULT_PARTIAL_MARKERS = ("partial", "blocked", "not done")  # a done marker's first line that says it is not done
+_MARKUP_LEAD = re.compile(r"^[\s#>*_`~\-]+")  # "# PARTIAL", "**Partial**", "> partial:" read as their words
 
 
 @dataclass(frozen=True)
@@ -136,6 +144,9 @@ _HANDLING = {
                               "again, and do not ask this lane again for the same card"),
     "blocked": Handling("warn", "the seat stopped at a stated blocker; the commander answers with a new brief version "
                                 "or a written decision"),
+    "partial": Handling("block_dependents", "the done marker says the work is only partly done: it is never counted "
+                                            "as delivered, and tasks that wait for it stay held until a reviewer's "
+                                            "REQUEST_CHECK.md says the request is met"),
     "content-filter": Handling("hold_for_rewording", "a content filter stopped it; do not retry or reroute as is, reword it"),
     "unknown": Handling("propose_guard", "unclassified; when it repeats, a guard proposal is written"),
     OK: Handling("none", "not a failure"),
@@ -391,10 +402,14 @@ def classify(
     final_text: str = "",
     *,
     quota_patterns: Iterable[str] = (),
+    exit_codes: Mapping[int, str] | None = None,
 ) -> FailureClass:
     """Classify a finished run.
 
-    Cancellation and a hit time limit come first. After a failed exit, the log decides:
+    Cancellation and a hit time limit come first. Then an exit code that ``exit_codes``
+    maps (a wrapper that turns the result into a code, ``[governor] exit_codes``) gives its
+    kind; for ``quota`` the reset hint is still read from the log, else the answer. After a
+    failed exit, the log decides:
     of time-box, quota, content-filter, lock-timeout, build-broken and transient, the class
     whose matching line comes **last** in the log wins (the latest message is the one that
     ended the run; a rate limit that was retried earlier does not outrank the final build
@@ -415,6 +430,10 @@ def classify(
         return FailureClass("cancelled", "the run was cancelled")
     if result.timed_out:
         return FailureClass("time-box", "the run hit its time limit")
+    mapped = (exit_codes or {}).get(result.code) if result.code is not None else None
+    if mapped:
+        hint = (reset_hint(log_text) or reset_hint(answer)) if mapped == "quota" else ""
+        return FailureClass(mapped, f"exit code {result.code}, mapped to {mapped} by [governor] exit_codes", hint)
     if result.code in CANCEL_CODES:
         return FailureClass("cancelled", _exit_code_text(result.code))
     if result.code in TIMEOUT_CODES:
@@ -552,6 +571,67 @@ def _unknown_evidence(result: ExitResult, log_text: str, answer: str) -> str:
     return f"{code}: {_clip(line)}"
 
 
+# -- partial done markers and the reading settings -------------------------------------
+
+
+def partial_marker(text: str | None, markers: Iterable[str] = DEFAULT_PARTIAL_MARKERS) -> str | None:
+    """The first non-empty line of a done marker when it opens with one of ``markers``
+    (any case, as a whole word or phrase: ``PARTIAL``, ``partial: tests left``, ``# Not done``),
+    else ``None``. ``Partially`` does not open with ``partial`` as a word."""
+    first = next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
+    words = " ".join(_MARKUP_LEAD.sub("", first).split()).casefold()
+    for marker in markers:
+        wanted = " ".join((marker or "").split()).casefold()
+        if wanted and words.startswith(wanted) and (len(words) == len(wanted) or not words[len(wanted)].isalnum()):
+            return _clip(first)
+    return None
+
+
+@dataclass(frozen=True)
+class ReadingSettings:
+    """How a finished run's own files and exit code are read (``[governor]`` keys):
+
+    - ``answer_grace_seconds``: a file in the task folder counts for a run only when it was
+      written from the run's start minus this to its end plus this (default 120);
+    - ``exit_codes``: a wrapper's exit codes as failure kinds, ``{ 10 = "blocked", 20 = "quota" }``;
+    - ``partial_markers``: first lines that make a done marker ``partial`` (any case)."""
+
+    grace_seconds: float = DEFAULT_GRACE_SECONDS
+    exit_codes: Mapping[int, str] = field(default_factory=lambda: MappingProxyType({}))
+    partial_markers: tuple[str, ...] = DEFAULT_PARTIAL_MARKERS
+
+
+def reading_from_table(table: Mapping[str, Any], problems: list[str]) -> ReadingSettings:
+    """``ReadingSettings`` from the ``[governor]`` table; every problem is added to ``problems``.
+    An exit code mapped to a name that is not a failure kind is a config problem."""
+    grace = table.get("answer_grace_seconds", DEFAULT_GRACE_SECONDS)
+    if not isinstance(grace, (int, float)) or isinstance(grace, bool) or not 0 <= grace <= MAX_GRACE_SECONDS:
+        problems.append(f"[governor] answer_grace_seconds must be a number of seconds from 0 to {MAX_GRACE_SECONDS:g}")
+        grace = DEFAULT_GRACE_SECONDS
+    codes: dict[int, str] = {}
+    raw = table.get("exit_codes", {})
+    if not isinstance(raw, Mapping):
+        problems.append('[governor] exit_codes must be a table of exit code = kind, e.g. { 10 = "blocked", 20 = "quota" }')
+        raw = {}
+    for key, kind in raw.items():
+        try:
+            code = int(str(key).strip())
+        except ValueError:
+            problems.append(f"[governor] exit_codes: {key!r} is not a whole-number exit code")
+            continue
+        if code == 0:
+            problems.append("[governor] exit_codes: 0 is a clean exit and cannot be mapped")
+        elif not isinstance(kind, str) or kind.strip() not in KINDS:
+            problems.append(f"[governor] exit_codes: {code} = {kind!r} is not a failure kind (kinds: {', '.join(KINDS)})")
+        else:
+            codes[code] = kind.strip()
+    markers = table.get("partial_markers", list(DEFAULT_PARTIAL_MARKERS))
+    if not isinstance(markers, list) or not all(isinstance(item, str) and item.strip() for item in markers):
+        problems.append("[governor] partial_markers must be a list of words or phrases (an empty list turns the check off)")
+        markers = list(DEFAULT_PARTIAL_MARKERS)
+    return ReadingSettings(float(grace), MappingProxyType(codes), tuple(" ".join(item.split()) for item in markers))
+
+
 # -- guard proposals -------------------------------------------------------------------
 
 
@@ -683,7 +763,8 @@ def _is_int(value: Any) -> bool:
 
 
 __all__ = [
-    "CANCEL_CODES", "HANDLINGS", "KINDS", "OK", "STATUS_CONTROL_C_EXIT", "ExitResult", "FailureClass", "Handling",
-    "PuntCheck", "classify", "concrete_steps", "detect_decline", "detect_limit", "detect_punt", "draft_rule", "handling",
-    "is_punt", "propose_guard", "reset_hint", "signature", "technical_evidence", "vendor_message",
+    "CANCEL_CODES", "DEFAULT_PARTIAL_MARKERS", "HANDLINGS", "KINDS", "OK", "STATUS_CONTROL_C_EXIT", "ExitResult",
+    "FailureClass", "Handling", "PuntCheck", "ReadingSettings", "classify", "concrete_steps", "detect_decline",
+    "detect_limit", "detect_punt", "draft_rule", "handling", "is_punt", "partial_marker", "propose_guard",
+    "reading_from_table", "reset_hint", "signature", "technical_evidence", "vendor_message",
 ]  # fmt: skip

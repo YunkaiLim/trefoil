@@ -281,6 +281,8 @@ def build_report(
     settings: ReportSettings = ReportSettings(),
     config: Config | None = None,
     lanes: Iterable[str] | None = None,
+    retries: Mapping[str, str] | None = None,
+    superseded: Mapping[str, str] | None = None,
 ) -> Report:
     """Assemble the report. Pure: reads nothing and writes nothing.
 
@@ -294,7 +296,9 @@ def build_report(
     ``message`` (such as the planner's); the report adds its own. ``since`` is the time of the last
     report; without it everything in the inputs counts. ``config`` leaves disabled
     lanes out of the idle list; ``lanes`` names the lanes to watch (default: every
-    lane seen in the inputs)."""
+    lane seen in the inputs). ``retries`` (task id -> how it links to the other attempts
+    of the same work) is shown beside the task; a failed task in ``superseded`` (task id
+    -> what made it good) is listed as superseded, not as an open failure (D74)."""
     _require_aware(now, "now")
     if since is not None:
         _require_aware(since, "since")
@@ -365,6 +369,9 @@ def build_report(
     if skipped:
         notes.append(f"{skipped} decision-log row(s) skipped: no readable time or decision")
 
+    superseded = dict(superseded or {})
+    replaced = [task for task in failed if task.id in superseded]
+    failed = [task for task in failed if task.id not in superseded]
     by_class: dict[str, list[str]] = {}
     for task in failed:
         by_class.setdefault(task.failure_class or UNKNOWN_CLASS, []).append(task.id)
@@ -375,6 +382,8 @@ def build_report(
         "held": [task.to_dict() for task in held],
         "failed": [task.to_dict() for task in failed],
         "failed_by_class": {name: by_class[name] for name in sorted(by_class)},
+        "superseded": [{**task.to_dict(), "superseded_by": superseded[task.id]} for task in replaced],
+        "retries": {key: value for key, value in sorted((retries or {}).items()) if value},
         "queued": queued,
         "running": dict(sorted(running.items())),
         "lanes": {name: counts[name] for name in sorted(counts)},
@@ -384,7 +393,8 @@ def build_report(
         "suggestions": all_suggestions,
         "notes": notes,
     }
-    return Report(markdown=_render(data, finished, held, failed, idle, settings.list_limit), data=MappingProxyType(data))
+    return Report(markdown=_render(data, finished, held, failed, idle, settings.list_limit, replaced),
+                  data=MappingProxyType(data))
 
 
 def idle_lanes(
@@ -621,7 +631,13 @@ def split_command(text: str) -> list[str]:
 # --- rendering --------------------------------------------------------------------
 
 
-def _render(data: Mapping[str, Any], finished, held, failed, idle, limit: int = 0) -> str:
+def _render(data: Mapping[str, Any], finished, held, failed, idle, limit: int = 0, replaced=()) -> str:
+    links = data.get("retries") or {}
+
+    def linked(text: str, task: TaskSummary) -> str:
+        """The line, and under it how the task links to the other attempts of the same work."""
+        return f"{text}\n  - {links[task.id]}" if task.id in links else text
+
     lines = [f"# Trefoil report {_short(data['generated_at'])}", ""]
     lines.append(f"Since {_short(data['since'])}." if data["since"] else "Everything on record.")
     lines += ["", "## Now", ""]
@@ -641,20 +657,28 @@ def _render(data: Mapping[str, Any], finished, held, failed, idle, limit: int = 
     oldest = datetime.min.replace(tzinfo=timezone.utc)
     newest_first = sorted(finished, key=lambda task: task.finished_at or oldest, reverse=True)
     lines.append(f"## Finished ({len(finished)})")
-    lines += _capped([f"- {_task_line(task)}" + (f", finished {_short(_iso(task.finished_at))}" if task.finished_at else "")
+    lines += _capped([linked(f"- {_task_line(task)}" + (f", finished {_short(_iso(task.finished_at))}"
+                                                        if task.finished_at else ""), task)
                       for task in newest_first], limit) or ["- none"]
     lines += ["", f"## Held ({len(held)})"]
-    lines += _capped([f"- {_task_line(task)}" + (" (paused)" if task.state == "paused" else "") + ": "
-                      + ("; ".join(task.reasons) or "no reason recorded") for task in held], limit) or ["- none"]
+    lines += _capped([linked(f"- {_task_line(task)}" + (" (paused)" if task.state == "paused" else "") + ": "
+                             + ("; ".join(task.reasons) or "no reason recorded"), task) for task in held], limit) or ["- none"]
     lines += ["", f"## Failed ({len(failed)})"]
     if failed:
         for name in data["failed_by_class"]:
             members = [task for task in failed if (task.failure_class or UNKNOWN_CLASS) == name]
-            shown = ", ".join(_task_line(task) for task in (members[:limit] if limit else members))
+            listed = members[:limit] if limit else members
+            shown = ", ".join(_task_line(task) for task in listed)
             more = len(members) - limit if limit and len(members) > limit else 0
             lines.append(f"- {name}: {shown}" + (f" and {more} more" if more else ""))
+            lines += [f"  - {task.id}: {links[task.id]}" for task in listed if task.id in links]
     else:
         lines.append("- none")
+    if replaced:
+        by = {item["id"]: item["superseded_by"] for item in data["superseded"]}
+        lines += ["", f"## Superseded ({len(replaced)})"]
+        lines += _capped([linked(f"- {_task_line(task)}: {task.failure_class or UNKNOWN_CLASS}, superseded by {by[task.id]}",
+                                 task) for task in replaced], limit)
     lines += ["", f"## Idle lanes ({len(idle)})"]
     lines += [f"- {lane.message}" for lane in idle] or ["- none"]
     if data["quota"]:

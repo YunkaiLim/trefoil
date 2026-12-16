@@ -243,7 +243,7 @@ def test_every_kind_has_a_default_handling():
         "quota": "hold_lane_until_reset", "lock-timeout": "requeue_later", "build-broken": "block_dependents",
         "transient": "retry_once", "cancelled": "none", "time-box": "warn", "declined": "reroute", "punted": "reroute",
         "content-filter": "hold_for_rewording", "unknown": "propose_guard", OK: "none", "limit": "warn",
-        "blocked": "warn",
+        "blocked": "warn", "partial": "block_dependents",
     }  # fmt: skip
     assert set(expected) == set(KINDS) | {OK}
     for name, action in expected.items():

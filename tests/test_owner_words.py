@@ -14,7 +14,7 @@ from trefoil.governor import HOLD, RELEASE, governor_settings_from_table
 from trefoil.seats import render, split_front_matter
 
 from test_quota_requeue import CopyQueue
-from test_wiring import TIME_BOX, LoggingPueue, task_folder, wired, write_config
+from test_wiring import TIME_BOX, LoggingPueue, on_clock, task_folder, wired, write_config
 
 REQUEST = "Make the upload retry twice, then show the error to the user."
 LANES = '[lanes.codex]\nmax_parallel = 2\n\n[lanes.claude]\nmax_parallel = 1\n'
@@ -215,6 +215,7 @@ def reroute_setup(root, clock, extra="", answer="DECLINED (fit): another lane wr
     (root / "work" / "scene" / "REPORT.md").write_text(answer, encoding="utf-8")
     for item in during:  # work the run did before it declined
         (root / "work" / "scene" / item).write_text("half done\n", encoding="utf-8")
+    on_clock(clock, root / "work" / "scene" / "REPORT.md")
     queue.finish(1)
     return gov, queue, config
 
@@ -303,6 +304,7 @@ def screen_setup(root, clock, pueue, answer, extra=""):
     gov.tick("run")
     clock.advance(minutes=5)
     (root / "work" / "upload" / "REPORT.md").write_text(answer, encoding="utf-8")
+    on_clock(clock, root / "work" / "upload" / "REPORT.md")
     pueue.finish(1)
     return gov
 

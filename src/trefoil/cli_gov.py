@@ -28,10 +28,11 @@ from trefoil.governor import (
 )
 from trefoil.governor import profile as profile_task
 from trefoil.hardware.history import HardwareHistory, RecordingBackend, history_path
+from trefoil.pausewatch import EVENTS as PAUSE_EVENTS
 from trefoil.power import CONFIRM_PHRASE, FullPower, PowerError, load_max_hours, parse_until
 from trefoil.seats import SeatError, split_front_matter
 from trefoil.timeutil import from_iso, to_iso, utcnow
-from trefoil.wiring import ALLOWED_WRITES_FILE, build_governor, compose_report, effort_chooser, read_decision_log
+from trefoil.wiring import ALLOWED_WRITES_FILE, build_governor, compose_report, effort_chooser, paused_runs, read_decision_log
 
 REPORT_STATE = "report_state.json"  # when the last report was made, in the state directory
 _ERRORS = (guards.GuardError, quick.QuickError, PowerError, methods.MethodsError, skills.SkillsError,
@@ -509,7 +510,11 @@ def _gov_explain(ctx: Any) -> int:
         ctx.say("guards: " + ("none fired" if not hits else ""))
         for hit in hits:
             ctx.say("  - " + (hit.describe() if hasattr(hit, "describe") else f"{hit[0]}: {hit[1]}"))
-    logged = [row for row in read_decision_log(ctx.config.state_dir / LOG_FILE) if str(row.get("task")) == str(task.id)]
+    rows = read_decision_log(ctx.config.state_dir / LOG_FILE)
+    for item in paused_runs(rows, [task], governor.settings, result.at):
+        if item["task"] == task.id and item["start"] == (to_iso(task.start) if task.start else ""):
+            ctx.say(f"pause: {item['line'].split(': ', 1)[-1]}")  # with the answer files written while paused (D74)
+    logged = [row for row in rows if str(row.get("task")) == str(task.id) and row.get("event") not in PAUSE_EVENTS]
     if logged:
         row = logged[-1]
         ctx.say(f"last logged: {row.get('decision')} at {row.get('at')} ({row.get('mode')} mode)")

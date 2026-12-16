@@ -3,6 +3,7 @@ planner and full power, finished-task handling, routing outcomes and the owner's
 Nothing real is started, paused, killed or restarted."""
 
 import json
+import os
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -76,6 +77,15 @@ def task_folder(root, name, brief=None, effort=None, files=()):
     for item in files:
         (path / item).write_text("ok\n", encoding="utf-8")
     return name
+
+
+def on_clock(clock, *paths):
+    """Give files the test clock's time, as if the run of the fake queue wrote them now: a run's
+    files count only when they were written inside its own time window (D74)."""
+    stamp = clock().timestamp()
+    for path in paths:
+        os.utime(path, (stamp, stamp))
+    return paths[0] if len(paths) == 1 else paths
 
 
 def wired(root, clock, pueue, config=None, **kwargs):
@@ -309,6 +319,7 @@ def test_a_decline_is_recorded_for_routing_with_a_reroute_suggestion(root, clock
     clock.advance(minutes=5)
     (root / "work" / "scene" / "REPORT.md").write_text(
         "DECLINED (fit): the scene - another lane writes this voice better.\n", encoding="utf-8")
+    on_clock(clock, root / "work" / "scene" / "REPORT.md")
     pueue.finish(1)
     [outcome] = gov.tick("run").outcomes
     assert (outcome.decision, outcome.failure_class, outcome.handling) == ("failed", "declined", "reroute")
@@ -597,6 +608,7 @@ def test_a_technical_limit_and_a_stated_blocker_are_not_recorded_as_passes(root,
     (root / "work" / "blk" / "PREFLIGHT.md").write_text(
         "# Preflight\n## Understood\nx\n## Risks\n- none\n## Missing\n- the input file\n## Plan\n1. wait\n"
         "## Verdict\nblocked: the input file is missing\n", encoding="utf-8")
+    on_clock(clock, root / "work" / "unlock" / "REPORT.md", root / "work" / "blk" / "PREFLIGHT.md")
     pueue.finish(1)
     pueue.finish(2)
     outcomes = {outcome.task_id: outcome for outcome in gov.tick("run").outcomes}
@@ -636,6 +648,7 @@ def test_a_reroute_suggestion_names_only_a_lane_the_governor_runs(root, clock, p
     clock.advance(minutes=5)
     (root / "work" / "scene" / "REPORT.md").write_text("DECLINED (fit): another lane writes this better.\n",
                                                         encoding="utf-8")
+    on_clock(clock, root / "work" / "scene" / "REPORT.md")
     pueue.finish(1)
     [outcome] = gov.tick("run").outcomes
     assert outcome.failure_class == "declined"
