@@ -241,11 +241,11 @@ suggest_unused_percent = 50
 dir = ".trefoil/reports"
 first_window_hours = 24             # the first report covers this much; later ones start at the previous report
 list_limit = 30                     # lines per list in the Markdown report, then "and N more" (0 = no limit)
-# hook = ["notify-tool", "--file", "{path}"]   # full and idle reports, run with the report path; no shell;
-#                                              # shadow never calls it for full or idle reports
+# hook = ["notify-tool", "--file", "{path}"]   # full, idle and review reports and memory alerts, run with
+#                                              # the report path; no shell; shadow never calls it
 # Memory danger lines (GOVERNOR.md 8.11): when one is crossed, gov shadow/run writes an alert
-# (alert-*.md next to the reports, and the hook above) naming the largest processes and the
-# queue task that owns each. It never stops or signals a process. 0 = off.
+# (alert-*.md next to the reports; gov run also runs the hook above) naming the largest processes
+# and the queue task that owns each. It never stops or signals a process. 0 = off.
 danger_ram_free_mb = 6000           # alert when free RAM is below this
 danger_commit_percent = 85          # alert when the commit charge reaches this percent of the commit limit
 danger_vram_free_mb = 0             # alert when the GPU with the least free VRAM is below this

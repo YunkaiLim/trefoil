@@ -266,8 +266,8 @@ def _gov_loop(ctx: Any) -> int:
                     if not delivery.ok:
                         failed = True
                         _log(ctx, f"error: {delivery.note}")
-            if watch is not None:
-                failed = not _memory_alert(ctx, governor, result, watch, report_settings) or failed
+            if watch is not None:  # shadow writes the alert file and runs no hook, like every other report
+                failed = not _memory_alert(ctx, governor, result, watch, report_settings, hooks=mode != SHADOW) or failed
             count += 1
             if report_settings.every_minutes > 0:
                 now = ctx.services.clock()
@@ -289,10 +289,11 @@ def _gov_loop(ctx: Any) -> int:
 
 
 def _memory_alert(ctx: Any, governor: Governor, result: TickResult, watch: danger.DangerWatch,
-                  report_settings: report.ReportSettings) -> bool:
+                  report_settings: report.ReportSettings, *, hooks: bool = True) -> bool:
     """After a tick: write a memory alert when a danger line is crossed (at most once per
-    cool-down). It only reads the process table; nothing is stopped or signalled. False when
-    the alert could not be written."""
+    cool-down). It only reads the process table; nothing is stopped or signalled. ``hooks``
+    False (shadow mode): the alert files are written and the ``[report] hook`` is not run.
+    False when the alert could not be written or its hook failed."""
     snapshot = governor.last_snapshot
     if snapshot is None:
         return True
@@ -313,16 +314,17 @@ def _memory_alert(ctx: Any, governor: Governor, result: TickResult, watch: dange
     if alert is None:
         return True
     path = danger.alert_path(ctx.config.root / report_settings.dir, result.at)
+    hook = (list(report_settings.hook) or None) if hooks else None
     try:
-        delivery = report.deliver(report.Report(alert.markdown, alert.data), list(report_settings.hook) or None,
+        delivery = report.deliver(report.Report(alert.markdown, alert.data), hook,
                                   path=path, timeout_s=report_settings.hook_timeout_s)
     except OSError as exc:
         _log(ctx, f"error: the memory alert could not be written: {exc}")
         return False
     _log(ctx, f"memory alert written to {delivery.path}: {'; '.join(alert.crossed)}")
     if delivery.note:
-        _log(ctx, f"trefoil: {delivery.note}")
-    return True
+        _log(ctx, f"error: {delivery.note}")
+    return delivery.ok
 
 
 def _print_tick(ctx: Any, result: TickResult, shown: dict[int, tuple[Any, ...]]) -> None:

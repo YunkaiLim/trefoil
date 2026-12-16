@@ -215,12 +215,9 @@ def test_gov_status_shows_a_scaled_lane_cap(cli):
     assert json.loads(out)["lane_caps"]["codex"]["cap"] == 2
 
 
-def test_gov_writes_one_memory_alert_naming_the_owning_task(cli):
-    import sys
-
+def _memory_alert_setup(cli, hook):
     from trefoil.danger import ProcessInfo
 
-    hook = [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1] + '.hooked').write_text('x')", "{path}"]
     toml = cli.root / "trefoil.toml"
     toml.write_text(toml.read_text(encoding="utf-8") + f"\n[report]\ndanger_ram_free_mb = 30000\nhook = {json.dumps(hook)}\n",
                     encoding="utf-8")  # the fake machine has 28000 MB free
@@ -229,16 +226,52 @@ def test_gov_writes_one_memory_alert_naming_the_owning_task(cli):
     cli.processes = [ProcessInfo(50, 1, "sh", 2, ("sh", "-c", command)),
                      ProcessInfo(51, 50, "engine", 36000, ("engine", "-headless")),
                      ProcessInfo(60, 1, "browser", 3000, ("browser",))]
+
+
+def test_gov_writes_one_memory_alert_naming_the_owning_task(cli):
+    import sys
+
+    hook = [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1] + '.hooked').write_text('x')", "{path}"]
+    _memory_alert_setup(cli, hook)
     code, out, err = cli("gov", "shadow", "--ticks", "3", "--interval", "30")
     assert code == EXIT_OK
     reports = cli.root / ".trefoil" / "reports"
     alerts = sorted(reports.glob("alert-*.md"))
-    assert len(alerts) == 1 and len(list(reports.glob("*.hooked"))) == 1  # once, through the report hook too
+    assert len(alerts) == 1
+    assert list(reports.glob("*.hooked")) == []  # shadow never runs a delivery hook, the memory alert's neither
     text = alerts[0].read_text(encoding="utf-8")
     assert "free RAM 28000 MB is below the danger line of 30000 MB" in text
     assert "| 51 | engine | 36,000 MB | task #1 |" in text and "| 60 | browser | 3,000 MB | unknown |" in text
     assert "memory alert written to" in out + err
     assert not any(call[0] in ("kill", "pause", "remove") for call in cli.pueue.calls)
+
+
+def test_gov_run_hands_the_memory_alert_to_the_report_hook_once(cli):
+    import sys
+
+    hook = [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1] + '.hooked').write_text('x')", "{path}"]
+    _memory_alert_setup(cli, hook)
+    code, _, err = cli("gov", "run", "--ticks", "3", "--interval", "30")
+    assert code == EXIT_OK, err
+    reports = cli.root / ".trefoil" / "reports"
+    assert len(sorted(reports.glob("alert-*.md"))) == 1 and len(list(reports.glob("alert-*.hooked"))) == 1
+
+
+def test_gov_shadow_memory_alert_runs_no_hook_even_a_failing_one(cli):
+    """Audit 2 (a): a hook that would fail (or write anything) is never started by shadow."""
+    import sys
+
+    marker = cli.root / "hook_fired.txt"
+    hook = [sys.executable, "-c", f"import pathlib; pathlib.Path({str(marker)!r}).write_text('x'); raise SystemExit(3)"]
+    _memory_alert_setup(cli, hook)
+    code, out, _ = cli("gov", "shadow", "--once")
+    assert code == EXIT_OK and not marker.exists()
+    assert "memory alert written to" in out
+    code, out, _ = cli("gov", "run", "--once")  # run mode: the same alert is due only after the cool-down
+    assert not marker.exists()
+    cli.clock.advance(minutes=31)
+    code, out, _ = cli("gov", "run", "--once")
+    assert marker.exists() and code == EXIT_PROBLEMS and "error: report hook" in out  # a failed hook fails the loop
 
 
 # -- quick, guards, lint ------------------------------------------------------------------------------
