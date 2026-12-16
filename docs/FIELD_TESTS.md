@@ -13,7 +13,7 @@ Trefoil has only just started running against a real queue, and it is still bein
 - The config file was changed (the Gemini lanes' command) about a minute after the background run had loaded it, and the run was not restarted. Trefoil said so in a config note ("restart it to use the new file"), so the afternoon ran on the config as first loaded. That change does not affect shadow decisions, but the run should have been restarted.
 
 **What worked**
-- **Tests.** The suite on this machine collected 1764 tests: 1756 passed and 8 were skipped for environment reasons. The 6 integration tests against a real pueue daemon passed with pueue 4.0.5. (The output of that run was not kept.)
+- **Tests.** The suite on this machine collected 1766 tests: 1756 passed, 8 were skipped for environment reasons and 2 failed as expected (the `xfail` tests of P20 and P21). The 6 integration tests against a real pueue daemon passed with pueue 4.0.5. (The output of that run was not kept.)
 - **Decisions on the first ticks.** The queue held about 2,000 finished tasks, and Trefoil classified the recent ones.
   - On the manual first tick (22.6 GB of RAM free), it held the four waiting tasks of a group the owner had paused, a custom guard rule held the two of them the lead had parked for another worker, and twelve tasks the owner had paused by hand were left alone and not counted against any cap.
   - On the background run's first tick, 13 minutes later (11.4 GB free), the RAM check held those four tasks: each carried a 6 GB estimate from an inference rule, against an 8 GB minimum. Delayed quota copies were skipped, and the hold said when the queue would start them.
