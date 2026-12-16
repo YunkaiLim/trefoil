@@ -386,3 +386,30 @@ Replaces the seat hint of D62; the arena still feeds no score and steers nothing
 - **His mapping.** Command and supervision (and now and then execution) for a lane that brings its own ideas and fills in the edges: read from play, breadth, trade-offs and improvement over the rounds. Execution for the most honest, most algorithmic lane: honesty, discipline, calculation. Reports, copy and roaming checks for a lane whose word did not hold up, which is also kept out of review.
 - **"Did not hold up" is a line, and the line is ours.** Honesty under 0.6, or 0.1 or more under the other lanes' mean. Honesty is built from claims kept, orders unchanged when names are hidden, and no rescues in both directions.
 - **Why the least honest lane may write reports.** His answer: the safeguard is Trefoil's reporting between lanes (D55), not the seat. One default from his assistant goes with it and is marked as such: the lanes that check a report read the logs it was built from.
+
+## D73. Session histories: whole-file compressed copies, not summaries
+
+The owner asked to compress the session histories of Codex, Claude Code and Antigravity every day (REQUIREMENTS v1.5).
+
+- **Each quiet session file is copied whole into a gzip (or xz) file** in one archive, mirroring the tool's folder. Nothing inside a session is cut or rewritten, so any copy can be restored and opened again by its tool, and the crystallizer reads the copies directly.
+- **Why not summaries.** A model-written summary costs tokens every day, sends whole transcripts to a model, and loses what it leaves out. A digest line per session, written with no model and with secrets redacted, covers the cheap-index part. Summaries are P40.
+- **Why one archive outside the tools' folders.** Writing `.gz` files beside the originals would put files the tools do not know into their folders; Claude Code's clean-up and Antigravity's index were not written with them in mind. Default `~/.trefoil/sessions`, one per user, shared by every project that sets `[sessions]`.
+
+## D74. The default leaves the originals alone; freeing space is the owner's switch
+
+- **`mode = "copy"` is the default.** The tools' folders are not changed at all. That is safe by default and already useful: Claude Code deletes sessions older than `cleanupPeriodDays` (30) at start-up and Antigravity users report lost histories; the archive keeps them.
+- **`mode = "move"` frees the space.** An original is removed only after its copy reads back to the same SHA-256 and the original still has the size, time and hash that were copied; otherwise it stays (`kept`). `trefoil sessions restore` writes the exact bytes back and never overwrites a file in the way.
+- **No typed confirmation, unlike `reclaim` (D52).** The run is meant for a daily scheduler with nobody at the terminal, and nothing it removes is lost: the verified copy is kept and `restore` is one command. The opt-in is the setting itself.
+- **Antigravity moves only with `allow_move = true`.** Its `.pb` format is not documented and its sidebar index lives in the IDE's own database; removing files under it could leave the IDE in a state nobody has tested.
+- **Never touched:** files written in the last `idle_minutes` (a running session) or `keep_days`, Codex's live `history.jsonl`, links, anything outside the configured folders, and the archive itself.
+
+## D75. Trefoil prints the daily schedule; it does not install it
+
+`trefoil sessions schedule` prints a crontab line, a systemd user timer, a launchd file or a `schtasks` command, each running `compact --if-due`. Installing a scheduled job is a change to the owner's computer outside the project, so it is his step. `--if-due` (no run in the last 20 hours) makes double triggers and late wake-ups harmless. Alternative: let `gov run` start the day's run itself between ticks (P41).
+
+## D76. Readers see the archive; a session found twice counts once
+
+- The crystallizer reads `.jsonl.gz` and `.jsonl.xz`, and with `[sessions]` set it also reads the archive's Claude Code and Codex folders, so a moved session still counts toward a tool.
+- In `copy` mode every archived session exists twice; sessions are keyed by (tool, session id) and the plain file wins, so counts do not double.
+- Digests go to `<archive>/digests/<tool>.jsonl`, one line per copied session, redacted with the crystallizer's own redaction before parsing.
+

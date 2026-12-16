@@ -140,3 +140,15 @@ uv run trefoil --project first-project arena report --game duel
 ```
 
 它测的是推理和按规格写代码，不是长时间的编码任务。请先读[竞技场说明](docs/ARENA.md)：里面有给没有无界面 CLI 的工具用的手动路线、改算法的轮次，以及算法沙箱的限制。
+
+## 每天压缩三家的会话记录
+
+Claude Code、Codex 和 Antigravity 会把每一次会话都存在硬盘上。`trefoil sessions` 把已经安静下来的会话压缩进一个归档，每一份都逐字节核对过。默认完全不动这几个工具自己的文件；在 `[sessions]` 里设 `mode = "move"` 才会删掉原文件来腾出空间，`trefoil sessions restore` 可以把任何一份原样放回去。
+
+```
+uv run trefoil --project first-project sessions plan       # 只列出会做什么，不改任何东西
+uv run trefoil --project first-project sessions compact
+uv run trefoil --project first-project sessions schedule   # 打印这台电脑每天定时运行要用的那一行
+```
+
+各家记录存在哪、每种模式会怎样处理原文件、怎样恢复，见 [说明](docs/SESSIONS.md)（英文）。

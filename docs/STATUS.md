@@ -1,8 +1,48 @@
-# Trefoil handoff • 2026-12-16 (integration, hardening, owner's words, crew records, arena)
+# Trefoil handoff • 2026-12-16 (integration, hardening, owner's words, crew records, arena, session histories)
 
-Thirteen branches, twelve draft pull requests. Nothing here is merged; the lead merges.
+Fourteen branches, thirteen draft pull requests. Nothing here is merged; the lead merges.
 
-## Latest: game 5 and the placement page (#40, same branch, same draft)
+## Latest: daily compaction of the session histories (`duet/session-compact-1216`, a draft into `duet/arena-1-card-bench`)
+
+The owner asked on 2026-12-16 for a daily compaction of the session histories of Codex, Claude Code and Antigravity. His message is quoted in [REQUIREMENTS.md](REQUIREMENTS.md) ("v1.5"); the guide is [SESSIONS.md](SESSIONS.md); decisions D73 to D76; proposals P40 to P42.
+
+**Where it is.** A new branch on top of #40, the top of the open stack, because every pull request in the stack adds to the end of `STATUS.md`, `DECISIONS.md` and `PROPOSALS.md`; a branch from `main` or from #36 would conflict in all three. Outside its own files it touches one import and one `register` call in `cli.py`, one name in `config.py`, and the transcript reader (compressed files, counting a session once) plus five lines in `cli_tools.py`. It can be rebased onto `lead/production-1` by itself.
+
+### Done
+
+| Ask | What there is now |
+|---|---|
+| Compress the three tools' histories | `trefoil sessions compact`: every session file quiet for `keep_days` (14) goes whole into `<archive>/<tool>/...gz` (or `.xz`), read back and hashed before it counts; `index.jsonl` records each one. Default folders: `~/.claude/projects`, `~/.codex/sessions`, `~/.gemini/antigravity/conversations` and `brain`; all configurable. |
+| Every day | `trefoil sessions schedule` prints the crontab line, systemd timer, launchd file or `schtasks` command for `compact --if-due`; `--if-due` skips a run within 20 hours of the last. Installs nothing. |
+| Safe for the originals | Default `mode = "copy"`: the originals are not touched. `mode = "move"` removes Claude Code's and Codex's originals only after the copy verifies and the original still hashes the same; Antigravity's only with `allow_move = true`. `trefoil sessions restore` puts exact bytes back, never over another file. Running sessions (written in the last 120 minutes), Codex's `history.jsonl`, links and the archive are never touched. |
+| History still usable | The crystallizer reads `.gz`/`.xz`, reads the archive when `[sessions]` is set, and counts a session found twice once. One redacted digest line per Claude Code or Codex session in `<archive>/digests/`. |
+| See it | `trefoil sessions plan` (changes nothing) and `trefoil sessions list [--moved]`. |
+
+### Evidence
+
+- `tests/test_sessions.py`: 35 tests, offline, all in a temporary home built from `tests/fixtures/transcripts` and invented Antigravity bytes; all pass locally. They cover settings and their errors, the age and running-session rules, links, copy mode leaving every original's bytes and time unchanged, a grown session copied again, digests with the fixture secrets redacted, xz, move mode per tool, restore with a fresh or kept time, a file changed after its copy (kept), a damaged copy (original kept), a clash, the lock, the crystallizer counting each session once before and after a move, and every command.
+- Whole suite here: 1621 passed, 63 failed, 6 skipped, 2 xfailed; the same 63 fail on the base branch without this change (this container stands in for `psutil` and `pynvml`, so process and hardware tests cannot run). `ruff check .` is clean. CI is the full check.
+
+### Not done
+
+- **Nothing ran on the owner's computer.** The tools' folders and formats come from their public documentation and users' reports, not from a real Claude Code, Codex or Antigravity install. If a tool keeps its sessions elsewhere on his machine, `paths` must be set.
+- **Antigravity in `move` mode** has not been tried against the IDE; whether it rebuilds its sidebar from restored files is unknown. That is why it stays copy-only by default.
+- **Windows and macOS** are covered by CI only for the tests; the printed `schtasks` and launchd lines were not run.
+- No model-written summaries (P40), no governor-driven daily run (P41), research does not read the digests unless listed (P42).
+
+### Needs lead or owner
+
+- **Which mode.** `copy` (default, frees nothing, keeps a backup beyond Claude Code's 30-day clean-up) or `move` (frees the space; sessions leave the tools' resume lists until restored).
+- **Numbers that were chosen, not asked for:** `keep_days` 14, `idle_minutes` 120, gzip level 9, the 20-hour `--if-due` window, a six-hour stale lock, digests of 160 characters and eight commands, default archive `~/.trefoil/sessions`, default time 04:30.
+- **Installing the daily line** on his computer is his step.
+
+### Pitfalls
+
+- `restore --keep-time` on a Claude Code session older than `cleanupPeriodDays` lets Claude Code delete it again at its next start (the archive keeps its copy).
+- Tests must never use the default folders: they point at the real home. Every test in `test_sessions.py` sets `paths` and `archive_dir`, and the CLI tests set `[crystallizer] transcripts` too.
+- The archive copies are not redacted, only the digests are; keep the archive out of synced folders unless that is meant.
+
+## Earlier today: game 5 and the placement page (#40, same branch, same draft)
 
 After the four games below were handed over, the owner added a fifth in messages on 2026-12-16: a paper stock market with his own anti-memory design, a three-account market with a banker's seat whose purpose is to catch collusion, a reading of all five games as seats instead of a ranking, and a guiding line for the top of the docs. His messages are quoted in full in [REQUIREMENTS.md](REQUIREMENTS.md) ("v1.4 owner requirements"); the guides are [ARENA.md](ARENA.md), [arena/MARKET.md](arena/MARKET.md) and [arena/EXCHANGE.md](arena/EXCHANGE.md); decisions D64 to D72; proposals P37 to P39.
 
@@ -211,6 +251,7 @@ Nothing in step 2 stops, pauses or signals a running task, and no existing guard
 7. **#35** (`duet/owner-words-1215`), the owner's words, handoffs and research; same target. It is not in `duet/hardening-combined-1215`.
 8. **#36** (`duet/crew-1-reclaim`) into `duet/owner-words-1215`, 9. **#37** (`duet/crew-2-channel`) into #36's branch, 10. **#38** (`duet/crew-3-score-feedback`) into #37's, 11. **#39** (`duet/crew-4-entropy`) into #38's. Merge them in that order after #35, retargeting each to `lead/production-1` as the one below it lands; or merge #39's branch alone, which contains all four.
 12. **#40** (`duet/arena-1-card-bench`), the arena, into `duet/crew-4-entropy`. Merge it after #39, or rebase it onto `lead/production-1` by itself: outside its own files it touches one import and one `register` call in `cli.py`, one name in `config.py`, and the ends of `DECISIONS.md` and `PROPOSALS.md`.
+13. **The session-histories pull request** (`duet/session-compact-1216`) into `duet/arena-1-card-bench`. Merge it after #40, or rebase it onto `lead/production-1` by itself: besides its own files it touches `cli.py` (one import, one `register` call), `config.py` (one name), the crystallizer's transcript reader, `cli_tools.py`, and the ends of `DECISIONS.md` and `PROPOSALS.md`.
 
 The five hardening branches were cut from the same commit, so from the second one on they conflict with what was merged before. Every conflict is two additions at the same place; keep both:
 
