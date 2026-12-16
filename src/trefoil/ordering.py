@@ -9,6 +9,14 @@ Two owner tools, both read every tick:
   to a candidate it does not list: ``"hold"`` (the default: it is never released while the file
   is in use) or ``"after"`` (released only once no listed task is still waiting to start; it
   then keeps its usual place: priority, quota pressure, id).
+
+  An entry may also be a table (D75): ``{ task = 12, why = "...", after = [11] }``, or in the
+  JSON a release script writes, ``{"id": 12, "why": "...", "after_done": 11}``. ``why`` is shown
+  with the task's place and with its waits; ``after`` works like the card's. ``held = [...]``
+  (same entries) lists tasks the owner holds back, with ``held_why`` as the reason of an entry
+  that gives none: they are never released while listed. ``note`` is for the owner's comments.
+  Any other key fails closed in TOML, which the owner writes for Trefoil. In JSON, which another
+  tool may write with keys of its own, it is named once in a note and not read.
 - ``after``: a card field (``after: [12, "level-07"]`` in the brief's front matter) or an
   ``AFTER.txt`` in the task folder (one entry per line). The task is never released before
   every task it names finished with success. A failed or killed predecessor keeps it held
@@ -48,10 +56,18 @@ class OrderMissing(OrderError):
     """There is no file at the configured path: no order file is in use, the usual order applies."""
 
 
+TOP_KEYS = ("order", "unlisted", "held", "held_why", "note")
+ENTRY_KEYS = ("task", "id", "why", "after", "after_done", "note")  # "id" and "after_done": a release script's names
+
+
 @dataclass(frozen=True)
 class OrderFile:
     entries: tuple[str, ...]  # as strings ("12" for a task id), without repeats
     unlisted: str = UNLISTED_HOLD  # what happens to a candidate the file does not list
+    why: dict[str, str] = field(default_factory=dict)  # entry -> its one-line reason, from a table entry
+    after: dict[str, tuple[str, ...]] = field(default_factory=dict)  # entry -> the entries it waits for
+    held: dict[str, str] = field(default_factory=dict)  # entry -> why the owner holds it (the held list)
+    notes: tuple[str, ...] = ()  # keys of a JSON file that are not read, in words
 
 
 def load_order(path: Path) -> tuple[str, ...]:
@@ -79,24 +95,91 @@ def read_order_file(path: Path) -> OrderFile:
     except (ValueError, tomllib.TOMLDecodeError) as exc:
         raise OrderError(f"order file {path} is not valid {'JSON' if path.suffix.lower() == '.json' else 'TOML'}: "
                          f"{exc}") from exc
+    reader = _Reader(path, lenient=path.suffix.lower() == ".json")
     unlisted = UNLISTED_HOLD
+    held_raw: Any = []
+    held_why: Any = ""
     if isinstance(data, Mapping):
-        unknown = [key for key in data if key not in ("order", "unlisted")]
-        if unknown:
-            raise OrderError(f"order file {path} has an unknown key {unknown[0]!r} (use order and unlisted)")
+        for key in data:
+            if key not in TOP_KEYS:
+                reader.unknown(f"key {key!r}", TOP_KEYS)
         unlisted = data.get("unlisted", UNLISTED_HOLD)
         if unlisted not in UNLISTED:
             raise OrderError(f"order file {path}: unlisted must be \"hold\" or \"after\", not {unlisted!r}")
+        held_raw = data.get("held", [])
+        held_why = data.get("held_why", "")
         data = data.get("order")
     if not isinstance(data, list):
         raise OrderError(f"order file {path} must hold a list of task ids or card ids (TOML: order = [...])")
+    if held_raw is None:
+        held_raw = []
+    if not isinstance(held_raw, list):
+        raise OrderError(f"order file {path}: held must be a list of task ids, card ids or tables")
+    if held_why is None:
+        held_why = ""
+    if not isinstance(held_why, str):
+        raise OrderError(f"order file {path}: held_why must be text")
     entries: list[str] = []
+    why: dict[str, str] = {}
     for item in data:
-        entry = normalize(item)
-        if entry is None:
-            raise OrderError(f"order file {path}: {item!r} is not a task id or a card id")
+        entry, reason = reader.entry(item, "order")
         entries.append(entry)
-    return OrderFile(tuple(dict.fromkeys(entries)), unlisted)
+        if reason:
+            why.setdefault(entry, reason)
+    held: dict[str, str] = {}
+    for item in held_raw:
+        entry, reason = reader.entry(item, "held")
+        held.setdefault(entry, reason or " ".join(held_why.split()))
+    return OrderFile(tuple(dict.fromkeys(entries)), unlisted, why, dict(reader.after), held,
+                     tuple(dict.fromkeys(reader.notes)))
+
+
+class _Reader:
+    """Reads plain and table entries of one order file and collects each table's ``after``."""
+
+    def __init__(self, path: Path, lenient: bool) -> None:
+        self.path = path
+        self.lenient = lenient  # JSON: unknown keys are named in a note, not refused
+        self.after: dict[str, tuple[str, ...]] = {}
+        self.notes: list[str] = []
+
+    def unknown(self, what: str, known: Sequence[str]) -> None:
+        if not self.lenient:
+            raise OrderError(f"order file {self.path} has an unknown {what} (use {', '.join(known)})")
+        self.notes.append(f"{what} is not read (Trefoil reads {', '.join(known)}); it is ignored")
+
+    def entry(self, item: Any, where: str) -> tuple[str, str]:
+        """``(entry, why)``: the entry as a string (``"12"`` for a task id) and its ``why``, or ``""``."""
+        if not isinstance(item, Mapping):
+            entry = normalize(item)
+            if entry is None:
+                raise OrderError(f"order file {self.path}: {item!r} is not a task id or a card id")
+            return entry, ""
+        named = [key for key in ("task", "id") if item.get(key) is not None]
+        entry = normalize(item[named[0]]) if named else None
+        if entry is None or (len(named) == 2 and normalize(item["id"]) != entry):
+            raise OrderError(f"order file {self.path}: {where} entry {dict(item)!r} needs one task id or card id "
+                             f"(task or id)")
+        for key in item:
+            if key not in ENTRY_KEYS:
+                self.unknown(f"key {key!r} in {where} entry {entry!r}", ENTRY_KEYS)
+        why = item.get("why")
+        if why is not None and not isinstance(why, str):
+            raise OrderError(f"order file {self.path}: why of {where} entry {entry!r} must be text")
+        waits: list[str] = []
+        for key in ("after", "after_done"):
+            raw = item.get(key)
+            if raw is None or raw == "":
+                continue
+            for value in raw if isinstance(raw, list) else [raw]:
+                found = normalize(value)
+                if found is None:
+                    raise OrderError(f"order file {self.path}: {key} of {where} entry {entry!r}: {value!r} is not a "
+                                     f"task id or a card id")
+                waits.append(found)
+        if waits:
+            self.after[entry] = tuple(dict.fromkeys([*self.after.get(entry, ()), *waits]))
+        return entry, " ".join((why or "").split())
 
 
 def normalize(item: Any) -> str | None:

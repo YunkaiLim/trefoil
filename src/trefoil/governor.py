@@ -944,6 +944,7 @@ class Governor:
         self._submitted_lanes: set[str] = set()  # copies not yet in the current snapshot
         self.commit_percent: Callable[[], float | None] | None = None  # for the danger lines; None: read the machine
         self._order_problem: str | None = None  # the order-file note of the current episode (said once)
+        self._order_unread: tuple[str, ...] = ()  # the order file's unread keys already named (D75)
         self._danger_noted = False  # the idle-versus-danger note of the current danger episode was written
         self._release_log: unreleased.ReleaseLog | None = None  # run-mode releases in the decision log, read once
         self._released_ever: set[int] = set()  # tasks this governor released (run mode), kept after they start
@@ -1394,14 +1395,22 @@ class Governor:
         if paused and not self._may_resume(task):
             return replace(base, reasons=(self.left_alone_reason(task),), notes=tuple(notes))
         if task.id in tick.order.positions:
-            notes.append(f"order position {tick.order.positions[task.id]} of {tick.order.size} ({tick.order.source})")
+            why = tick.order.why.get(task.id)
+            notes.append(f"order position {tick.order.positions[task.id]} of {tick.order.size} ({tick.order.source})"
+                         + (f": {why}" if why else ""))
+        if task.id in tick.order.file_after and not paused:
+            notes.append(f"order file {tick.order.source}: after {', '.join(tick.order.file_after[task.id])} "
+                         f"(released only once each of these succeeded)")
         cycle = None if paused else tick.order.cycles.get(task.id)
         if cycle is not None:
             return replace(base, reasons=(
-                f"after: cycle {ordering.describe_cycle(cycle)}; none of these is released until an AFTER.txt or a "
-                f"card's after list on the cycle changes",), notes=tuple(notes))
+                f"after: cycle {ordering.describe_cycle(cycle)}; none of these is released until an AFTER.txt, a "
+                f"card's after list or the order file's after on the cycle changes",), notes=tuple(notes))
         if tick.order.blocked and not paused:
             return replace(base, action=HOLD, reasons=(tick.order.blocked,), notes=tuple(notes))
+        held = None if paused else tick.order.held.get(task.id)
+        if held is not None:  # the owner holds it back in the order file: nothing else is asked (D75)
+            return replace(base, action=HOLD, reasons=(held,), notes=tuple(notes))
         unlisted = None if paused else self._unlisted_reason(task, tick)
         if unlisted is not None:
             return replace(base, action=HOLD, reasons=(unlisted,), notes=tuple(notes))
@@ -1507,7 +1516,8 @@ class Governor:
 
     def _ordering(self, tasks: Sequence[ExternalTask], profiles: Mapping[int, TaskProfile],
                   notes: list[str]) -> _Ordering:
-        """This tick's names for tasks, their resolved ``after`` lists, cycles and order positions."""
+        """This tick's names for tasks, their resolved ``after`` lists (the card's or AFTER.txt, and
+        the order file's), cycles, order positions, and the tasks the order file holds (D75)."""
         aliases = ordering.Aliases()
         for task in tasks:
             aliases.add(task.label, task.id)
@@ -1518,53 +1528,94 @@ class Governor:
             if task_profile is not None:
                 aliases.add(task_profile.card_id, task.id)
         ids = [task.id for task in tasks]
-        resolved: dict[int, list[tuple[str, int | None, str]]] = {}
+        result = _Ordering()
+        file_after: dict[int, list[str]] = {}
+        order_file = self._read_order_file(result, notes)
+        if order_file is not None:
+            ambiguous: set[str] = set()
+
+            def queued(entry: str) -> int | None:
+                dep, problem = aliases.resolve(entry, ids)
+                if dep is None or dep not in ids:
+                    if problem and "more than one" in problem and entry not in ambiguous:
+                        ambiguous.add(entry)
+                        notes.append(f"order file: {problem}")
+                    return None  # a task that is gone, or a card that is not queued yet
+                return dep
+
+            position = 0
+            for entry in order_file.entries:
+                dep = queued(entry)
+                if dep is not None and dep not in result.positions:
+                    position += 1
+                    result.positions[dep] = position
+            result.size = len(order_file.entries)
+            for entry, why in order_file.why.items():
+                if (dep := queued(entry)) is not None:
+                    result.why.setdefault(dep, why)
+            for entry, waits in order_file.after.items():
+                if (dep := queued(entry)) is not None:
+                    file_after.setdefault(dep, []).extend(waits)
+            for entry, why in order_file.held.items():
+                # a name for more than one task holds each of them: the safer reading of the owner's hold (D43)
+                matches = [int(entry)] if entry.isdigit() else sorted(aliases.by_name.get(entry, ()))
+                if len(matches) > 1:
+                    notes.append(f"order file: held entry '{entry}' names more than one task "
+                                 f"({', '.join(f'#{task_id}' for task_id in matches)}); each of them is held")
+                for dep in matches:
+                    if dep in ids:
+                        result.held.setdefault(dep, f"owner held ({result.source}): " + (
+                            why or "listed under held in the order file; it is released once it leaves that list"))
         edges: dict[int, list[int]] = {}
         for task in tasks:
             task_profile = profiles.get(task.id)
-            if task.status == DONE or task_profile is None or not task_profile.after:
+            if task.status == DONE or task_profile is None:
+                continue
+            wanted = list(dict.fromkeys([*task_profile.after, *file_after.get(task.id, ())]))
+            if not wanted:
                 continue
             entries = []
-            for entry in task_profile.after:
+            for entry in wanted:
                 dep, problem = aliases.resolve(entry, ids)
                 entries.append((entry, dep, problem))
-            resolved[task.id] = entries
+            result.resolved[task.id] = entries
             edges[task.id] = [dep for _, dep, _ in entries if dep is not None]
-        result = _Ordering(resolved=resolved, cycles=ordering.find_cycles(edges))
-        if self.settings.order_file:
-            path = Path(self.settings.order_file)
-            path = path if path.is_absolute() else self.config.root / path
-            result.source = self.settings.order_file
-            try:
-                order_file = ordering.read_order_file(path)
-            except ordering.OrderMissing as exc:
-                # no file at the path: no order file is in use (the owner removes it to lift the order)
-                self._order_note(f"{exc}; no order file is in use and the usual order is used", notes)
-                return result
-            except ordering.OrderError as exc:
-                # the file is there but cannot be used: its rule is unknown, so nothing new is released
-                result.blocked = (f"the order file cannot be used: {exc}; every new release is held until the "
-                                  f"file is fixed or removed")
-                self._order_note(f"{exc}; it exists but cannot be used, so every new release is held until it is "
-                                 f"fixed or removed (resumes of paused tasks go on)", notes)
-                return result
-            if self._order_problem is not None:
-                notes.append(f"order file {self.settings.order_file} can be read again; releases follow it")
-                self._order_problem = None
-            entries = order_file.entries
-            result.unlisted = order_file.unlisted
-            position = 0
-            for entry in entries:
-                dep, problem = aliases.resolve(entry, ids)
-                if dep is None or dep not in ids:
-                    if problem and "more than one" in problem:
-                        notes.append(f"order file: {problem}")
-                    continue  # a task that is gone, or a card that is not queued yet
-                if dep not in result.positions:
-                    position += 1
-                    result.positions[dep] = position
-            result.size = len(entries)
+        result.cycles = ordering.find_cycles(edges)
+        result.file_after = {task_id: tuple(dict.fromkeys(waits)) for task_id, waits in file_after.items()}
         return result
+
+    def _read_order_file(self, result: _Ordering, notes: list[str]) -> ordering.OrderFile | None:
+        """The order file in use, or None: none is configured or there is none at the path (the
+        usual order), or it cannot be used (``result.blocked`` then holds every new release)."""
+        if not self.settings.order_file:
+            return None
+        path = Path(self.settings.order_file)
+        path = path if path.is_absolute() else self.config.root / path
+        result.source = self.settings.order_file
+        try:
+            order_file = ordering.read_order_file(path)
+        except ordering.OrderMissing as exc:
+            # no file at the path: no order file is in use (the owner removes it to lift the order)
+            self._order_note(f"{exc}; no order file is in use and the usual order is used", notes)
+            self._order_unread = ()
+            return None
+        except ordering.OrderError as exc:
+            # the file is there but cannot be used: its rule is unknown, so nothing new is released
+            result.blocked = (f"the order file cannot be used: {exc}; every new release is held until the "
+                              f"file is fixed or removed")
+            self._order_note(f"{exc}; it exists but cannot be used, so every new release is held until it is "
+                             f"fixed or removed (resumes of paused tasks go on)", notes)
+            self._order_unread = ()
+            return None
+        if self._order_problem is not None:
+            notes.append(f"order file {self.settings.order_file} can be read again; releases follow it")
+            self._order_problem = None
+        # keys a JSON order file has that Trefoil does not read: each said once, while the file has it
+        notes.extend(f"order file {self.settings.order_file}: {note}"
+                     for note in order_file.notes if note not in self._order_unread)
+        self._order_unread = order_file.notes
+        result.unlisted = order_file.unlisted
+        return order_file
 
     def _order_note(self, text: str, notes: list[str]) -> None:
         """One note per episode: said when the order-file problem starts or changes, not on every tick."""
@@ -1580,7 +1631,7 @@ class Governor:
         if not order.unlisted or task.id in order.positions:
             return None
         waiting = sorted((task_id for task_id in order.positions
-                          if task_id not in tick.started_ids
+                          if task_id not in tick.started_ids and task_id not in order.held
                           and (listed := tick.by_id.get(task_id)) is not None and listed.status in (QUEUED, STASHED)),
                          key=lambda task_id: order.positions[task_id])
         if order.unlisted == ordering.UNLISTED_HOLD:
@@ -1596,25 +1647,34 @@ class Governor:
     def _after_reasons(self, task: ExternalTask, tick: _TickState) -> list[str]:
         reasons = []
         succeeded = self._load_succeeded()
+        from_file = tick.order.file_after.get(task.id, ())
+        why = tick.order.why.get(task.id)
+        said = f" (order file {tick.order.source}" + (f": {why})" if why else ")")  # an after the order file gave
         for entry, dep, problem in tick.order.resolved.get(task.id, ()):
-            if dep is None:
-                reasons.append(f"after: {problem}")
-                continue
-            other = tick.by_id.get(dep)
-            off = self.off_request_reason(dep)
-            if off is not None and (other is None or (other.status == DONE and other.succeeded)):
-                reasons.append(f"waiting for #{dep}: {off}")
-                continue
-            if other is None:
-                if str(dep) not in succeeded:
-                    reasons.append(f"waiting for #{dep}: it is not in the queue and no record shows that it succeeded "
-                                   f"(take it out of the after list if it is done)")
-            elif other.status != DONE:
-                reasons.append(f"waiting for #{dep} ({other.describe()})")
-            elif not other.succeeded:
-                reasons.append(f"waiting: #{dep} failed ({other.describe()}); it stays held until #{dep} succeeds or "
-                               f"leaves its after list")
+            reason = self._after_reason(dep, problem, tick, succeeded)
+            if reason is not None:
+                reasons.append(reason + said if entry in from_file else reason)
         return reasons
+
+    def _after_reason(self, dep: int | None, problem: str, tick: _TickState, succeeded: Mapping[str, str]) -> str | None:
+        """Why one ``after`` entry is not met yet, or None once its task succeeded."""
+        if dep is None:
+            return f"after: {problem}"
+        other = tick.by_id.get(dep)
+        off = self.off_request_reason(dep)
+        if off is not None and (other is None or (other.status == DONE and other.succeeded)):
+            return f"waiting for #{dep}: {off}"
+        if other is None:
+            if str(dep) in succeeded:
+                return None
+            return (f"waiting for #{dep}: it is not in the queue and no record shows that it succeeded "
+                    f"(take it out of the after list if it is done)")
+        if other.status != DONE:
+            return f"waiting for #{dep} ({other.describe()})"
+        if not other.succeeded:
+            return (f"waiting: #{dep} failed ({other.describe()}); it stays held until #{dep} succeeds or "
+                    f"leaves its after list")
+        return None
 
     def _load_succeeded(self) -> dict[str, str]:
         if self._succeeded is None:
@@ -2495,6 +2555,9 @@ class _Ordering:
     source: str = ""
     unlisted: str = ""  # the order file's rule for candidates it does not list; empty: no order file in use
     blocked: str = ""  # the order file exists but cannot be used: the hold reason of every new release
+    why: dict[int, str] = field(default_factory=dict)  # task id -> the order file's one-line reason for it (D75)
+    file_after: dict[int, tuple[str, ...]] = field(default_factory=dict)  # task id -> the order file's after entries
+    held: dict[int, str] = field(default_factory=dict)  # task id -> its hold reason: the owner holds it in the file
 
 
 class _TickState:

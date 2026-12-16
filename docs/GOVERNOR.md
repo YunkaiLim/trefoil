@@ -351,7 +351,36 @@ unlisted = "hold"    # the default: an unlisted task is never released while the
 
 With `unlisted = "hold"` and no listed task still stashed or queued, every candidate is held: that is what the rule asks for, and the reason says so (`...; the order file lists nothing that is queued`). Whoever edits the list owns the rule, which is why `unlisted` lives in the order file next to `order` and not in `trefoil.toml` (D42).
 
-**A file that cannot be used fails closed (D42).** A file that exists but cannot be read or parsed, or that has an unknown key or an `unlisted` other than `"hold"` or `"after"`, holds every new release in the governed groups: its rule is unknown, so nothing is released past it. Each candidate is held with `the order file cannot be used: <why>; every new release is held until the file is fixed or removed` (a held queued task is stashed again, as for any hold). The tick notes say so once per episode: at the first tick with the problem, again when the problem changes, and once more when the file can be read again (`order file FILE can be read again; releases follow it`); the episode is kept in memory, so a restarted governor says it once more. A paused task the governor resumes was admitted before and is still resumed. A file that is not there at all is different: it means "no order file", the usual order applies, and one note per episode says so.
+**Entries as tables, and a held list (D75).** An entry may also be a table, so the file can say why and after what:
+
+```toml
+note = "read top to bottom"   # for the owner; not read
+order = [
+    { task = 12, why = "the schema first" },
+    { task = 13, why = "uses the new schema", after = [12] },
+    "docs-refresh",             # plain entries work as before
+]
+held_why = "held until the owner finishes the play-test"
+held = [ { task = 14, why = "waits for the owner's play-test" }, 15 ]
+```
+
+- `task` is the id or name. `why` is one line: `gov explain` shows it with the task's place (`order position 2 of 3 (FILE): uses the new schema`), and it is added to every wait the file's `after` causes (`waiting for #12 (Running) (order file FILE: uses the new schema)`), so the report's held list carries it too.
+- `after` is the same as the card's `after` (below): the task is not released until each entry finished with success, and a failed one keeps it held. The file's `after` adds to the card's or `AFTER.txt`; cycles across them are refused the same way. `gov explain` notes `order file FILE: after 12`.
+- `held` lists tasks the owner keeps back, with the same entries. A held task is never released while it is listed: it is held with `owner held (FILE): <why>`, the entry's `why` or else `held_why`, and nothing else is asked (in run mode a held queued task is stashed again). A name that matches more than one task holds each of them, with a note. A held listed task does not keep unlisted tasks waiting under `unlisted = "after"`. Taking it out of `held` makes it an ordinary listed entry, or an unlisted one.
+- `note` (top level or in an entry) is for comments and is not read.
+
+**A release script's JSON, as it is.** A file an existing release script writes can be named as the order file without a converter, so `gov shadow` and `gov agreement` (8.8) can judge ordered work next to that script before run mode. The JSON may use `id` for `task` and `after_done` (one entry, a list, or `null`) for `after`:
+
+```json
+{"order": [{"id": 12, "why": "the schema first", "after_done": null},
+           {"id": 13, "why": "uses the new schema", "after_done": 12}],
+ "held": [{"id": 14, "why": "held until the owner finishes a play-test"}],
+ "generated_at": "2026-01-05T12:00:00Z"}
+```
+
+Keys Trefoil does not read are left alone in a JSON file, which another tool writes with keys of its own: each is named once in a tick note (`order file FILE: key 'generated_at' is not read ...; it is ignored`), while the file has it. In a TOML file, which the owner writes for Trefoil, an unknown key still fails closed (below), so a typo such as `hled = [...]` cannot quietly release what it meant to hold. A task that only an unread key names is unlisted, so `unlisted = "hold"` still holds it. `gov agreement` counts `owner held` and the file's waits as the release order (`release order or after`).
+
+**A file that cannot be used fails closed (D42).** A file that exists but cannot be read or parsed, or that has an unknown key (TOML; in JSON it is noted, above), an `unlisted` other than `"hold"` or `"after"`, a table entry without one task id or name, a `why` that is not text, an `after` entry that is not an id or a name, or a `held` that is not a list, holds every new release in the governed groups: its rule is unknown, so nothing is released past it. Each candidate is held with `the order file cannot be used: <why>; every new release is held until the file is fixed or removed` (a held queued task is stashed again, as for any hold). The tick notes say so once per episode: at the first tick with the problem, again when the problem changes, and once more when the file can be read again (`order file FILE can be read again; releases follow it`); the episode is kept in memory, so a restarted governor says it once more. A paused task the governor resumes was admitted before and is still resumed. A file that is not there at all is different: it means "no order file", the usual order applies, and one note per episode says so.
 
 **Parking one task.** To keep a single task back without listing everything else, a lead drops a file in its task folder and gives the project a guard rule that holds on it (GUARDS.md, `[[guards.rules]]`):
 
@@ -367,7 +396,7 @@ examples.fail = [{ files = ["TASK.md", "HELD_other-worker.txt"] }]
 
 The task is held with the rule's name while any `HELD_*.txt` is in its folder, and released at the next tick after the file is removed. A held task takes no slot, so the next candidate goes in its place. `gov explain` shows `order position k of n (file)`.
 
-**`after`.** A task waits for other tasks with an `AFTER.txt` in its task folder (one entry per line; blank lines and `#` comments are ignored, but a line starting `#12` names task 12) or with an `after: [12, "schema-migration"]` field in its card's front matter. `AFTER.txt` wins when both are there. The task is not released until every task it names finished with success:
+**`after`.** A task waits for other tasks with an `AFTER.txt` in its task folder (one entry per line; blank lines and `#` comments are ignored, but a line starting `#12` names task 12) or with an `after: [12, "schema-migration"]` field in its card's front matter. `AFTER.txt` wins when both are there. The order file's `after` (above) adds to either. The task is not released until every task it names finished with success:
 
 | Predecessor | Hold reason |
 | --- | --- |
