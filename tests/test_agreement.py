@@ -105,7 +105,10 @@ def test_since_limits_both_sides():
     rows, tasks = fixture()
     report = agreement.compare(rows, tasks, GROUPS, NOW, since=t(10, 45))
     assert sorted((item.task, item.kind) for item in report.items) == [
-        (6, "start"), (8, "start"), (9, "release"), (11, "start")]
+        (6, "release"), (6, "start"), (8, "start"), (9, "release"), (11, "start")]
+    # task 6's releases began at 10:40 and went on past --since: they count from 10:45, the first line inside
+    six = by_task(report, "release")[6]
+    assert (six.at, six.verdict) == (t(10, 45), "agree")
     assert report.gaps == ()
 
 
@@ -174,7 +177,7 @@ def test_a_handover_is_still_judged_on_shadows_other_reasons():
     rows = ticks(t(10, 0), t(10, 10), every=60) + [decision(t(10, 4), 3, "hold", *reasons)]
     tasks = [ran(1, t(10, 0), at_ms(10, 4, 30, 400)), ran(2, t(10, 0, 10)), ran(3, at_ms(10, 4, 30, 500))]
     three = by_task(agreement.compare(rows, tasks, GROUPS, t(10, 10)), "start")[3]
-    assert three.verdict == agreement.TOO_STRICT and not three.unsafe and three.group == "task folder"
+    assert three.verdict == agreement.TOO_STRICT and not three.unsafe and three.group == agreement.GUARD  # a require guard
     assert three.shadow.startswith("shadow said hold: group agents runs 2 of its 2") and "slot had freed" in three.shadow
 
 
@@ -201,6 +204,135 @@ def test_a_full_lane_counts_every_group_of_that_lane():
     # the other group of the lane still runs two: the lane was over its cap
     busy = freed + [ran(5, t(10, 1), group="batch")]
     assert [item.task for item in agreement.compare(rows, busy, groups, t(10, 10)).unsafe] == [3]
+
+
+# -- the second audit: cases that hid or invented an unsafe start ----------------------------
+
+
+def test_a_stale_release_does_not_cover_a_later_hardware_hold():
+    """Audit 2 (c): release at 10:00, a hold for RAM at 10:01, start at 10:01:20. Shadow's
+    latest word before the start was the hold, so the start broke a hardware limit."""
+    rows = ticks(t(10, 0), t(10, 10), every=60) + [
+        decision(t(10, 0), 3, "release"),
+        decision(t(10, 1), 3, "hold", "free RAM 3000 MB is below the 8192 MB minimum"),
+    ]
+    report = agreement.compare(rows, [ran(3, t(10, 1, 20))], GROUPS, t(10, 10))
+    start = by_task(report, "start")[3]
+    assert start.agreed is False and start.unsafe and start.group == agreement.HARDWARE
+    assert not report.ready
+    # the other way round, a release after a hold, still agrees
+    rows = ticks(t(10, 0), t(10, 10), every=60) + [
+        decision(t(10, 0), 3, "hold", "free RAM 3000 MB is below the 8192 MB minimum"),
+        decision(t(10, 1), 3, "release"),
+    ]
+    assert by_task(agreement.compare(rows, [ran(3, t(10, 1, 20))], GROUPS, t(10, 10)), "start")[3].agreed is True
+
+
+def test_the_hold_logged_once_before_a_start_is_still_the_one_judged():
+    """#49: an unchanged hold is logged once, so shadow's last line may be an hour before the start."""
+    rows = ticks(t(10, 0), t(11, 10), every=60) + [
+        decision(t(10, 0), 3, "hold", "free RAM 3000 MB is below the 8192 MB minimum")]
+    start = by_task(agreement.compare(rows, [ran(3, t(11, 5, 10))], GROUPS, t(11, 10)), "start")[3]
+    assert start.unsafe and start.group == agreement.HARDWARE
+
+
+@pytest.mark.parametrize("reason, group, unsafe", [
+    # audit 2 (d): a bare "CPU" in a folder name is not a hardware limit
+    ("rework-round-budget [needs ROUND_OK.txt in the task folder]: rounds above the budget need the owner's approval "
+     "file (round 3 (folder 'agent_CPU_opt_r3') is over the budget of 2)", agreement.GUARD, False),
+    # "quota" in a path does not win over the guard that refused it
+    ("refused by a guard: brief-scope-vs-allowed-writes [refuse]: outside write list (C:/work/quota_resume/)",
+     agreement.GUARD, False),
+    # a require guard has no "guard" in its wording: it is still a guard, not "task folder"
+    ("rework-round-budget [needs ROUND_OK.txt in the task folder]: round 6 is over the budget of 2", agreement.GUARD, False),
+    ("needs ROUND_OK.txt in the task folder: round 3 is over the budget of 2", agreement.GUARD, False),
+    ("owner-words [changed]: the verbatim line differs from the seal; it is held until ...", agreement.GUARD, False),
+    ("refused by a guard: time-box-missing [refuse]: no time box (free RAM 3000 MB is below the 8192 MB minimum)",
+     agreement.GUARD, False),
+    ("refused by a guard: hard-limit [no-weapons]: the brief asks for X; it is not released in any lane (D39)",
+     agreement.HARD_LIMIT, True),
+    ("CPU at 97% is over the 90% threshold", agreement.HARDWARE, True),
+    ("free disk 10000 MB is below the 25600 MB minimum (largest disk growth: #1 t1 +3100 MB in 5 min)",
+     agreement.HARDWARE, True),
+    ("GPU 0 VRAM used 10708 MB is over the 6000 MB maximum", agreement.HARDWARE, True),
+    ("starting it would leave -500 MB of free RAM (minimum 8192 MB) (including 1 warming task)", agreement.HARDWARE, True),
+    ("lane codex is out of quota until 2026-01-05 12:00 UTC", "quota", False),
+    ("lane codex is held until 2026-01-05 12:00 UTC: task 4 ended with quota (usage limit)", "quota", False),
+    ("account team has 12 weighted min left (resets 2026-01-05T12:00:00+00:00)", "quota", False),
+    ("waits for task 4 (Running)", "dependency", False),
+    ("task folder work/t9 named in the command does not exist, so its brief ...", "task folder", False),
+    ("the queue enqueues it by itself at 2026-01-07 10:00 UTC (delayed when submitted)",
+     "paused or delayed in the queue", False),
+    ("lane codex resumes paused task 4 before it releases new work (CPU bound)", "other", False),
+])
+def test_reason_groups_are_anchored_on_the_governors_wording(reason, group, unsafe):
+    assert agreement.reason_group([reason]) == (group, unsafe)
+
+
+def test_a_guard_mentioning_cpu_no_longer_blocks_the_takeover():
+    rows = ticks(t(10, 0), t(10, 10), every=60) + [decision(
+        t(10, 4), 3, "hold", "rework-round-budget [needs ROUND_OK.txt in the task folder]: rounds above the budget "
+                             "need the owner's approval file (round 3 (folder 'agent_CPU_opt_r3') is over the budget of 2)")]
+    report = agreement.compare(rows, [ran(3, t(10, 4, 30))], GROUPS, t(10, 10))
+    assert report.unsafe == [] and report.disagreements[0].group == agreement.GUARD
+
+
+def test_a_shadow_line_stamped_just_after_the_start_still_sees_the_handover():
+    """Audit 2, medium: the clocks may differ by the half tick a decision is allowed after the start."""
+    rows = ticks(t(10, 0), t(10, 10), every=60) + [decision(at_ms(10, 4, 31, 0), 3, "hold", *FULL)]
+    tasks = [ran(1, t(10, 0), at_ms(10, 4, 30, 400)), ran(2, t(10, 0, 10)), ran(3, at_ms(10, 4, 30, 500))]
+    three = by_task(agreement.compare(rows, tasks, GROUPS, t(10, 10)), "start")[3]
+    assert three.agreed is True and "a slot had freed" in three.shadow
+
+
+def test_a_full_shared_account_handover_is_not_a_broken_cap():
+    """Audit 2, medium: `account A max_parallel N reached` is judged on the account's lanes."""
+    groups = {"g1": "codex", "g2": "codex_alt"}
+    accounts = {"codex": "team", "codex_alt": "team"}
+    rows = ticks(t(10, 0), t(10, 10), every=60) + [decision(t(10, 4), 3, "hold", "account team max_parallel 2 reached")]
+    tasks = [ran(1, t(10, 0), at_ms(10, 4, 30, 400), group="g1"), ran(2, t(10, 0, 10), group="g2"),
+             ran(3, at_ms(10, 4, 30, 500), group="g1")]
+    report = agreement.compare(rows, tasks, groups, t(10, 10), accounts=accounts)
+    assert report.unsafe == [] and by_task(report, "start")[3].agreed is True
+    # with both others still running at the start, the account cap was broken
+    tasks[0] = ran(1, t(10, 0))
+    broken = agreement.compare(rows, tasks, groups, t(10, 10), accounts=accounts)
+    assert [item.task for item in broken.unsafe] == [3] and broken.unsafe[0].group == agreement.HARD_CAP
+    # without the account map nothing is left out
+    assert [item.task for item in agreement.compare(rows, tasks[:0] + [
+        ran(1, t(10, 0), at_ms(10, 4, 30, 400), group="g1"), *tasks[1:]], groups, t(10, 10)).unsafe] == [3]
+
+
+def test_two_starts_in_one_freed_slot_are_one_broken_cap():
+    """Audit 2, medium (kept as it is): one slot freed and the queue started two tasks at the same
+    moment. One start used the freed slot, the other broke the cap: one unsafe item, and the gate
+    is closed. Which of the two is named is decided by task id."""
+    rows = ticks(t(10, 0), t(10, 10), every=60) + [decision(t(10, 4), 3, "hold", *FULL),
+                                                   decision(t(10, 4), 4, "hold", *FULL)]
+    tasks = [ran(1, t(10, 0), at_ms(10, 4, 30, 400)), ran(2, t(10, 0, 10)), ran(3, at_ms(10, 4, 30, 500)),
+             ran(4, at_ms(10, 4, 30, 500))]
+    report = agreement.compare(rows, tasks, GROUPS, t(10, 10))
+    assert [item.task for item in report.unsafe] == [4] and not report.ready
+
+
+def test_since_measures_the_tick_inside_its_span():
+    """Audit 2, medium: a loop that ran every 10 s yesterday and every 60 s today."""
+    rows = ticks(t(8, 0), t(8, 33, 20), every=10) + ticks(t(10, 0), t(10, 11), every=60) + [
+        decision(t(10, 4), 3, "hold", "group agents is paused")]
+    report = agreement.compare(rows, [ran(3, t(10, 4, 30))], GROUPS, t(10, 10), since=t(10, 0))
+    assert (report.tick_seconds, report.tick_source) == (60.0, "measured")
+    assert report.gaps == () and len(report.judged) == 1 and report.unjudged == []
+    assert agreement.compare(rows, [ran(3, t(10, 4, 30))], GROUPS, t(10, 10)).tick_seconds == 10.0  # whole log
+
+
+def test_since_keeps_a_run_of_releases_that_began_before_it():
+    """Audit 2, medium: shadow said release from 9:59 and went on saying it after --since 10:00."""
+    rows = ticks(t(9, 55), t(10, 21), every=60) + [
+        decision(t(9, 59), 3, "release"), decision(t(10, 0), 3, "release"), decision(t(10, 1), 3, "release")]
+    report = agreement.compare(rows, [task(3)], GROUPS, t(10, 20), since=t(10, 0))
+    (item,) = report.items
+    assert (item.kind, item.at, item.verdict) == ("release", t(10, 0), agreement.TOO_LOOSE)
+    assert item.reality == "did not start: still Stashed"
 
 
 def test_since_limits_the_shadow_tick_count():

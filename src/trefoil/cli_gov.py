@@ -451,7 +451,8 @@ def _gov_agreement(ctx: Any) -> int:
     rows = read_decision_log(ctx.config.state_dir / LOG_FILE)
     result = agreement.compare(rows, tasks, settings.groups, now, since=since, window_minutes=args.window_min,
                                tick_seconds=args.tick_s, threshold=settings.takeover_agreement_min,
-                               groups_paused=settings.groups_paused)
+                               groups_paused=settings.groups_paused,
+                               accounts={name: lane.account for name, lane in ctx.config.lanes.items() if lane.account})
     if args.json:
         ctx.say(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
     else:

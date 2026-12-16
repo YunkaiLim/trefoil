@@ -64,28 +64,43 @@ DEFAULT_THRESHOLD = 95.0
 GAP_TICKS = 3.0  # two ticks further apart than this many ticks leave a gap between them
 
 # Reason groups, checked in this order. The first three are limits reality must not break.
+# Every pattern is anchored on the start of a reason, in the wording the governor writes: a
+# guard's own text, a folder name or an owner's "why" may say anything ("CPU", "quota",
+# "folder"), and must not move a reason into another group, least of all an unsafe one.
 HARD_LIMIT = "hard limit"
 HARD_CAP = "hard cap"
 HARDWARE = "hardware limit"
+GUARD = "guard"
 UNSAFE_GROUPS = (HARD_LIMIT, HARD_CAP, HARDWARE)
+GUARD_REFUSAL = "refused by a guard: "
 _GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (HARD_LIMIT, re.compile(r"hard-limit \[")),
-    (HARD_CAP, re.compile(r"max_parallel \S+ reached|scaled cap \d+ reached|limit reached \(\d+/\d+ running\)|^effort-cap:|refused by a guard: effort-cap")),
+    (HARD_LIMIT, re.compile(r"^hard-limit \[")),
+    (HARD_CAP, re.compile(
+        r"^(?:lane|account) \S+ max_parallel \d+ reached|^lane \S+ scaled cap \d+ reached|"
+        r"^\S+ limit reached \(\d+/\d+ running\)|^effort-cap: ")),
+    # a guard's hit: "name [hold]: ...", "name [needs FILE in the task folder]: ...", or the governor's wording for one
+    (GUARD, re.compile(r"^[A-Za-z0-9][\w.-]* \[[^\]]+\]: |^needs .+? in the task folder: |^a guard returned the unknown action ")),
     (HARDWARE, re.compile(
-        r"free RAM|RAM at \d|push RAM|MB of RAM|free VRAM|VRAM at \d|used VRAM|push VRAM|CPU|free disk|"
-        r"GPU \d+ at \d|GPU \d+ drawing")),
-    ("hardware reading missing", re.compile(r"no hardware reading|no GPU reading")),
-    ("quota", re.compile(r"quota|weighted min left|min left in this quota window|backfill job")),
-    ("slot or lock", re.compile(r"^slot |^lock |lock file")),
+        r"^(?:CPU at|average CPU) -?\d+% is over |^RAM at -?\d+% is over |^free (?:RAM|disk) -?\d+ MB is below |"
+        r"^GPU \d+ (?:VRAM at -?\d+% is over|VRAM used -?\d+ MB is over|at -?\d+ C is over|drawing -?\d+ W is over)|"
+        r"^starting it would (?:leave -?\d+ MB of free (?:RAM|VRAM)|push (?:RAM|VRAM|used VRAM) to )|"
+        r"^it needs -?\d+ MB of RAM but ")),
+    ("hardware reading missing", re.compile(r"^no hardware reading|^no GPU reading")),
+    ("quota", re.compile(
+        r"^lane \S+ is out of quota until |^lane \S+ is held until .*: task \d+ ended with quota\b|"
+        r"^quota holds could not be read|^account \S+ has \S+ weighted min left|^needs about \d+ min|^backfill job ")),
+    ("slot or lock", re.compile(r"^slot |^lock ")),
     ("group paused or full", re.compile(r"^group \S+ (is paused|runs \d+ of)")),
-    ("dependency", re.compile(r"dependenc|depends on")),
+    ("dependency", re.compile(r"^waits for task \d+|^task \d+ did not succeed")),
     ("release order or after", re.compile(
-        r"not in the order file|^the order file cannot be used|^owner held \(|^after: |^waiting for #\d+")),
-    ("one release per lane per tick", re.compile(r"already released task \d+ in this pass")),
-    ("guard", re.compile(r"guard")),
-    ("task folder", re.compile(r"folder")),
-    ("paused or delayed in the queue", re.compile(r"paused outside the governor|paused again|enqueues it by itself")),
+        r"^not in the order file|^the order file cannot be used|^owner held \(|^after: |^waiting for #\d+")),
+    ("one release per lane per tick", re.compile(r"^lane \S+ already released task \d+ in this pass")),
+    ("task folder", re.compile(r"^task folder .* named in the command does not exist|^its task folder could not be read")),
+    ("paused or delayed in the queue", re.compile(
+        r"^paused outside the governor|^paused again|^the queue enqueues it by itself")),
 )
+# what a guard refused, after "refused by a guard: ": a hard limit or an effort cap keeps its group
+_REFUSED_AS = (HARD_LIMIT, HARD_CAP)
 
 
 ORDER = "release order or after"
@@ -97,6 +112,7 @@ _PACING = next(pattern for name, pattern in _GROUPS if name == "one release per 
 _GROUP_FULL = re.compile(r"^group (?P<name>\S+) runs \d+ of its (?P<cap>\d+) parallel tasks$")
 _GROUP_PAUSED = re.compile(r"^group (?P<name>\S+) is paused$")
 _LANE_FULL = re.compile(r"^lane (?P<name>\S+) (?:max_parallel|scaled cap) (?P<cap>\d+) reached\b")
+_ACCOUNT_FULL = re.compile(r"^account (?P<name>\S+) max_parallel (?P<cap>\d+) reached\b")
 
 
 @dataclass(frozen=True)
@@ -233,8 +249,12 @@ def reason_group(reasons: Sequence[str]) -> tuple[str, bool]:
         if _ORDER_REASON.match(reason):
             found.append(ORDER)
             continue
+        if reason.startswith(GUARD_REFUSAL):  # a guard's refusal: a guard, unless it refused for a hard limit or cap
+            refused = reason[len(GUARD_REFUSAL):]
+            found.append(next((name for name, pattern in _GROUPS if name in _REFUSED_AS and pattern.match(refused)), GUARD))
+            continue
         for name, pattern in _GROUPS:
-            if pattern.search(reason):
+            if pattern.match(reason):
                 found.append(name)
                 break
         else:
@@ -256,13 +276,15 @@ def compare(
     tick_seconds: float | None = None,
     threshold: float = DEFAULT_THRESHOLD,
     groups_paused: Mapping[str, str] | None = None,
+    accounts: Mapping[str, str] | None = None,
 ) -> AgreementReport:
     """Compare the shadow records of a decision log with the queue's real start times.
 
     ``groups`` maps governed queue groups to lanes (``[governor.groups]``); tasks of other
     groups are left out. ``records`` are decision-log rows; rows of other modes are ignored.
     ``groups_paused`` is ``[governor.groups_paused]``: a group set to ``"force-start"`` is
-    judged as one where a paused group holds nothing back."""
+    judged as one where a paused group holds nothing back. ``accounts`` maps a lane to the
+    account it shares (``[lanes.X] account``), so a full account can be judged as a handover."""
     paused_modes = {group: groupwatch.mode_of(groups_paused or {}, group) for group in groups}
     records = list(records)
     tasks = list(tasks)
@@ -297,7 +319,9 @@ def compare(
         rows.sort(key=lambda item: item[0])
 
     tick_times = sorted(ticks)
-    tick, source = _tick(tick_times, tick_seconds)
+    # the tick of the span judged: a loop that ran with another interval before --since does not set it
+    spanned = [at for at in tick_times if (since is None or at >= since) and at <= now]
+    tick, source = _tick(spanned if len(spanned) >= 2 else tick_times, tick_seconds)
     tick_delta = timedelta(seconds=tick)
     gaps = _gaps(tick_times, tick_delta, now, since)
     window = timedelta(minutes=window_minutes)
@@ -312,13 +336,13 @@ def compare(
         if task.start is None or task.start > now or (since is not None and task.start < since):
             continue
         items.append(_judge_start(task, groups[task.group], decisions.get(task.id, []), tick_times, tick_delta,
-                                  governed, groups, paused_modes.get(task.group, groupwatch.HOLD)))
+                                  governed, groups, paused_modes.get(task.group, groupwatch.HOLD), accounts))
 
     for task_id, rows in sorted(decisions.items()):
         task = by_id.get(task_id)
-        for at, lane in _release_episodes(rows):
-            if since is not None and at < since:
-                continue
+        # with --since, a run of releases that began before it counts from its first line inside the span
+        inside = [row for row in rows if since is None or row[0] >= since]
+        for at, lane in _release_episodes(inside):
             items.append(_judge_release(task_id, task, lane or _lane(task, groups), at, window, tick_delta, now))
 
     readings.sort(key=lambda entry: entry[0])
@@ -399,7 +423,7 @@ def _gaps(tick_times: Sequence[datetime], tick: timedelta, now: datetime, since:
     if tick_times and now - tick_times[-1] > tick * GAP_TICKS:
         gaps.append(Gap(tick_times[-1], None))
     if since is not None:
-        gaps = [gap for gap in gaps if (gap.end or now) >= since]
+        gaps = [gap for gap in gaps if (gap.end or now) > since]  # a stretch that ends at --since is before it
     return gaps
 
 
@@ -411,7 +435,8 @@ def _covered(moment: datetime, tick_times: Sequence[datetime], tick: timedelta) 
 
 def _judge_start(task: ExternalTask, lane: str, rows: Sequence[tuple[datetime, str, tuple[str, ...], str]],
                  tick_times: Sequence[datetime], tick: timedelta, governed: Sequence[ExternalTask] = (),
-                 groups: Mapping[str, str] | None = None, paused_mode: str = groupwatch.HOLD) -> Item:
+                 groups: Mapping[str, str] | None = None, paused_mode: str = groupwatch.HOLD,
+                 accounts: Mapping[str, str] | None = None) -> Item:
     start = task.start
     assert start is not None
     base = Item("start", task.id, lane, start, None, reality=f"started at {to_iso(start)}")
@@ -421,9 +446,11 @@ def _judge_start(task: ExternalTask, lane: str, rows: Sequence[tuple[datetime, s
     if not before:
         return _replace(base, why_unjudged="shadow never decided on it before it started (the queue started it "
                                            "between two ticks)")
-    if any(decision == RELEASE and row_at >= start - tick * 1.5 for row_at, decision, *_ in before):
-        return _replace(base, agreed=True, shadow="shadow would have released it")
+    # shadow's latest decision before the start is the one in force: a release an earlier tick
+    # logged does not cover a hold logged after it (memory ran short in between, say)
     decided_at, decision, reasons, _ = before[-1]
+    if decision == RELEASE and decided_at >= start - tick * 1.5:
+        return _replace(base, agreed=True, shadow="shadow would have released it")
     shadow = f"shadow said {decision}: " + ("; ".join(reasons) if reasons else "no reason recorded")
     if decision == "hold" and paused_mode == groupwatch.FORCE_START:
         # judged with the setting in force now: a paused group set to "force-start" holds nothing back
@@ -436,7 +463,10 @@ def _judge_start(task: ExternalTask, lane: str, rows: Sequence[tuple[datetime, s
                 return _replace(base, agreed=True, shadow=shadow + "; shadow would have released it")
     freed: list[str] = []
     if decision == "hold" and reasons:
-        reasons, freed = _freed_between_ticks(task, lane, reasons, decided_at, governed, groups or {})
+        # a line stamped after the start (the clocks may differ by the half tick ``before`` allows)
+        # was still decided before it: the task was a candidate then, so it had not started
+        since = decided_at if decided_at < start else decided_at - tick / 2
+        reasons, freed = _freed_between_ticks(task, lane, reasons, since, governed, groups or {}, accounts or {})
     if freed:
         shadow += f" (by the real start a slot had freed: {'; '.join(freed)})"
         if not reasons:
@@ -455,21 +485,27 @@ def _judge_start(task: ExternalTask, lane: str, rows: Sequence[tuple[datetime, s
 
 
 def _freed_between_ticks(task: ExternalTask, lane: str, reasons: tuple[str, ...], decided_at: datetime,
-                         governed: Sequence[ExternalTask], groups: Mapping[str, str]) -> tuple[tuple[str, ...], list[str]]:
-    """Shadow's reasons without the full-group and full-lane holds that no longer held at the
-    real start, and a line for each one left out.
+                         governed: Sequence[ExternalTask], groups: Mapping[str, str],
+                         accounts: Mapping[str, str] | None = None) -> tuple[tuple[str, ...], list[str]]:
+    """Shadow's reasons without the full-group, full-lane and full-account holds that no
+    longer held at the real start, and a line for each one left out. ``accounts`` maps a lane
+    to its shared account (``[lanes.X] account``).
 
     Such a hold is left out only with evidence from the queue's own times: a task of that
-    group (or lane) ended after shadow's decision and no later than the start, and fewer
-    tasks than the cap the reason names were running at the start. A task counts as running
-    from its start to its end; a paused task counts too, so the count errs on the side of
-    keeping the hold. Without such an end the hold stands, as shadow logged it."""
+    group (or lane, or account) ended after shadow's decision and no later than the start,
+    and fewer tasks than the cap the reason names were running at the start. A task counts as
+    running from its start to its end; a paused task counts too, so the count errs on the side
+    of keeping the hold. Without such an end the hold stands, as shadow logged it."""
     start = task.start
     assert start is not None
+    accounts = accounts or {}
 
     def members(name: str, kind: str) -> list[ExternalTask]:
         if kind == "group":
             return [other for other in governed if other.id != task.id and other.group == name]
+        if kind == "account":
+            return [other for other in governed if other.id != task.id
+                    and accounts.get(groups.get(other.group, "")) == name]
         return [other for other in governed if other.id != task.id and groups.get(other.group) == name]
 
     def running_at(tasks: Sequence[ExternalTask]) -> int:
@@ -479,11 +515,14 @@ def _freed_between_ticks(task: ExternalTask, lane: str, reasons: tuple[str, ...]
 
     kept: list[str] = []
     freed: list[str] = []
+    own = {"group": task.group, "lane": lane, "account": accounts.get(lane)}
     for reason in reasons:
         match, kind = _GROUP_FULL.match(reason), "group"
         if match is None:
             match, kind = _LANE_FULL.match(reason), "lane"
-        if match is None or (kind == "group" and match["name"] != task.group) or (kind == "lane" and match["name"] != lane):
+        if match is None:
+            match, kind = _ACCOUNT_FULL.match(reason), "account"
+        if match is None or match["name"] != own[kind]:
             kept.append(reason)
             continue
         cap = int(match["cap"])
