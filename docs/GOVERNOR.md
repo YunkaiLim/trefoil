@@ -37,7 +37,7 @@ Rules:
 1. **Only release, never stop.** The governor acts on tasks that are Stashed, Queued or Paused-by-the-governor. It never pauses, kills or signals a Running task (REQUIREMENTS 1, "hands off").
 2. **Held means stashed.** A governed group keeps its parallel setting at the lane cap. New work is submitted stashed. The governor enqueues one task per release. Opt-in delayed quota copies are the exception. At expiry the external scheduler can start a copy between governor checks (section 8.4).
 3. **One source of truth per fact.** Task state comes from the external queue. Admission reasons and history come from Trefoil's decision log. Queue writes consist of release commands, parallel settings for governed groups and the opt-in quota copy in D41.
-4. **Shadow first.** `trefoil gov shadow` computes and logs every decision without acting. `trefoil gov run` acts. Switching needs no restart of the external queue. Both take `--once`, `--interval S` (default 30) and `--ticks N`; `trefoil gov status` shows the last decision per task and `trefoil gov explain TASK_ID` shows why a task is released, held or skipped right now, without writing anything.
+4. **Shadow first.** `trefoil gov shadow` computes and logs every decision without acting; it also says once when queued work sits behind a group parallel above the lane cap, which a daemon restart would start all at once (the restart hazard, 8.15). `trefoil gov run` acts. Switching needs no restart of the external queue. Both take `--once`, `--interval S` (default 30) and `--ticks N`; `trefoil gov status` shows the last decision per task and `trefoil gov explain TASK_ID` shows why a task is released, held or skipped right now, without writing anything.
 5. **Warm-up.** A task the external queue started less than `warmup_seconds` ago (0 to 86400) counts as "warming": its expected RAM/VRAM is added to the reading (the load is not visible yet).
 
 ### 2.1 Task profile
@@ -160,7 +160,7 @@ The modules above are wired together in `trefoil.wiring` (`build_governor`) and 
 
 A task that wants a GPU is held when there is no GPU reading (the probe failed or timed out) while a VRAM limit applies to it; only `[hardware] gpu_probe = "none"` turns that into a note. Each decision notes the model its tier becomes on the lane (`model: ...`); `gov explain` shows it too.
 
-Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome | idle | scale | tick | reading | unreleased` lines). A decision that has not changed since the last tick is not written again; a tick that writes nothing else writes one `event: tick` line (`at, mode, candidates`), so a reader can tell a quiet governor from one that was not running. Each tick also writes the hardware reading it decided on as one `event: reading` line (`ram_free_mb, ram_total_mb, cpu_percent, cpu_avg_percent`, `gpus` with `index, vram_used_mb, vram_total_mb` each, and `probe_errors` when a probe failed or noted a problem; `missing: true` when there was no reading). The line is skipped while the reading stays within a small step of the last one written (256 MB of free RAM, 5 points of CPU, 256 MB of VRAM on any GPU; any change in probe errors, totals or the set of GPUs counts), so the log stays small and the last `reading` line is the reading in force.
+Decisions go to `.trefoil/governor.jsonl` (`at, mode, task, decision, lane, status, via, reasons, notes, taken, group, label`, and `effort` when the task's tier is known, plus `event: parallel | error | outcome | idle | scale | tick | reading | unreleased | restart_hazard` lines). A decision that has not changed since the last tick is not written again; a tick that writes nothing else writes one `event: tick` line (`at, mode, candidates`), so a reader can tell a quiet governor from one that was not running. Each tick also writes the hardware reading it decided on as one `event: reading` line (`ram_free_mb, ram_total_mb, cpu_percent, cpu_avg_percent`, `gpus` with `index, vram_used_mb, vram_total_mb` each, and `probe_errors` when a probe failed or noted a problem; `missing: true` when there was no reading). The line is skipped while the reading stays within a small step of the last one written (256 MB of free RAM, 5 points of CPU, 256 MB of VRAM on any GPU; any change in probe errors, totals or the set of GPUs counts), so the log stays small and the last `reading` line is the reading in force.
 
 #### Config notes: once per config load (D48)
 
@@ -281,7 +281,7 @@ Everything here reads: the task list, the task folders, the decision log and `gh
 | --- | --- |
 | `trefoil gov shadow [--once] [--interval S] [--ticks N]` | decide and log; release nothing |
 | `trefoil gov run [--once] [--interval S] [--ticks N]` | decide, log and release |
-| `trefoil gov status [--limit N] [--json]` | the last record per task, lane holds, full power |
+| `trefoil gov status [--limit N] [--json]` | the last record per task, lane holds, full power, restart hazards that have not ended (8.15) |
 | `trefoil gov status --html FILE [--hours H] [--utc]` | one self-contained HTML page (no network, no script; light and dark): lanes with caps (and scaled caps from `scale` events), running/paused/held/stashed/queued per lane, each held task's reasons, the hardware trend of the last `H` hours (default 6) as inline SVG with the absolute limits, quota windows, dated effort caps, lane holds, full power, the last record and the last report. `FILE` `-` prints it. It reads the queue with `pueue status --json` only. The trend comes from `.trefoil/hardware.jsonl`, where `gov shadow` and `gov run` append one reading per tick (cut back to the last 48 h once it passes 2 MB) |
 | `trefoil gov explain TASK_ID` | profile, effort, `after` list, whether its group is paused and how it releases (8.15), decision (with "waiting for #N" or "order position k"), guard hits or finished-task class; writes nothing |
 | `trefoil gov agreement [--since T] [--window-min N] [--tick-s S] [--json]` | shadow decisions against the queue's real start times (8.8); exit 0 only when ready to take over; reads only |
@@ -299,6 +299,7 @@ Everything here reads: the task list, the task folders, the decision log and `gh
 
 - The built-in worker (`trefoil submit` / `trefoil run`) shares reset arithmetic with the governor. Its exhaustion detection still uses lane patterns. Effort, guards, lint, routing and general outcome classification remain outside the worker. It does honour a card's declared slots and locks (`resources`; declared RAM and VRAM amounts are left to the resource-class estimates), puts `owner_authorization` on the first line of the prompt and attaches the `[policy] hard_limits` block.
 - `trefoil gov submit` (adding governed work stashed through `PueueClient.add_stashed`) has no command yet.
+- Burst detection from issue 44 (a tick that sees more starts of one governed group since the previous tick than the lane cap allows, `event: burst`, and a danger alert in run mode) is not built; the restart hazard warning (8.15) is.
 - Rerouting copies only a card declined before any work (8.13); every other decline stays a suggestion in the log and the report, as does every decline with `[routing] reroute = "suggest"`.
 - The governor does not check quota windows at admission; quota comes in through lane holds after an exhausted run, through the planner's tier and through the candidate order (lanes under less quota pressure first).
 - The governor does not run the full brief lint at admission; `trefoil quick` lints what it writes and `trefoil lint` checks any brief. The owner's words check (8.13), which covers TF04, does run at every new release. The built-in worker does not run it. The card-level effort check (`effort.fallback_check`) is separate from D41's lane-level quota settings and remains unwired.
@@ -523,9 +524,14 @@ For a stashed or queued task (not a paused one, not a research task), run mode w
 
 While its research task runs in the same folder, the duplicate-goal guard would refuse the task; the research hold is shown instead, with the refusal as a note, and every guard runs again before the release. Trefoil reads no log itself: the folders go to the research lane's command, so what that lane may read is the owner's list in `trefoil.toml`.
 
-### 8.15 Paused groups (issue 47, D74)
+### 8.15 Paused groups and the restart hazard (issues 44 and 47, D74)
 
-Resuming a paused group (`pueue start --group G`) wakes every **Paused** task of the group at once, past every check of the governor. `[governor.groups_paused]` holds the owner's word per governed group. Code: `trefoil.groupwatch`.
+Two group settings of the queue can start more tasks at once than the lane cap allows, past every check of the governor:
+
+- resuming a paused group (`pueue start --group G`) wakes every **Paused** task of the group at once;
+- after a daemon restart or a group resume, the queue's own scheduler starts as many **Queued** tasks of a group as its parallel allows, at once.
+
+**A paused group.** `[governor.groups_paused]` holds the owner's word per governed group. Code: `trefoil.groupwatch`.
 
 ```toml
 [governor.groups_paused]
@@ -533,7 +539,20 @@ heavy = "force-start"   # "hold" (the default): nothing new is released while th
 ```
 
 - `"hold"` (the default): a paused group is a hold reason for every new release in it (`group heavy is paused`).
-- `"force-start"`: for owners who keep a group paused on purpose and start its tasks one at a time. The paused group is no longer a hold reason. Every other check still applies, counting the group's Running tasks and the tasks the governor released: the lane cap and the scaled cap, the group's parallel, resources and locks, the hardware, the guards, the order file and `after` lists. In run mode a release is `pueue start <id>` for that one task, which pueue 4 allows for a Stashed or Queued task in a paused group; the group stays paused. A Stashed task is started directly and never enqueued first: enqueued, it would wait as a Queued task behind the paused group, for the next daemon restart or group resume to start. The governor never calls `pueue start --group`, and never resumes a paused task of the group except a task listed in `paused_by_governor`, once (8.1). A held queued task is stashed again, as for any hold. While the group runs, the setting changes nothing (releases are `enqueue`). A paused group set to `"force-start"` with a free slot can be reported idle (8.4).
+- `"force-start"`: for owners who keep a group paused on purpose and start its tasks one at a time. The paused group is no longer a hold reason. Every other check still applies, counting the group's Running tasks and the tasks the governor released: the lane cap and the scaled cap, the group's parallel, resources and locks, the hardware, the guards, the order file and `after` lists. In run mode a release is `pueue start <id>` for that one task, which pueue 4 allows for a Stashed or Queued task in a paused group; the group stays paused. A Stashed task is started directly and never enqueued first: enqueued, it would wait as a Queued task behind the paused group, which is the restart hazard below. The governor never calls `pueue start --group`, and never resumes a paused task of the group except a task listed in `paused_by_governor`, once (8.1). A held queued task is stashed again, as for any hold. While the group runs, the setting changes nothing (releases are `enqueue`). A paused group set to `"force-start"` with a free slot can be reported idle (8.4).
 - A value other than these two, or a group that is not in `[governor.groups]`, is a configuration error.
 
 Each decision in such a group carries a note (``group heavy is paused; groups_paused.heavy = "force-start": released task by task with `pueue start 12`, and the group is never resumed``). `gov explain` and the report (a "Queue groups" section, and `groups.paused` in `--json`) name every governed group the queue has paused, with its setting and the paused tasks a group resume would wake. `trefoil doctor` prints one note per governed group that is paused, set to `"hold"`, and has tasks that started within the last hour, whatever their number: `group heavy is paused but tasks start in it (force-start by another tool?): set groups_paused.heavy = "force-start" if that is intended`. `gov agreement` judges with the setting and prints it (8.8).
+
+**The restart hazard.** A governed group that has more Queued tasks than its lane's `max_parallel`, and a parallel above that cap (or unlimited), is named in one tick note of `gov shadow` and `gov run`:
+
+```
+note: restart hazard: group agents has 5 queued tasks and parallel 12 > lane cap 3; a daemon restart or a group resume starts up to 5 at once; fix: stash them (`pueue stash 1 2 3 4 5`) or set the group's parallel to the cap (`pueue parallel --group agents 3`)
+```
+
+- **Once per change, not on every tick.** The note comes again when the group's parallel or the cap changes, and a `restart hazard gone: ...` note says when it ends. A count that drops as tasks start is the same hazard. Each change is one `event: restart_hazard` row in the decision log (`group, lane, queued, parallel, cap, message, fix, cleared`); a restarted governor reads the log and does not say it again.
+- **Run mode** counts the queue as its own calls of the tick leave it. It lowers a governed group's parallel to the lane cap on its first tick and stashes the queued tasks it holds, so it warns only when it could not (a failed `parallel` call, `stash_held_queued = false`).
+- **Elsewhere.** `gov status` shows each hazard that has not ended (`restart_hazards` in `--json`), the report lists the hazards of the queue as it is now in its "Queue groups" section (`groups.restart_hazards`), and `trefoil doctor` prints a WARNING with the fix under "Governor", or `restart hazard: none`.
+- The cap is the lane's `max_parallel`; a scaled cap (8.10) moves with free memory and is not used here. A lane without `max_parallel`, or a group whose parallel the queue does not report, is not judged.
+
+The hazard is a warning only, in every mode: nothing is stashed, paused, started or set because of it (D35). The fix is the owner's.

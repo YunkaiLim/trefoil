@@ -64,6 +64,7 @@ class DoctorReport:
     governor_error: str = ""  # why the external queue could not be read
     governed_counts: Mapping[str, int] = field(default_factory=dict)  # status -> tasks in the governed groups
     antigravity_lane: bool = False  # a lane already runs Antigravity (`agy` in its command)
+    restart_hazards: tuple[groupwatch.Hazard, ...] = ()  # queued tasks above the lane cap behind a high parallel (#44)
     paused_groups: tuple[groupwatch.PausedGroup, ...] = ()  # governed groups the queue has paused
     paused_group_notes: tuple[str, ...] = ()  # paused "hold" groups where tasks started in the last hour (#47)
 
@@ -115,6 +116,7 @@ class DoctorReport:
                 "started_without_release": [item.to_dict() for item in self.started_without_release],
                 "error": self.governor_error,
                 "external_queue": dict(self.governed_counts),
+                "restart_hazards": [hazard.to_dict() for hazard in self.restart_hazards],
                 "paused_groups": [item.to_dict() for item in self.paused_groups],
                 "paused_group_notes": list(self.paused_group_notes),
             },
@@ -144,6 +146,7 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
     if not antigravity_lane:
         clis.append(CliStatus("agy", "gemini", "agy", shutil.which("agy")))
     governed_counts: dict[str, int] = {}
+    hazards: tuple[groupwatch.Hazard, ...] = ()
     paused: tuple[groupwatch.PausedGroup, ...] = ()
     paused_notes: tuple[str, ...] = ()
     if governed and not governed.error:
@@ -151,6 +154,7 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
             if task.group in governed.groups:
                 governed_counts[task.status] = governed_counts.get(task.status, 0) + 1
         states, settings = governed.group_states, governed.groups_paused
+        hazards = groupwatch.restart_hazards(governed.tasks, states, governed.groups, config)
         paused = groupwatch.paused_groups(governed.tasks, states, governed.groups, settings)
         if governed.now is not None:
             paused_notes = groupwatch.started_in_paused(governed.tasks, states, governed.groups, settings, governed.now)
@@ -186,6 +190,7 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
         governor_error=governed.error if governed else "",
         governed_counts=governed_counts,
         antigravity_lane=antigravity_lane,
+        restart_hazards=hazards,
         paused_groups=paused,
         paused_group_notes=paused_notes,
     )
@@ -254,6 +259,12 @@ def render(report: DoctorReport) -> str:
             lines.extend(f"    - {item.describe()}" for item in report.started_without_release)
         else:
             lines.append("  started without release: none")
+        if not report.governor_error:
+            for hazard in report.restart_hazards:
+                lines.append(f"  WARNING: {hazard.describe()}")
+                lines.append(f"    fix: {hazard.fix()}")
+            if not report.restart_hazards:
+                lines.append("  restart hazard: none")
         lines.extend(f"  {item.describe()}" for item in report.paused_groups)
         lines.extend(f"  note: {note}" for note in report.paused_group_notes)
         if report.governed_counts:

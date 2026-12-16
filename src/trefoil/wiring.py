@@ -1031,7 +1031,7 @@ def compose_report(
     Pure apart from reading the full power state. ``debt_items`` (``None``: the debt list is
     off) and ``pull_requests`` add an "Unreviewed" section: finished work nobody accepted
     (``trefoil.debt``). ``groups`` (the queue's group states, ``None`` when not read) adds a
-    "Queue groups" section: the paused governed groups (``trefoil.groupwatch``)."""
+    "Queue groups" section: paused governed groups and restart hazards (``trefoil.groupwatch``)."""
     settings = settings or load_governor_settings(config)
     report_settings = report_settings or ReportSettings()
     rules = rules or EffortRules()
@@ -1063,7 +1063,7 @@ def compose_report(
     disk_lines = diskwatch.render(drives, growers, settings.disk.warn_gb_per_hour)
     if disk_lines:
         lines += ["", *disk_lines]
-    group_lines, group_data = queue_groups_section(tasks, groups, settings.groups, settings.groups_paused)
+    group_lines, group_data = queue_groups_section(tasks, groups, settings.groups, settings.groups_paused, config)
     if group_lines:
         lines += ["", *group_lines]
     lines += ["", "## Modes", "", *(f"- {item}" for item in modes)]

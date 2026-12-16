@@ -1,16 +1,17 @@
-"""Paused groups (issue 47), against a fake pueue and a manual clock. Nothing real is started,
-stashed or paused, and no group is ever resumed."""
+"""Paused groups (issue 47) and the restart hazard (issue 44), against a fake pueue and a
+manual clock. Nothing real is started, stashed or paused, and no group is ever resumed."""
 
 import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from trefoil import agreement
+from trefoil import agreement, groupwatch
 from trefoil.cli import EXIT_OK
 from trefoil.config import ConfigError
 from trefoil.executors.pueue import ExternalTask, GroupState
 from trefoil.governor import HOLD, RELEASE, governor_settings_from_table
+from trefoil.wiring import read_decision_log
 
 from conftest import make_config
 from test_cli_gov import Cli
@@ -31,6 +32,14 @@ def paused_group(pueue, parallel=8):
 
 def starts(pueue):
     return [call for call in pueue.release_calls if call[0] == "start"]
+
+
+def hazard_rows(gov):
+    return [row for row in read_decision_log(gov.log_path) if row.get("event") == groupwatch.EVENT]
+
+
+def hazard_notes(result):
+    return [note for note in result.notes if note.startswith("restart hazard")]
 
 
 # -- [governor.groups_paused] -------------------------------------------------------------
@@ -249,3 +258,119 @@ def test_agreement_judges_with_the_setting_and_prints_it():
     assert judged[2].verdict == agreement.TOO_STRICT and judged[2].unsafe  # the lane cap still counts
     assert 'heavy = "force-start"' in agreement.render(forced)
     assert forced.to_dict()["groups_paused"] == {"heavy": "force-start"}
+
+
+# -- the restart hazard (issue 44) ----------------------------------------------------------
+
+
+def queued_behind(pueue, root, count, parallel=12, group_status="Paused"):
+    pueue.groups["agents"] = {"status": group_status, "parallel_tasks": parallel}
+    for task_id in range(1, count + 1):
+        pueue.add(task_id, "Queued", root=root)
+
+
+def test_the_restart_hazard_is_said_once_and_clears_when_fixed(root, clock, pueue):
+    queued_behind(pueue, root, 5)
+    gov = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}})
+    first = gov.tick("shadow")
+    assert hazard_notes(first) == [
+        "restart hazard: group agents has 5 queued tasks and parallel 12 > lane cap 3; a daemon restart or a group "
+        "resume starts up to 5 at once; fix: stash them (`pueue stash 1 2 3 4 5`) or set the group's parallel to "
+        "the cap (`pueue parallel --group agents 3`)"]
+    assert [hazard.group for hazard in first.restart_hazards] == ["agents"]
+    assert [(row["group"], row["cleared"], row["queued"]) for row in hazard_rows(gov)] == [("agents", False, [1, 2, 3, 4, 5])]
+
+    clock.advance(seconds=30)
+    assert hazard_notes(gov.tick("shadow")) == []  # not every tick
+    pueue.set(5, status="Running", started=clock())  # one fewer queued: the same hazard
+    clock.advance(seconds=30)
+    assert hazard_notes(gov.tick("shadow")) == [] and len(hazard_rows(gov)) == 1
+
+    for task_id in (3, 4):
+        pueue.set(task_id, status="Stashed")  # the owner stashes them: 2 queued, below the cap of 3
+    clock.advance(seconds=30)
+    fixed = gov.tick("shadow")
+    assert fixed.restart_hazards == ()
+    assert hazard_notes(fixed) == ["restart hazard gone: group agents no longer has more queued tasks than its lane "
+                                   "cap behind a parallel above it"]
+    assert [row["cleared"] for row in hazard_rows(gov)] == [False, True]
+    clock.advance(seconds=30)
+    assert hazard_notes(gov.tick("shadow")) == []
+
+    for task_id in (3, 4):
+        pueue.set(task_id, status="Queued")
+    clock.advance(seconds=30)
+    again = gov.tick("shadow")
+    assert len(hazard_notes(again)) == 1 and "has 4 queued tasks" in hazard_notes(again)[0]
+    assert pueue.release_calls == []  # a warning only: shadow stashes, pauses and starts nothing
+
+    restarted = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}})
+    clock.advance(seconds=30)
+    assert hazard_notes(restarted.tick("shadow")) == [] and len(hazard_rows(gov)) == 3  # not repeated after a restart
+
+
+@pytest.mark.parametrize("case", ["stashed", "parallel at the cap", "queued at the cap", "no lane cap"])
+def test_no_hazard_without_queued_work_above_the_cap_behind_a_higher_parallel(root, clock, pueue, case):
+    if case == "stashed":
+        pueue.groups["agents"] = {"status": "Paused", "parallel_tasks": 12}
+        for task_id in range(1, 6):
+            pueue.add(task_id, root=root)
+    else:
+        count = 3 if case == "queued at the cap" else 5
+        queued_behind(pueue, root, count, parallel=3 if case == "parallel at the cap" else 12)
+    lanes = {"codex": {}} if case == "no lane cap" else {"codex": {"max_parallel": 3}}
+    result = governor(root, clock, pueue, lanes=lanes).tick("shadow")
+    assert result.restart_hazards == () and hazard_notes(result) == []
+
+
+def test_an_unlimited_parallel_counts_as_above_the_cap(root, clock, pueue):
+    queued_behind(pueue, root, 4, parallel=0)
+    result = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 2}}).tick("shadow")
+    assert "group agents has 4 queued tasks and parallel unlimited > lane cap 2" in hazard_notes(result)[0]
+    assert "starts up to 4 at once" in hazard_notes(result)[0]
+
+
+def test_run_mode_fixes_it_itself_and_warns_only_when_it_could_not(root, clock, pueue):
+    queued_behind(pueue, root, 5)
+    gov = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}})
+    result = gov.tick("run")
+    assert ["parallel", "--group", "agents", "3"] in pueue.release_calls
+    assert result.restart_hazards == () and hazard_notes(result) == []
+
+    other = FakePueue(clock, {"agents": 8})
+    queued_behind(other, root, 5)
+    other.failing = {"parallel"}
+    stuck = governor(root, clock, other, lanes={"codex": {"max_parallel": 3}}, table={"stash_held_queued": False})
+    assert "restart hazard: group agents has 5 queued tasks and parallel 12 > lane cap 3" in hazard_notes(
+        stuck.tick("run"))[0]
+    clock.advance(seconds=30)
+    assert hazard_notes(stuck.tick("run")) == []
+
+
+def test_the_report_doctor_status_and_shadow_output_show_it(root):
+    (root / "trefoil.toml").write_text("[lanes.codex]\nmax_parallel = 2\n\n[governor.groups]\nagents = \"codex\"\n",
+                                       encoding="utf-8")
+    cli = Cli(root)
+    cli.pueue.groups = {"agents": {"status": "Paused", "parallel_tasks": 6}}
+    for task_id in (1, 2, 3):
+        cli.pueue.add(task_id, "Queued", root=root)
+    code, out, _ = cli("gov", "shadow", "--ticks", "3", "--interval", "5")
+    assert code == EXIT_OK
+    assert out.count("note: restart hazard: group agents has 3 queued tasks and parallel 6 > lane cap 2") == 1
+
+    code, out, _ = cli("gov", "status")
+    assert "restart hazard: group agents has 3 queued tasks" in out and "fix: stash them" in out
+    assert json.loads(cli("gov", "status", "--json")[1])["restart_hazards"][0]["group"] == "agents"
+
+    code, out, _ = cli("report", "--no-deliver")
+    assert "## Queue groups" in out and "restart hazard: group agents has 3 queued tasks" in out
+    assert json.loads(cli("report", "--no-deliver", "--json")[1])["groups"]["restart_hazards"][0]["cap"] == 2
+
+    code, out, _ = cli("doctor")
+    assert "WARNING: restart hazard: group agents has 3 queued tasks and parallel 6 > lane cap 2" in out
+    assert "fix: stash them (`pueue stash 1 2 3`)" in out
+    assert {call[0] for call in cli.pueue.calls} == {"status"}  # nothing above changed the queue
+
+    cli.pueue.groups["agents"] = {"status": "Running", "parallel_tasks": 2}  # fixed and resumed by the owner
+    assert "restart hazard: none" in cli("doctor")[1]
+    assert "## Queue groups" not in cli("report", "--no-deliver")[1]

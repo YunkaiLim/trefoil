@@ -375,6 +375,7 @@ def _gov_status(ctx: Any) -> int:
     rows = read_decision_log(ctx.config.state_dir / LOG_FILE)
     latest: dict[str, dict[str, Any]] = {}
     caps: dict[str, dict[str, Any]] = {}  # lane -> its last [lanes.X.scale] change
+    hazards: dict[tuple[str, str], dict[str, Any]] = {}  # (mode, group) -> its newest restart_hazard row
     last_tick = None
     for row in rows:
         if row.get("at"):
@@ -383,13 +384,17 @@ def _gov_status(ctx: Any) -> int:
             latest[str(row["task"])] = row
         elif row.get("event") == "scale" and isinstance(row.get("lane"), str):
             caps[row["lane"]] = row
+        elif row.get("event") == groupwatch.EVENT and isinstance(row.get("group"), str):
+            hazards[(str(row.get("mode", "")), row["group"])] = row
+    standing = [row for _, row in sorted(hazards.items()) if not row.get("cleared")]
     ordered = sorted(latest.values(), key=lambda row: str(row.get("at", "")), reverse=True)[: max(ctx.args.limit, 0)]
     power = FullPower(ctx.config.state_dir, load_rules(ctx.config.root), ctx.services.clock).status()
     holds = ctx.queue.holds() if ctx.config.db_path.exists() else {}
     if ctx.args.json:
         ctx.say(json.dumps({"power": power.to_dict() if power else None,
                             "holds": {lane: to_iso(until) for lane, until in holds.items()},
-                            "lane_caps": caps, "last": last_tick, "tasks": ordered}, indent=2, ensure_ascii=False))
+                            "lane_caps": caps, "restart_hazards": standing, "last": last_tick, "tasks": ordered},
+                           indent=2, ensure_ascii=False))
         return EXIT_OK
     ctx.say(power.describe() if power else "full power is off")
     for lane, until in sorted(holds.items()):
@@ -397,6 +402,9 @@ def _gov_status(ctx: Any) -> int:
     for lane, row in sorted(caps.items()):
         ctx.say(f"lane {lane} cap {row.get('cap')} of max_parallel {row.get('max_parallel')} since "
                 f"{str(row.get('at', ''))[:19]} ({row.get('mode', '?')}): {row.get('why', '')}")
+    for row in standing:
+        ctx.say(f"{row.get('message', '')} (since {str(row.get('at', ''))[:19]}, {row.get('mode', '?')}); "
+                f"fix: {row.get('fix', '')}")
     if not rows:
         ctx.say("No governor decisions yet. Try: trefoil gov shadow --once")
         return EXIT_OK
