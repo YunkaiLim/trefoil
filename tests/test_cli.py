@@ -273,12 +273,47 @@ def test_doctor_finds_agy_despite_bad_config(cli, root, monkeypatch):
 
 
 def test_doctor_leaves_out_the_antigravity_hint_when_a_lane_already_runs_it(root):
-    for command in ('["agy"]', '["wsl", "-e", "agy"]', '["C:/tools/agy.exe"]'):
+    for command in ('["agy"]', '["wsl", "-e", "agy"]', '["C:/tools/agy.exe"]', '["agy.cmd"]', '["C:/tools/agy.bat"]'):
         (root / "trefoil.toml").write_text(f'[lanes.gemini]\ncommand = {command}\n', encoding="utf-8")
         code, out, _ = Cli(root)("doctor")
         assert code == EXIT_OK and "[lanes.agy]" not in out and "Optional Antigravity lane" not in out, command
     (root / "trefoil.toml").write_text('[lanes.gemini]\ncommand = ["agyx"]\n', encoding="utf-8")
     assert "Optional Antigravity lane" in Cli(root)("doctor")[1]
+
+
+def test_doctor_checks_the_extension_tables_and_exits_2(root):
+    """Audit 2 (e): a broken [governor] or [report] used to be hidden and doctor exited 0."""
+    (root / "trefoil.toml").write_text(
+        '[lanes.codex]\nmax_parallel = 3\n[governor]\nunknown_typo = 123\n[governor.groups]\ncodex = "codex"\n'
+        "[report]\ndanger_ram_free_mb = -500\n", encoding="utf-8")
+    capture_cli = Cli(root)
+    code, out, err = capture_cli("doctor")
+    assert code == EXIT_USAGE
+    assert "Governor (governed groups: codex)" in out and "not checked: [governor] has configuration problems" in out
+    assert "configuration problems" in err and "unknown_typo" in err and "danger_ram_free_mb" in err
+    data = json.loads(capture_cli("doctor", "--json")[1])
+    assert any("unknown_typo" in problem for problem in data["config_errors"])
+    assert data["governor"]["config_error"]
+
+
+@pytest.mark.parametrize("table, word", [
+    ('[guards]\ndisabled = "time-box-missing"\n', "[guards]"),
+    ("[effort]\ndefault = \"enormous\"\n", "enormous"),
+    ("[power]\nmax_hours = -1\n", "max_hours"),
+    ("[resources.slots]\ngpu-heavy = \"two\"\n", "gpu-heavy"),
+    ("[skills]\npaths = 3\n", "[skills]"),
+])
+def test_doctor_names_a_problem_in_any_extension_table(root, table, word):
+    (root / "trefoil.toml").write_text("[lanes.codex]\n" + table, encoding="utf-8")
+    code, _, err = Cli(root)("doctor")
+    assert code == EXIT_USAGE and word in err, err
+
+
+def test_doctor_exits_0_on_a_valid_extension_config(root):
+    (root / "trefoil.toml").write_text("[lanes.codex]\nmax_parallel = 2\n[report]\ndanger_ram_free_mb = 6000\n"
+                                       "[effort]\ndefault = \"medium\"\n", encoding="utf-8")
+    code, _, err = Cli(root)("doctor")
+    assert code == EXIT_OK and err == ""
 
 
 def test_readme_offline_example(root):

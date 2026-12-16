@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from trefoil import agreement, brieflint, danger, debt, diskwatch, groupwatch, guards, methods, ownerwords, planner, quick, report, routing, skills
-from trefoil.config import ConfigError
+from trefoil.config import ConfigError, load_extension_table
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 from trefoil.executors.pueue import DONE, PAUSED, PueueError
@@ -182,8 +182,10 @@ def governed_queue(ctx: Any) -> GovernedQueue | None:
     work with a broken setup, so every problem becomes the report's error line."""
     try:
         settings = load_governor_settings(ctx.config)
-    except Exception:  # noqa: BLE001 - the configuration problems are printed by doctor itself
-        return None
+    except Exception:  # noqa: BLE001 - doctor lists the problems itself (cli.extension_problems) and exits 2
+        groups = _raw_groups(ctx.config)
+        return GovernedQueue(groups, config_error="[governor] has configuration problems (listed after this "
+                                                  "report); the external queue was not read") if groups else None
     if not settings.groups:
         return None
     seals, _ = ownerwords.load_seals(ctx.config.state_dir)
@@ -195,6 +197,15 @@ def governed_queue(ctx: Any) -> GovernedQueue | None:
         return GovernedQueue(settings.groups, error=str(exc), notes=notes)
     return GovernedQueue(settings.groups, tasks, read_decision_log(ctx.config.state_dir / LOG_FILE), notes=notes,
                          group_states=states, groups_paused=settings.groups_paused, now=ctx.services.clock())
+
+
+def _raw_groups(config: Any) -> dict[str, str]:
+    """``[governor.groups]`` as written, for doctor when the rest of ``[governor]`` is broken."""
+    try:
+        raw = load_extension_table(config.root, "governor").get("groups")
+    except ConfigError:
+        return {}
+    return {str(group): str(lane) for group, lane in raw.items()} if isinstance(raw, Mapping) else {}
 
 
 def _governor(ctx: Any, record: bool = True) -> Governor:

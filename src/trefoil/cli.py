@@ -466,16 +466,68 @@ def _run(ctx: _Context) -> int:
 # -- doctor -------------------------------------------------------------------
 
 
+def extension_problems(config: Config) -> list[str]:
+    """Every problem the tables outside the core (``[governor]``, ``[report]``, ``[guards]``
+    and the others) have, each read by the loader of the module that owns it, as the command
+    that uses it would read it. ``trefoil.toml`` is read only; nothing is written."""
+    from trefoil import (channel, entropy, feedback, guards, lookcheck, methods, planner, power, quick, reclaim,
+                         report, routing, scoring, seats, skills)
+    from trefoil.arena.store import ArenaSettings
+    from trefoil.canary.analyzer import CanarySettings
+    from trefoil.crystallizer.settings import CrystallizerSettings
+    from trefoil.effort import load_rules
+    from trefoil.governor import load_governor_settings
+    from trefoil.locks import load_lock_specs
+    from trefoil.resources import load_resource_settings
+
+    root = config.root
+    checks: tuple[tuple[str, Callable[[], object]], ...] = (
+        ("governor", lambda: load_governor_settings(config)),
+        ("report", lambda: report.load_settings(root)),
+        ("resources", lambda: (load_resource_settings(config), load_lock_specs(config))),
+        ("effort", lambda: (load_rules(root), planner.load_settings(root))),
+        ("guards", lambda: guards.load_guards(root, config)),
+        ("seats", lambda: seats.load_seats(config)),
+        ("routing", lambda: routing.load_policy(config)),
+        ("methods", lambda: methods.load_methods(root)),
+        ("skills", lambda: skills.roots_from_config(root)),
+        ("quick", lambda: quick.load_settings(load_extension_table(root, "quick"))),
+        ("power", lambda: power.load_max_hours(root)),
+        ("reclaim", lambda: reclaim.load_settings(config)),
+        ("channel", lambda: channel.load_settings(config)),
+        ("scoring", lambda: scoring.load_settings(config)),
+        ("feedback", lambda: feedback.load_settings(config)),
+        ("entropy", lambda: (entropy.load_settings(config), lookcheck.load_settings(config))),
+        ("hygiene", lambda: hygiene.HygieneSettings.from_table(load_extension_table(root, "hygiene"))),
+        ("map", lambda: projectmap.MapSettings.from_table(load_extension_table(root, "map"))),
+        ("crystallizer", lambda: CrystallizerSettings.from_table(load_extension_table(root, "crystallizer"))),
+        ("canary", lambda: CanarySettings.from_table(load_extension_table(root, "canary"))),
+        ("arena", lambda: ArenaSettings.from_table(load_extension_table(root, "arena"))),
+    )
+    problems: list[str] = []
+    for name, check in checks:
+        try:
+            check()
+        except Exception as exc:  # noqa: BLE001 - doctor reports every table's problem and goes on
+            found = [str(problem) for problem in getattr(exc, "problems", None) or ()] or [
+                str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"]
+            problems.extend(problem if problem.startswith("[") else f"[{name}] {problem}" for problem in found)
+    return list(dict.fromkeys(problems))
+
+
 def _doctor(ctx: _Context) -> int:
+    # the core tables first; with those broken, the extension tables would be read against defaults
+    problems = list(ctx.config_problems) or extension_problems(ctx.config)
     report = doctor.collect(ctx.config, ctx.services.backend(ctx.config), ctx.services.adapters(ctx.config), ctx.queue,
                             cli_gov.governed_queue(ctx))
     if ctx.args.json:
-        ctx.say(json.dumps({**report.to_dict(), "config_errors": ctx.config_problems}, indent=2))
+        ctx.say(json.dumps({**report.to_dict(), "config_errors": problems}, indent=2))
     else:
         ctx.say(doctor.render(report))
-    if ctx.config_problems:
-        ctx.complain("trefoil: configuration problems (doctor used defaults)")
-        for problem in ctx.config_problems:
+    if problems:
+        ctx.complain("trefoil: configuration problems (doctor used defaults)" if ctx.config_problems else
+                     "trefoil: configuration problems in the tables these commands read")
+        for problem in problems:
             ctx.complain(f"  - {problem}")
         return EXIT_USAGE
     return EXIT_OK

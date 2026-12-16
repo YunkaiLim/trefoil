@@ -255,7 +255,7 @@ class PueueClient:
         except OSError as exc:
             raise PueueError([f"{' '.join(argv[:2])} could not run: {exc}"]) from exc
         if completed.returncode != 0:
-            detail = _first_line(completed.stderr) or _first_line(completed.stdout) or "no output"
+            detail = _error_detail(completed.stderr) or _error_detail(completed.stdout) or "no output"
             raise PueueError([f"{' '.join(argv[1:3])} failed with exit code {completed.returncode}: {detail}"])
         return completed.stdout or ""
 
@@ -426,8 +426,19 @@ def _tail(text: str, lines: int) -> str:
     return "\n".join(text.splitlines()[-lines:])
 
 
-def _first_line(text: str | None) -> str:
-    for line in (text or "").splitlines():
-        if line.strip():
-            return line.strip()
-    return ""
+_NUMBERED = re.compile(r"^\d+:\s*")
+
+
+def _error_detail(text: str | None, causes: int = 2) -> str:
+    """What went wrong, in one line. pueue 4 prints a bare ``Error:`` heading and the cause on
+    the lines after it (``   0: Couldn't find config file at ...``, ``   1: ...``): the heading
+    is joined with up to ``causes`` of those lines, without their numbers."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    first = lines[0]
+    if not first.endswith(":") or len(first.split()) > 2:
+        return first
+    reasons = [_NUMBERED.sub("", line) for line in lines[1:1 + causes]]
+    reasons = [reason for reason in reasons if reason and not reason.lower().startswith(("location:", "backtrace"))]
+    return f"{first} {': '.join(reasons)}" if reasons else first

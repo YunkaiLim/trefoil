@@ -196,6 +196,11 @@ def test_bad_arguments_are_refused_before_anything_runs(call, message):
         (FakeRun(error=subprocess.TimeoutExpired("pueue", 30)), "did not answer within 30 s"),
         (FakeRun(error=PermissionError("denied")), "could not run: denied"),
         (FakeRun(returncode=1, stderr="\nError: Couldn't connect to daemon\n"), "exit code 1: Error: Couldn't connect"),
+        # pueue 4: a bare heading, the cause on the next lines (audit 2, e)
+        (FakeRun(returncode=1, stderr="Error:\n   0: Couldn't find config file at ../cfg/pueue.yml\n"),
+         "exit code 1: Error: Couldn't find config file at ../cfg/pueue.yml$"),
+        (FakeRun(returncode=1, stderr="Error:\n   0: Failed to connect\n   1: os error 10061\n\nLocation:\n   src.rs:1\n"),
+         "exit code 1: Error: Failed to connect: os error 10061$"),
     ],
 )
 def test_every_failure_becomes_a_pueue_error(run, expected):

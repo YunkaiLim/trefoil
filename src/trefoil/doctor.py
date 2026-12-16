@@ -40,6 +40,7 @@ class GovernedQueue:
     group_states: Mapping[str, GroupState] = field(default_factory=dict)  # the queue's groups: paused, parallel
     groups_paused: Mapping[str, str] = field(default_factory=dict)  # [governor.groups_paused]
     now: datetime | None = None  # for "tasks started in the last hour"; None: that check is skipped
+    config_error: str = ""  # [governor] cannot be read: the queue was not read either
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,7 @@ class DoctorReport:
     governed_groups: tuple[str, ...] = ()  # [governor.groups]; empty: the governor section is left out
     started_without_release: tuple[Unreleased, ...] = ()  # governed tasks the queue started past the governor
     governor_error: str = ""  # why the external queue could not be read
+    governor_config_error: str = ""  # [governor] has configuration problems, so nothing of it was checked
     governed_counts: Mapping[str, int] = field(default_factory=dict)  # status -> tasks in the governed groups
     governor_notes: tuple[str, ...] = ()  # about the governor's config (D74)
     antigravity_lane: bool = False  # a lane already runs Antigravity (`agy` in its command)
@@ -117,6 +119,7 @@ class DoctorReport:
                 "groups": list(self.governed_groups),
                 "started_without_release": [item.to_dict() for item in self.started_without_release],
                 "error": self.governor_error,
+                "config_error": self.governor_config_error,
                 "external_queue": dict(self.governed_counts),
                 "notes": list(self.governor_notes),
                 "restart_hazards": [hazard.to_dict() for hazard in self.restart_hazards],
@@ -152,7 +155,7 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
     hazards: tuple[groupwatch.Hazard, ...] = ()
     paused: tuple[groupwatch.PausedGroup, ...] = ()
     paused_notes: tuple[str, ...] = ()
-    if governed and not governed.error:
+    if governed and not governed.error and not governed.config_error:
         for task in governed.tasks:
             if task.group in governed.groups:
                 governed_counts[task.status] = governed_counts.get(task.status, 0) + 1
@@ -191,6 +194,7 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
         started_without_release=(started_without_release(governed.records, governed.tasks, governed.groups)
                                  if governed and not governed.error else ()),
         governor_error=governed.error if governed else "",
+        governor_config_error=governed.config_error if governed else "",
         governed_counts=governed_counts,
         governor_notes=tuple(governed.notes) if governed else (),
         antigravity_lane=antigravity_lane,
@@ -204,7 +208,7 @@ def _runs_agy(command: Sequence[str]) -> bool:
     """True when a lane command runs Antigravity: ``agy`` itself or through a wrapper such as ``wsl -e agy``."""
     for part in command:
         name = str(part).replace("\\", "/").rsplit("/", 1)[-1].lower()
-        if name in ("agy", "agy.exe"):
+        if name in ("agy", "agy.exe", "agy.cmd", "agy.bat"):  # a Windows install often wraps it in a .cmd
             return True
     return False
 
@@ -256,14 +260,16 @@ def render(report: DoctorReport) -> str:
             lines.append(f"  {cli.lane:<{width}}  not found  (looked for {cli.command!r} on PATH)")
     if report.governed_groups:
         lines += ["", f"Governor (governed groups: {', '.join(report.governed_groups)})"]
-        if report.governor_error:
+        if report.governor_config_error:
+            lines.append(f"  not checked: {report.governor_config_error}")
+        elif report.governor_error:
             lines.append(f"  could not read the external queue: {report.governor_error}")
         elif report.started_without_release:
             lines.append("  WARNING: started without release (add into governed groups with `pueue add --stashed`):")
             lines.extend(f"    - {item.describe()}" for item in report.started_without_release)
         else:
             lines.append("  started without release: none")
-        if not report.governor_error:
+        if not report.governor_error and not report.governor_config_error:
             for hazard in report.restart_hazards:
                 lines.append(f"  WARNING: {hazard.describe()}")
                 lines.append(f"    fix: {hazard.fix()}")
@@ -274,7 +280,7 @@ def render(report: DoctorReport) -> str:
         if report.governed_counts:
             summary = ", ".join(f"{count} {state}" for state, count in sorted(report.governed_counts.items()))
             lines.append(f"  external queue, governed groups: {summary}")
-        elif not report.governor_error:
+        elif not report.governor_error and not report.governor_config_error:
             lines.append("  external queue, governed groups: no tasks")
         lines.extend(f"  note: {note}" for note in report.governor_notes)
     if not report.antigravity_lane:
