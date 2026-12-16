@@ -42,6 +42,8 @@ class Game:
     token_cap = 2500  # default size cap for a bot, in code tokens (limits.count_tokens)
     revisions = 2  # times a lane may rewrite its bot after seeing its own matches
     max_decisions = 2000  # a match is stopped and adjudicated by ``result`` after this many
+    fresh_seeds = 0  # not 0: each revision round is scored on new seeds, this many further on (see docs/ARENA.md)
+    relay = False  # True: a lane's bot of round N plays month N+1 of a match (``view["month"]``), its newest the rest
 
     def rules(self) -> str:
         """Everything a bot's author is told, in Markdown: rules, numbers, the view and action
@@ -97,6 +99,25 @@ class Game:
     def fallback(self, state: Any) -> Action:
         """The action played for a seat whose answer was late, broken or not legal."""
         return self.legal(state)[-1]
+
+    def accept(self, state: Any, value: Any) -> Action | None:
+        """For a game whose actions carry free numbers (an order with an amount), so cannot all
+        be listed: the action an answer stands for, cleaned up, or None when it is not legal.
+        Asked only for an answer that is not in ``legal``; most games list everything there."""
+        return None
+
+    def setup(self, options: dict[str, Any]) -> None:
+        """Take what a command knows before a run: ``state_dir``, ``settings`` (the ``[arena]``
+        table) and ``rounds`` (the newest revision round any lane has handed in)."""
+
+    def shadow(self) -> Game | None:
+        """A second game the same players are run through after every match, on the same seed,
+        so ``compare`` can say what made them play differently. None for most games."""
+        return None
+
+    def compare(self, state: Any, shadow_state: Any, result: dict[str, Any], shadow_result: dict[str, Any]) -> dict:
+        """Numbers to add to a match's detail from its shadow run."""
+        return {}
 
     def baselines(self) -> dict[str, Bot]:
         """The yardstick bots, working from a view like any other bot: "random" and "greedy"."""

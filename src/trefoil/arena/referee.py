@@ -27,18 +27,27 @@ DETAIL_CHARS = 6000
 DETAIL_ITEMS = 24
 
 
-def _resolve(value: Any, legal: Sequence[Any]) -> tuple[Any, str]:
-    """``(the legal action meant, its reason)``; ``(None, "")`` when the value names none."""
+def _resolve(value: Any, legal: Sequence[Any], game: Game | None = None, state: Any = None) -> tuple[Any, str]:
+    """``(the legal action meant, its reason)``; ``(None, "")`` when the value names none. An
+    answer that is not listed is put to the game, for games whose actions carry free numbers."""
     if isinstance(value, bool):
         return None, ""
     if isinstance(value, int):
         return (legal[value], "") if 0 <= value < len(legal) else (None, "")
     if isinstance(value, dict):
         why = value.get("why")
+        reason = ledger.text(why, 200) if isinstance(why, str) else ""
         bare = {key: item for key, item in value.items() if key != "why"}
         for action in legal:
             if same_action(bare, action):
-                return action, ledger.text(why, 200) if isinstance(why, str) else ""
+                return action, reason
+        if game is not None:
+            try:
+                action = game.accept(state, bare)
+            except Exception:  # a game's check that fails on a strange answer calls it not legal
+                action = None
+            if action is not None:
+                return action, reason
     return None, ""
 
 
@@ -70,7 +79,18 @@ def _regret(game: Game, state: Any, seat: int, legal: Sequence[Any], chosen: Any
 
 
 def play(game: Game, players: Sequence[Player], seed: int, *, record: bool = False, analyze: bool = False) -> dict:
-    """Play one match. Raises ``PlayerFailure`` when a live call could not be made."""
+    """Play one match. Raises ``PlayerFailure`` when a live call could not be made. A game with
+    a shadow has the same players play it too (never a live one: that would double the calls),
+    and what the game makes of the two runs joins the match's detail."""
+    outcome, state = _match(game, players, seed, record=record, analyze=analyze)
+    shadow = game.shadow()
+    if shadow is not None and all(player.kind != LIVE for player in players):
+        other, other_state = _match(shadow, players, seed, record=False, analyze=False)
+        outcome["detail"] = {**outcome["detail"], **game.compare(state, other_state, outcome, other)}
+    return outcome
+
+
+def _match(game: Game, players: Sequence[Player], seed: int, *, record: bool, analyze: bool) -> tuple[dict, Any]:
     if len(players) != game.seats:
         raise ValueError(f"{game.name} seats {game.seats}, not {len(players)}")
     probes = game.probes()
@@ -105,7 +125,7 @@ def play(game: Game, players: Sequence[Player], seed: int, *, record: bool = Fal
             view["history"] = history[seat][-HISTORY_SHOWN:]
             action, note, problem, answer = None, "", "", None
             while queued[seat] and action is None:  # the rest of a several-action answer
-                action, note = _resolve(queued[seat].pop(0), legal)
+                action, note = _resolve(queued[seat].pop(0), legal, game, state)
                 if action is None:
                     queued[seat] = []  # the position changed under the plan: ask again
             if action is None:
@@ -125,7 +145,7 @@ def play(game: Game, players: Sequence[Player], seed: int, *, record: bool = Fal
                     if key:
                         tally[key] += 1
                 else:
-                    action, why = _resolve(answer.actions[0] if answer.actions else None, legal)
+                    action, why = _resolve(answer.actions[0] if answer.actions else None, legal, game, state)
                     note = answer.note or why
                     if action is None:
                         problem = "illegal"
@@ -208,7 +228,7 @@ def play(game: Game, players: Sequence[Player], seed: int, *, record: bool = Fal
     }
     if record:
         outcome["record"] = {"events": events_log, "decisions": decisions_log, "frames": frames}
-    return outcome
+    return outcome, state
 
 
 # --- the schedule ---------------------------------------------------------------------
