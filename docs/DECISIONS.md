@@ -350,7 +350,7 @@ The owner asked for games that show how each model plays, then proposed that eac
 
 ## D58. The games are new small engines with adapted content, and balance is shown by simulation
 
-- **The original engines are not copied.** feiyue-world's own rules engines are not in the public mirror, and a faithful copy would be far too large for a model to read in one sitting. Each arena game is a small engine written here; cards, pets and the tower keep their names and the idea of each skill, and the numbers were tuned here.
+- **The original engines are not copied.** feiyue-world's own rules engines are not public, and a faithful copy would be far too large for a model to read in one sitting. Each arena game is a small engine written here; cards, pets and the tower keep their names and the idea of each skill, and the numbers were tuned here.
 - **Rules text comes from the data the engine runs on,** so what a bot's author reads and what the referee does cannot drift apart.
 - **"Similar strength" and "counter each other" are claims, so they are measured.** The card duel was tuned until every card's win share under greedy play sat within a few points of half; the pet skirmish until every pet beats at least two others one-on-one and loses to at least two. The tables are in [arena/DUEL.md](arena/DUEL.md) and [arena/SKIRMISH.md](arena/SKIRMISH.md). Greedy play is the only yardstick available before real bots exist; that limit is stated there.
 - **Content picks.** Only the game's own original characters under their display names; one card was left out because the character is 17, three because their skills repeat another card's.

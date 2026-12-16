@@ -5,7 +5,7 @@ there are no dice, so a result comes from drafting, positioning and arithmetic a
 
 **What this is and is not.** The ten pets, their elements, traits, skill names, the element chart,
 the three battle fields and the speed bar come from the pet battle in the owner's feiyue-world
-project (`city01/data/FY_C01_Wild.json`, region one). That game's own battle code is not part of
+project (region one). That game's own battle code is not part of
 Trefoil. `skirmish` is a new, small engine written for the arena, and the numbers were re-tuned
 here by simulation for a three-seat fight. A result in this game says nothing about how a pet
 performs in the original game.

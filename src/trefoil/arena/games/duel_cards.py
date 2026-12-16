@@ -1,7 +1,7 @@
 """The data of the card duel: the shared deck and the twenty hero cards.
 
-The heroes are adapted from the card game of the owner's project feiyue-world ("星穹学园·星律对决",
-data under city01/data_city/r23_cards). That game's own rules engine is not part of Trefoil;
+The heroes are adapted from the card game of the owner's project feiyue-world
+("星穹学园·星律对决"). That game's own rules engine is not part of Trefoil;
 these are the same characters and skill ideas restated for the small engine in ``duel.py``,
 with numbers tuned there by simulation (docs/arena/DUEL.md has the table). ``source`` names
 the card each one was adapted from. Every number a skill uses lives in ``p`` and is printed

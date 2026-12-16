@@ -4,7 +4,7 @@ A two-seat card game for the arena: hidden hands, twenty hero cards with interac
 shared deck, and matches short enough to play by the thousand.
 
 **What this is and is not.** The twenty heroes are adapted from the card game in the owner's
-feiyue-world project (`city01/data_city/r23_cards`, "星穹学园·星律对决"). That game's own rules
+feiyue-world project ("星穹学园·星律对决"). That game's own rules
 engine is not part of Trefoil. `duel` is a new, small engine written for the arena; the heroes
 keep their names and the idea of each skill, and their numbers were re-tuned here by simulation.
 A result in this game says nothing about how a card performs in the original game.

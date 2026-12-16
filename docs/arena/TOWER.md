@@ -96,8 +96,8 @@ how many were worth it.
 
 ## From the source quest
 
-The setting comes from the rule-horror quest 十层空楼 in feiyue-world
-(`city01/data/FY_C01_E01_RuleHorror_Scripts.json`). The quest is a branching story, so the arena keeps
+The setting comes from the rule-horror quest 十层空楼 in feiyue-world.
+The quest is a branching story, so the arena keeps
 its structure and numbers and adds the rule language and the pricing on top. Names in the game are the
 quest's own or new ones.
 
