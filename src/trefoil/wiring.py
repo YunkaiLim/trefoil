@@ -156,7 +156,7 @@ def guard_evaluator(
                     other.lane, other.effort or "", task_goal(item, other), _shown(config, other.folder))
         outcomes[0] = routing.load_history(config.state_dir).outcomes if policy.hard_limits else ()
         released[0] = _logged_releases(log_path, snapshot.mode) if streak_at == "release" else {}
-        if settings.owner_words != "off":
+        if settings.owner_words != "off" or settings.unset_holds:  # until sealed, every check asks (D74)
             seals[0], seal_problems[0] = ownerwords.load_seals(config.state_dir)
         try:
             drift[0], drift[1] = crewhooks.entropy_gate(config), ""
@@ -200,8 +200,10 @@ def guard_evaluator(
         if blocked is not None:
             name, reason = blocked
             hits.append(("refuse", f"hard-limit [{name or 'owner limit'}]: {reason}; it is not released in any lane (D39)"))
-        hits.extend(owner_words_checks(profile, settings.owner_words, seals[0], seal_problems[0]))
-        hits.extend(handoff_order_checks(task, profile, settings))
+        mode, why = ownerwords.until_sealed(settings.owner_words, "owner_words" in settings.unset_holds,
+                                            profile.brief, profile.card, seals[0], "owner_words")
+        hits.extend(owner_words_checks(profile, mode, seals[0], seal_problems[0], why))
+        hits.extend(handoff_order_checks(task, profile, settings, seals[0]))
         hits.extend(entropy_checks(config, profile, drift[0], drift[1]))
         hits.extend(look_checks(profile, look[0], look[1]))
         for guard in guard_set.guards:
@@ -223,10 +225,12 @@ def owner_words_checks(
     mode: str,
     seals: Sequence[ownerwords.Seal],
     problems: Sequence[str] = (),
+    why: str = "",
 ) -> list[tuple[str, str]]:
     """The owner's words in the brief against the seals (D49), for every new release.
     ``hold`` (the default) holds a brief whose verbatim line was changed, names words the
-    owner never sealed or lost its verbatim line; ``note`` only warns; ``off`` skips it."""
+    owner never sealed or lost its verbatim line; ``note`` only warns; ``off`` skips it.
+    ``why`` says why a hold became a note (``ownerwords.until_sealed``, D74)."""
     if mode == "off" or not profile.brief:
         return []
     found = ownerwords.check(profile.brief, profile.card, seals)
@@ -239,10 +243,11 @@ def owner_words_checks(
     if mode == "hold":
         return [("hold", f"{reason}; it is held until the brief carries the owner's words unchanged "
                          f"([governor] owner_words = \"hold\")")]
-    return [("warn", reason)]
+    return [("warn", f"{reason}; {why}" if why else reason)]
 
 
-def handoff_order_checks(task: ExternalTask, profile: TaskProfile, settings: GovernorSettings) -> list[tuple[str, str]]:
+def handoff_order_checks(task: ExternalTask, profile: TaskProfile, settings: GovernorSettings,
+                         seals: Sequence[ownerwords.Seal] = ()) -> list[tuple[str, str]]:
     """The layout of a brief that carries the owner's words, at every new release (D51): the
     owner's words come first, and right after them each ``[governor] analysis_from`` lane's
     ``## Analysis from <lane>`` section (its judgment, analysis and breakdown), so every lane
@@ -260,9 +265,11 @@ def handoff_order_checks(task: ExternalTask, profile: TaskProfile, settings: Gov
         return []
     where = f" (in {profile.brief_file})" if profile.brief_file else ""
     reason = f"handoff-order [{found.status}]: {found.reason}{where}"
+    mode, why = ownerwords.until_sealed(mode, "handoff_order" in settings.unset_holds, profile.brief, profile.card,
+                                        seals, "handoff_order")
     if mode == "hold":
         return [("hold", f"{reason}; it is held until the brief is laid out that way ([governor] handoff_order = \"hold\")")]
-    return [("warn", reason)]
+    return [("warn", f"{reason}; {why}" if why else reason)]
 
 
 def entropy_checks(config: Config, profile: TaskProfile, gate: entropy.Gate | None, problem: str = "") -> list[tuple[str, str]]:
@@ -803,6 +810,10 @@ class FinishedTasks:
         found = ownerwords.screen(profile.brief, profile.card, answer, review)
         if found.verdict == "n/a":
             return ""
+        why = ""
+        if "request_screen" in self.settings.unset_holds:  # until sealed, a hold is a note (D74)
+            mode, why = ownerwords.until_sealed(mode, True, profile.brief, profile.card,
+                                                ownerwords.load_seals(self.config.state_dir)[0], "request_screen")
         said = f"Request check: {found.verdict}" + (f" ({found.reason})" if found.reason else "")
         if found.verdict == "met":
             notes.append(f"{said}, from {found.source}")
@@ -813,7 +824,7 @@ class FinishedTasks:
             notes.append(f"not screened against the owner's request: {found.reason}")
             return ""
         if mode == "note":
-            notes.append(f"{said}, from {found.source}; not held ([governor] request_screen = \"note\")")
+            notes.append(f"{said}, from {found.source}; " + (why or "not held ([governor] request_screen = \"note\")"))
             return ""
         return f"{said}, from {found.source}"
 

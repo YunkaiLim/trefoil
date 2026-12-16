@@ -162,7 +162,7 @@ def test_routing_defaults_copy_to_the_next_lane():
 
 
 def test_a_brief_whose_owner_words_changed_on_the_way_is_held(root, clock, pueue):
-    write_config(root)
+    write_config(root, extra='[governor]\nowner_words = "hold"\n')  # set: every brief, sealed or not (D74)
     sealed(root, clock)
     pueue.add(1, folder=task_folder(root, "kept", brief(), "medium"), root=root)
     pueue.add(2, folder=task_folder(root, "changed", brief("Make the upload retry forever.", goal="Retry the big uploads."), "medium"), root=root)
@@ -274,7 +274,7 @@ def test_a_hard_limit_decline_is_never_copied(root, clock):
 
 
 def test_a_copy_is_held_like_any_task_when_its_brief_lost_the_owner_words(root, clock):
-    gov, queue, config = reroute_setup(root, clock)
+    gov, queue, config = reroute_setup(root, clock, extra='[governor]\nowner_words = "hold"\n')  # words that match no seal
     gov.tick("run")
     # the queue now shows the copy, stashed in the writers group; its brief was edited meanwhile
     queue.add(3, group="writers", folder="scene", label="scene-rr", root=root)

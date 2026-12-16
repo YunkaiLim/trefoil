@@ -100,6 +100,7 @@ class EntropySettings:
     judge_lane: str = ""
     judge_command: tuple[str, ...] = ()
     judge_timeout: int = 600
+    check_unset: bool = False  # trefoil.toml does not set check: it holds only briefs whose request is sealed (D74)
 
 
 def settings_from_table(table: Mapping[str, Any]) -> EntropySettings:
@@ -168,7 +169,8 @@ def settings_from_table(table: Mapping[str, Any]) -> EntropySettings:
         timeout = base.judge_timeout
     if problems:
         raise ConfigError(problems)
-    return EntropySettings(judge_lane=lane.strip(), judge_command=tuple(command), judge_timeout=timeout, **values)
+    return EntropySettings(judge_lane=lane.strip(), judge_command=tuple(command), judge_timeout=timeout,
+                           check_unset="check" not in table, **values)
 
 
 def load_settings(config: Config) -> EntropySettings:
@@ -694,6 +696,11 @@ def release_check(brief: str, card: Mapping[str, Any] | None, folder: Path | Non
     reason = f"entropy [high]: {found.summary()}"
     if gate.settings.check != "hold":
         return "warn", reason
+    seals = [ownerwords.Seal(key, text) for key, text in gate.sealed.items()]
+    _, unsealed = ownerwords.until_sealed(gate.settings.check, gate.settings.check_unset, brief, card, seals,
+                                          ownerwords.ENTROPY_CHECK)
+    if unsealed:  # [entropy] check is not set and this request is not sealed: a note, not a hold (D74)
+        return "warn", f"{reason}; {unsealed}"
     where = shown or "FOLDER"
     mode = gate.settings.words_hold
     if found.basis == "words" and (mode == "never" or (mode == "fitted" and not gate.fitted)):

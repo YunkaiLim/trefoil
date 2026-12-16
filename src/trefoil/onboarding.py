@@ -313,6 +313,9 @@ def render_config(findings: Findings, chosen: Mapping[str, str | None]) -> str:
     out += ["", "# -- the governor ---------------------------------------------------------------------------",
             "", "[governor]"]
     out.append(f"pueue_exe = {_string(findings.pueue_exe)}")
+    out += ["# The owner's words (GOVERNOR.md 8.13, 8.14): set here, so these checks hold from the first day. Left",
+            "# unset (as in a config written before them) they note until the first `trefoil seal` (D74).",
+            'owner_words = "hold"', 'request_screen = "hold"', 'handoff_order = "hold"']
     out += ["# Tasks name their folder with --task-dir DIR; add new work stashed (`pueue add --stashed`).",
             "", "[governor.groups]  # pueue group -> lane; a group not listed here is never touched"]
     if findings.queue_note:
@@ -330,6 +333,8 @@ def render_config(findings: Findings, chosen: Mapping[str, str | None]) -> str:
                        f"remove the first # to govern it; {_plain(group.describe())}")
         else:
             out.append(f"# {key}: not governed; add {key} = \"<lane>\" to govern it; {_plain(group.describe())}")
+    out += ["", "[entropy]  # how much of the owner's request a brief still carries (docs/CREW.md section 5)",
+            'check = "hold"  # set here for the same reason as owner_words above (D74)']
     return "\n".join(out) + "\n"
 
 

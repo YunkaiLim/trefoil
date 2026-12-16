@@ -74,7 +74,8 @@ _GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("slot or lock", re.compile(r"^slot |^lock |lock file")),
     ("group paused or full", re.compile(r"^group \S+ (is paused|runs \d+ of)")),
     ("dependency", re.compile(r"dependenc|depends on")),
-    ("release order or after", re.compile(r"not in the order file|^the order file cannot be used|^after: |^waiting for #\d+")),
+    ("release order or after", re.compile(
+        r"not in the order file|^the order file cannot be used|^owner held \(|^after: |^waiting for #\d+")),
     ("one release per lane per tick", re.compile(r"already released task \d+ in this pass")),
     ("guard", re.compile(r"guard")),
     ("task folder", re.compile(r"folder")),
@@ -82,6 +83,10 @@ _GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+ORDER = "release order or after"
+# a reason in the order's own wording: grouped first, since the owner's why it carries may say anything (D75)
+_ORDER_REASON = re.compile(
+    r"^(?:owner held \(|waiting for #\d+|waiting: #\d+ failed|after: |not in the order file|the order file cannot be used)")
 _PACING = next(pattern for name, pattern in _GROUPS if name == "one release per lane per tick")
 # the capacity holds a slot freed between two ticks can clear, with the cap they name
 _GROUP_FULL = re.compile(r"^group (?P<name>\S+) runs \d+ of its (?P<cap>\d+) parallel tasks$")
@@ -217,6 +222,9 @@ def reason_group(reasons: Sequence[str]) -> tuple[str, bool]:
     A hard limit wins over a hard cap, which wins over hardware, which wins over the rest."""
     found: list[str] = []
     for reason in reasons:
+        if _ORDER_REASON.match(reason):
+            found.append(ORDER)
+            continue
         for name, pattern in _GROUPS:
             if pattern.search(reason):
                 found.append(name)

@@ -42,7 +42,9 @@ def test_order_files_in_toml_and_json(tmp_path):
     toml.write_text('order = [1]\nunlisted = "after"\n', encoding="utf-8")
     assert ordering.read_order_file(toml) == ordering.OrderFile(("1",), "after")
     example = Path(__file__).parent.parent / "docs" / "examples" / "release-order.toml"
-    assert ordering.read_order_file(example).unlisted == "hold"
+    shown = ordering.read_order_file(example)
+    assert shown.unlisted == "hold" and shown.entries == ("schema-migration", "14", "docs-refresh")
+    assert shown.after == {"14": ("schema-migration",)} and set(shown.held) == {"level-07", "15"}
 
 
 @pytest.mark.parametrize("name, text, message", [
@@ -370,3 +372,147 @@ def test_a_reused_task_id_is_read_live_not_from_the_record(root, clock, pueue):
     gov.tick("shadow")
     pueue.add(5, "Running", started=clock(), root=root)  # same id, new work
     assert gov.tick("shadow").decision(9).reasons == ("waiting for #5 (Running)",)
+
+
+# -- table entries, the held list and a release script's JSON (D75) ----------------------------------
+
+RELEASE_SCRIPT = {  # the shape an existing release script writes: id, why, after_done, a held list, its own keys
+    "generated_at": "2026-01-05T12:00:00Z",
+    "order": [
+        {"id": 2, "why": "uses the schema   from #1", "after_done": 1},
+        {"id": 1, "why": "the schema first", "after_done": None},
+        {"id": 3, "why": "docs", "owner": "lead"},
+    ],
+    "held": [{"id": 4, "why": "held until the owner finishes a play-test"}],
+}
+
+
+def test_order_entries_may_be_tables_with_a_why_an_after_and_a_held_list(tmp_path):
+    toml = tmp_path / "order.toml"
+    toml.write_text('note = "for the owner: read top to bottom"\n'
+                    'order = [{ task = 12, why = "the schema first", after = [11, "#10"] }, 11, "level-07"]\n'
+                    'held = [{ task = 13, why = "until the play-test" }, 14]\nheld_why = "parked"\n', encoding="utf-8")
+    found = ordering.read_order_file(toml)
+    assert found.entries == ("12", "11", "level-07") and found.unlisted == "hold"
+    assert found.why == {"12": "the schema first"} and found.after == {"12": ("11", "10")}
+    assert found.held == {"13": "until the play-test", "14": "parked"} and found.notes == ()
+
+    script = tmp_path / "order.json"
+    script.write_text(json.dumps(RELEASE_SCRIPT), encoding="utf-8")
+    found = ordering.read_order_file(script)
+    assert found.entries == ("2", "1", "3")
+    assert found.why == {"2": "uses the schema from #1", "1": "the schema first", "3": "docs"}
+    assert found.after == {"2": ("1",)} and found.held == {"4": "held until the owner finishes a play-test"}
+    assert found.notes == (
+        "key 'generated_at' is not read (Trefoil reads order, unlisted, held, held_why, note); it is ignored",
+        "key 'owner' in order entry '3' is not read (Trefoil reads task, id, why, after, after_done, note); it is ignored")
+    # plain entries read exactly as before
+    toml.write_text('order = [12, "#7", "level-07"]\n', encoding="utf-8")
+    assert ordering.read_order_file(toml) == ordering.OrderFile(("12", "7", "level-07"))
+
+
+@pytest.mark.parametrize("name, text, message", [
+    ("extra.toml", 'order = [1]\nheld_until = [2]\n', "unknown key 'held_until'"),  # TOML still fails closed
+    ("entry.toml", 'order = [{ task = 1, owner = "x" }]\n', "unknown key 'owner' in order entry '1'"),
+    ("noid.json", '{"order": [{"why": "x"}]}', "needs one task id or card id"),
+    ("both.json", '{"order": [{"task": 1, "id": 2}]}', "needs one task id or card id"),
+    ("why.json", '{"order": [{"id": 1, "why": 3}]}', "why of order entry '1' must be text"),
+    ("after.json", '{"order": [{"id": 1, "after_done": true}]}', "after_done of order entry '1': True is not"),
+    ("held.toml", 'order = [1]\nheld = 2\n', "held must be a list"),
+    ("heldwhy.toml", 'order = [1]\nheld = [2]\nheld_why = 3\n', "held_why must be text"),
+])
+def test_a_table_entry_or_held_list_that_cannot_be_read_fails_closed(tmp_path, name, text, message):
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ordering.OrderError, match=message):
+        ordering.read_order_file(path)
+
+
+def test_an_after_done_in_the_order_file_holds_the_task_until_its_predecessor_succeeded(root, clock, pueue):
+    (root / "order.json").write_text(json.dumps(RELEASE_SCRIPT), encoding="utf-8")
+    for task_id in (1, 2):
+        pueue.add(task_id, root=root)
+    gov = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}}, table={"order_file": "order.json"})
+    first = gov.tick("shadow")
+    assert first.released == (1,)  # 2 is listed first but waits for 1
+    waiting = first.decision(2)
+    assert waiting.action == HOLD
+    assert waiting.reasons == ("waiting for #1 (Stashed) (order file order.json: uses the schema from #1)",)
+    assert "order position 1 of 3 (order.json): uses the schema from #1" in waiting.notes
+    assert "order file order.json: after 1 (released only once each of these succeeded)" in waiting.notes
+    assert "order position 2 of 3 (order.json): the schema first" in first.decision(1).notes
+    unread = [note for note in first.notes if "is not read" in note]
+    assert len(unread) == 2 and all(note.startswith("order file order.json: key ") for note in unread)
+    assert not [note for note in gov.tick("shadow").notes if "is not read" in note]  # each named once
+
+    pueue.set(1, status="Running", started=clock())
+    assert gov.tick("shadow").decision(2).reasons[0].startswith("waiting for #1 (Running) (order file order.json")
+    pueue.set(1, status="Done", result={"Failed": 1})
+    assert gov.tick("shadow").decision(2).reasons[0].startswith("waiting: #1 failed")  # held, never failed
+    pueue.set(1, status="Done", result="Success")
+    assert gov.tick("shadow").decision(2).action == RELEASE
+
+
+def test_a_held_entry_is_held_with_its_reason_until_it_leaves_the_list(root, clock, pueue):
+    path = root / "release-order.toml"
+    path.write_text('order = [1, 2]\nunlisted = "after"\nheld = [{ task = 2, why = "until the play-test" }, 3]\n'
+                    'held_why = "the owner keeps it back"\n', encoding="utf-8")
+    for task_id in (1, 2, 3, 4):
+        pueue.add(task_id, root=root)
+    gov = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 4}}, table={"order_file": "release-order.toml"})
+    result = gov.tick("run")
+    assert result.released == (1,)
+    assert result.decision(2).reasons == ("owner held (release-order.toml): until the play-test",)
+    assert result.decision(3).reasons == ("owner held (release-order.toml): the owner keeps it back",)
+    assert pueue.tasks[2]["status"] == "Stashed"
+    pueue.set(1, status="Running", started=clock())
+    clock.advance(seconds=30)
+    # the held listed task does not keep an unlisted one waiting (unlisted = "after")
+    assert gov.tick("run").released == (4,)
+
+    path.write_text('order = [1, 2]\nunlisted = "after"\n', encoding="utf-8")  # the owner lifts the hold
+    clock.advance(seconds=30)
+    assert gov.tick("run").released == (2,)
+
+
+def test_a_held_name_for_two_tasks_holds_both(root, clock, pueue):
+    (root / "order.toml").write_text('order = [3]\nunlisted = "after"\nheld = ["twin"]\n', encoding="utf-8")
+    pueue.add(1, label="twin", root=root)
+    pueue.add(2, label="twin", root=root)
+    pueue.add(3, root=root)
+    result = governor(root, clock, pueue, lanes={"codex": {"max_parallel": 3}}, table={"order_file": "order.toml"}).tick(
+        "shadow")
+    assert result.released == (3,)
+    for task_id in (1, 2):
+        assert result.decision(task_id).reasons[0].startswith("owner held (order.toml): listed under held")
+    assert "order file: held entry 'twin' names more than one task (#1, #2); each of them is held" in result.notes
+
+
+def test_the_why_and_the_owner_hold_are_grouped_with_the_order_in_the_agreement_report():
+    from trefoil import agreement
+
+    order = agreement.ORDER
+    assert agreement.reason_group(["owner held (order.json): until the CPU bench is free"]) == (order, False)
+    assert agreement.reason_group(["waiting for #11 (Running) (order file order.json: frees RAM)"]) == (order, False)
+    assert agreement.reason_group(["waiting: #11 failed (Done (Failed, exit 1)); it stays held"]) == (order, False)
+
+
+def test_gov_explain_and_the_report_show_the_why(root):
+    from test_cli_gov import CONFIG, Cli, add
+    from test_wiring import TIME_BOX
+
+    (root / "trefoil.toml").write_text(CONFIG.replace(
+        "[governor.groups]", '[governor]\norder_file = "order.json"\n\n[governor.groups]'), encoding="utf-8")
+    (root / "order.json").write_text(json.dumps(RELEASE_SCRIPT), encoding="utf-8")
+    cli = Cli(root)
+    add(cli, 1, "schema", f"Write the schema.\n{TIME_BOX}\n")
+    add(cli, 2, "use", f"Use the schema.\n{TIME_BOX}\n")
+    add(cli, 4, "parked", f"Tune the level.\n{TIME_BOX}\n")
+    code, out, _ = cli("gov", "explain", "2")
+    assert code == 0 and "  - waiting for #1 (Stashed) (order file order.json: uses the schema from #1)" in out
+    assert "  note: order position 1 of 3 (order.json): uses the schema from #1" in out
+    cli("gov", "shadow", "--once")
+    code, out, _ = cli("report", "--no-deliver")
+    assert code == 0
+    assert "owner held (order.json): held until the owner finishes a play-test" in out
+    assert "(order file order.json: uses the schema from #1)" in out

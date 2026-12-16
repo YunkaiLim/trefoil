@@ -168,7 +168,8 @@ Some notes describe the config, not a task or a tick:
 
 - two matching `[governor.infer]` rules give the same amount (`ram_mb is given more than once ...`), or a rule's resource cannot be read;
 - a governed group's parallel differs from its lane cap (`group X parallel is 5, lane Y cap is 3`);
-- no group is governed.
+- no group is governed;
+- a check that holds by default is not set in `trefoil.toml` (`note until first seal: ...`, then `hold for sealed requests only: ...`; 8.13, D74), said once a governed brief carries an owner request.
 
 These are **config notes**. `gov run` and `gov shadow` print each one once, as `  config note: ...` under the tick that first met it, and not again while the same config is loaded. A task's own lines keep only what is about that task: its files, its card, its guards.
 
@@ -350,7 +351,36 @@ unlisted = "hold"    # the default: an unlisted task is never released while the
 
 With `unlisted = "hold"` and no listed task still stashed or queued, every candidate is held: that is what the rule asks for, and the reason says so (`...; the order file lists nothing that is queued`). Whoever edits the list owns the rule, which is why `unlisted` lives in the order file next to `order` and not in `trefoil.toml` (D42).
 
-**A file that cannot be used fails closed (D42).** A file that exists but cannot be read or parsed, or that has an unknown key or an `unlisted` other than `"hold"` or `"after"`, holds every new release in the governed groups: its rule is unknown, so nothing is released past it. Each candidate is held with `the order file cannot be used: <why>; every new release is held until the file is fixed or removed` (a held queued task is stashed again, as for any hold). The tick notes say so once per episode: at the first tick with the problem, again when the problem changes, and once more when the file can be read again (`order file FILE can be read again; releases follow it`); the episode is kept in memory, so a restarted governor says it once more. A paused task the governor resumes was admitted before and is still resumed. A file that is not there at all is different: it means "no order file", the usual order applies, and one note per episode says so.
+**Entries as tables, and a held list (D75).** An entry may also be a table, so the file can say why and after what:
+
+```toml
+note = "read top to bottom"   # for the owner; not read
+order = [
+    { task = 12, why = "the schema first" },
+    { task = 13, why = "uses the new schema", after = [12] },
+    "docs-refresh",             # plain entries work as before
+]
+held_why = "held until the owner finishes the play-test"
+held = [ { task = 14, why = "waits for the owner's play-test" }, 15 ]
+```
+
+- `task` is the id or name. `why` is one line: `gov explain` shows it with the task's place (`order position 2 of 3 (FILE): uses the new schema`), and it is added to every wait the file's `after` causes (`waiting for #12 (Running) (order file FILE: uses the new schema)`), so the report's held list carries it too.
+- `after` is the same as the card's `after` (below): the task is not released until each entry finished with success, and a failed one keeps it held. The file's `after` adds to the card's or `AFTER.txt`; cycles across them are refused the same way. `gov explain` notes `order file FILE: after 12`.
+- `held` lists tasks the owner keeps back, with the same entries. A held task is never released while it is listed: it is held with `owner held (FILE): <why>`, the entry's `why` or else `held_why`, and nothing else is asked (in run mode a held queued task is stashed again). A name that matches more than one task holds each of them, with a note. A held listed task does not keep unlisted tasks waiting under `unlisted = "after"`. Taking it out of `held` makes it an ordinary listed entry, or an unlisted one.
+- `note` (top level or in an entry) is for comments and is not read.
+
+**A release script's JSON, as it is.** A file an existing release script writes can be named as the order file without a converter, so `gov shadow` and `gov agreement` (8.8) can judge ordered work next to that script before run mode. The JSON may use `id` for `task` and `after_done` (one entry, a list, or `null`) for `after`:
+
+```json
+{"order": [{"id": 12, "why": "the schema first", "after_done": null},
+           {"id": 13, "why": "uses the new schema", "after_done": 12}],
+ "held": [{"id": 14, "why": "held until the owner finishes a play-test"}],
+ "generated_at": "2026-01-05T12:00:00Z"}
+```
+
+Keys Trefoil does not read are left alone in a JSON file, which another tool writes with keys of its own: each is named once in a tick note (`order file FILE: key 'generated_at' is not read ...; it is ignored`), while the file has it. In a TOML file, which the owner writes for Trefoil, an unknown key still fails closed (below), so a typo such as `hled = [...]` cannot quietly release what it meant to hold. A task that only an unread key names is unlisted, so `unlisted = "hold"` still holds it. `gov agreement` counts `owner held` and the file's waits as the release order (`release order or after`).
+
+**A file that cannot be used fails closed (D42).** A file that exists but cannot be read or parsed, or that has an unknown key (TOML; in JSON it is noted, above), an `unlisted` other than `"hold"` or `"after"`, a table entry without one task id or name, a `why` that is not text, an `after` entry that is not an id or a name, or a `held` that is not a list, holds every new release in the governed groups: its rule is unknown, so nothing is released past it. Each candidate is held with `the order file cannot be used: <why>; every new release is held until the file is fixed or removed` (a held queued task is stashed again, as for any hold). The tick notes say so once per episode: at the first tick with the problem, again when the problem changes, and once more when the file can be read again (`order file FILE can be read again; releases follow it`); the episode is kept in memory, so a restarted governor says it once more. A paused task the governor resumes was admitted before and is still resumed. A file that is not there at all is different: it means "no order file", the usual order applies, and one note per episode says so.
 
 **Parking one task.** To keep a single task back without listing everything else, a lead drops a file in its task folder and gives the project a guard rule that holds on it (GUARDS.md, `[[guards.rules]]`):
 
@@ -366,7 +396,7 @@ examples.fail = [{ files = ["TASK.md", "HELD_other-worker.txt"] }]
 
 The task is held with the rule's name while any `HELD_*.txt` is in its folder, and released at the next tick after the file is removed. A held task takes no slot, so the next candidate goes in its place. `gov explain` shows `order position k of n (file)`.
 
-**`after`.** A task waits for other tasks with an `AFTER.txt` in its task folder (one entry per line; blank lines and `#` comments are ignored, but a line starting `#12` names task 12) or with an `after: [12, "schema-migration"]` field in its card's front matter. `AFTER.txt` wins when both are there. The task is not released until every task it names finished with success:
+**`after`.** A task waits for other tasks with an `AFTER.txt` in its task folder (one entry per line; blank lines and `#` comments are ignored, but a line starting `#12` names task 12) or with an `after: [12, "schema-migration"]` field in its card's front matter. `AFTER.txt` wins when both are there. The order file's `after` (above) adds to either. The task is not released until every task it names finished with success:
 
 | Predecessor | Hold reason |
 | --- | --- |
@@ -464,7 +494,7 @@ A brief handed from one seat or lane to the next carries the owner's request on 
 
 **Compare, at every release.** For each new release (not a resume: a paused task was admitted before) the governor reads the brief's verbatim line, which may run over several lines up to a blank line or a heading, and finds it among the seals:
 
-| Status | When | `[governor] owner_words = "hold"` (default) |
+| Status | When | `[governor] owner_words = "hold"` (the default; unset, see "Until the first seal") |
 | --- | --- | --- |
 | `ok` | the line is, word for word, a sealed request (the one the front matter names, when it names one) | released as usual |
 | `drift` | the line differs from the words the front matter names, or from the closest seal (similarity 0.6 or more); the reason quotes the first change | held |
@@ -474,9 +504,18 @@ A brief handed from one seat or lane to the next carries the owner's request on 
 
 A brief with no verbatim line and no owner origin is not checked. `owner_words = "note"` turns a hold into a note and `"off"` skips the check. A held task is released at the next tick after the brief carries the sealed words. `trefoil lint` reports the same result as `OW01`.
 
+**Until the first seal: an upgrade starts by noting (D74).** `owner_words`, `request_screen`, `handoff_order` (8.14) and `[entropy] check` (CREW.md section 5) hold by default. A setup that upgrades keeps the `trefoil.toml` it had, without these keys, and its briefs may already quote an owner request that was never sealed, or carry `origin: owner`. Holding those would stop work that ran the day before. So while `trefoil.toml` does not set one of these keys, the check holds only a brief whose owner request the owner sealed, and only notes every other one:
+
+| `trefoil.toml` | Nothing sealed yet | After the first `trefoil seal` |
+| --- | --- | --- |
+| key not set | note, for every brief | hold a brief whose request is sealed: its verbatim line is a seal or a changed copy of one (`drift`), or its front matter names a sealed fingerprint; note the rest |
+| key set (`"hold"`, `"note"`, `"off"`, `"strict"`) | as set | as set |
+
+A brief with no verbatim line and no owner origin is not checked in any mode, so it was never held and is not now. The note on a brief that is not held says why (`not held: [governor] owner_words is not set in trefoil.toml and the owner has sealed no request yet ...`). `gov shadow` and `gov run` say once, as a config note, which checks run this way (`note until first seal: [governor] owner_words, ...`; after the first seal `hold for sealed requests only: ...`); `trefoil doctor` says the same under Governor. `trefoil init --governor` writes the three keys and `[entropy] check` set to `"hold"`, so a new setup holds on purpose. Set a key to `"hold"` to hold every brief now. The look check (`[entropy.look]`, CREW.md section 6) needs no such rule: it holds only under a request whose references were sealed with the owner's words.
+
 **Screen, at the finish.** Every seat template asks for a line `Request check: met`, `partly` or `not met` in the report, with one sentence comparing the result with the owner's words, when the brief carries them. A `REQUEST_CHECK.md` written in the task folder after the run started (a review by another seat) wins over the seat's own line. For a clean run of such a brief, `[governor] request_screen`:
 
-- `hold` (default): `partly` and `not met` make the outcome `failed` with class `off-request`, routing records `failed`, and every task that waits for it (queue dependencies and `after` lists, also once the queue cleaned it away) is held with the verdict as the reason. A report with no verdict is a note.
+- `hold` (default; while the key is not set, only for a brief whose request is sealed, see "Until the first seal" above): `partly` and `not met` make the outcome `failed` with class `off-request`, routing records `failed`, and every task that waits for it (queue dependencies and `after` lists, also once the queue cleaned it away) is held with the verdict as the reason. A report with no verdict is a note.
 - `strict`: a report with no verdict is held too.
 - `note`: the verdict is a note only. `off`: no screen.
 
@@ -494,7 +533,7 @@ As with D41, the finished original and every running task are left alone (D35), 
 
 ### 8.14 The handoff order and research before the run (D51)
 
-**Owner's words first, then the analysis.** Every brief that carries the owner's words is checked at every new release for its layout (`[governor] handoff_order`, `hold` by default, or `note`, `off`):
+**Owner's words first, then the analysis.** Every brief that carries the owner's words is checked at every new release for its layout (`[governor] handoff_order`, `hold` by default, or `note`, `off`; while the key is not set, it holds only briefs whose request is sealed, 8.13, D74):
 
 1. the `Owner's request, verbatim:` line is the first thing in the brief (after the front matter; blank lines, HTML comments and the owner's own `Owner authorization:` line may stand above it);
 2. right after it, before any other section, one `## Analysis from <lane>` section, with text, for each lane in `[governor] analysis_from` (empty by default; for example `["gemini", "claude"]`): that lane's judgment, analysis and breakdown of the request.
