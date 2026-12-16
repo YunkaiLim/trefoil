@@ -241,3 +241,39 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **Observed.** The word count cannot compare a Chinese request with an English brief, and reads a faithful rewording as partial loss.
 
 **Proposal.** Allow an optional local embedding command under `[entropy.embed]` that returns one vector per text; use cosine similarity per criterion where it is configured, and keep the word count as the fallback. It adds a dependency the owner has to choose and a model that has to be on the machine.
+
+## P31. Let arena results into the score ledger, opt-in
+
+**Observed.** D54 keeps scores to production evidence, so the arena feeds nothing (D62). A new model generation has no production record on its first day, and the arena is the only data there is.
+
+**Proposal.** An `[arena] feed_scores` switch that writes one evidence line per finished contest into the score ledger under its own source name and a low weight, so `trefoil score why` can show it apart. It changes what a score means, so it is the owner's decision.
+
+## P32. A smoke match when a bot is handed in
+
+**Observed.** A hand-in is checked as text only. A bot that passes the check and crashes on its first decision is found out at `play`, after the round is used.
+
+**Proposal.** Run one match against the random baseline at acceptance and reject a bot that crashes or times out on every decision. It gives a lane a free look at whether its bot runs, which is information the other lanes do not get from a rejected size check; hence a decision.
+
+## P33. A deeper analysis than one step
+
+**Observed.** The referee's analysis looks one action ahead with the game's own evaluation. It flatters cautious play and misses plans that pay off later.
+
+**Proposal.** Rollouts with the greedy baseline from each legal action on analyzed seeds, with a budget per match. It makes `play` several times slower.
+
+## P34. Private variants, so a public game cannot be learned by heart
+
+**Observed.** Rules, engines and baselines are public in this repository. A later model may have seen them in training, and then a good bot shows memory, not reasoning.
+
+**Proposal.** A variant file the owner keeps outside the repository (shifted numbers, renamed actions, a changed rule or two per game) applied at `prepare` and `play`, with the report showing the public and the private result side by side: a lane that drops sharply on the variant was leaning on memory.
+
+## P35. Run the rendering comparison in a headless browser
+
+**Observed.** `arena render page` has to be opened by a person; its measurements stay on the screen.
+
+**Proposal.** Where a browser with a headless mode is installed, let a command open the page, wait for the measurements and write them to the arena ledger. It starts a process Trefoil does not start today.
+
+## P36. Keep the results of old rounds, and a memory limit on Windows
+
+**Observed.** Every `play` replays the older rounds' bots against the baselines, although neither changed. On Windows a bot has a clock and no memory limit.
+
+**Proposal.** Reuse a finished table when the bot file, the engine version and the seeds are the same; and limit a bot's memory on Windows with a job object.

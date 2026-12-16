@@ -287,6 +287,7 @@ _EXTENSION_TABLES = {
     "governor", "resources", "effort", "guards", "seats", "policy", "routing", "report", "methods", "skills", "quick",
     "power",
     "reclaim", "channel", "scoring", "feedback", "entropy",  # the v1.2 owner requirements (CREW.md)
+    "arena",
 }
 
 

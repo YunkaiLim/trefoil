@@ -137,6 +137,45 @@ The reading:
 4. **A feedback mechanism.** When a model makes a serious mistake inside its own work, the other models can report it on their own initiative. Reports are recorded, and Trefoil counts which reports proved to be valid judgments and which proved wrong. The record helps correct the work and lets it move on with fewer unnecessary questions to the owner.
 5. **An entropy number.** When the task goal and the requirements drift apart or disagree, the owner's requirement has been compressed to almost nothing inside the context. The number measures how much of his first instruction was weakened while the task ran. When it is too high, work goes on only after the owner has been brought back in through an interaction, or after the goal has been checked against the present result. This keeps the entropy of a running task reasonable. Items 3 and 4 exist so that this check works on data from real use.
 
+## v1.3 owner requirements: the arena
+
+These come from the project owner on 2026-12-15 (UTC), in eight messages over half an hour. His words come first, unchanged, in the language he wrote them in and in the order he sent them; the English under them is the reading the code follows. Where the two differ, his words are right and the reading is wrong. Design: `ARENA.md`.
+
+> 然后再增加claude code，codex，antigravity在各自沙箱做游戏博弈测试的小游戏，从githubfeiyue world 里面的卡牌博弈游戏抽出来20张强度差不多技能足够复杂的，让这三个模型可以用订阅额度透过沙箱接收信息（只有核心电脑守护反馈并提供json和历史决策和场上反应这些），然后收集博弈能力，计算能力，思考范围，优缺点的数据以及模型的优势的playgroud-client site，这样用户就能更清楚他们适合放在什么位置了。
+
+Asked whether card content from his private feiyue-world project may go into this public project:
+
+> 可以公开的。以及算法类的宠物战斗（一样从feiyueworld里面抽10个宠物），然后设计不同的场地下，站位，加成，以及技能组合，属性叠加，以及格子利用，距离，还有速度关系，能量点数利用的小游戏测试。目标测试ai在3人混战中和有限的棋盘范围内，以及技能组和可携带的2个宠物，怎么样配合打败对手并获得第一，（需要确保10个宠物的属性，技能范围，数值特性都能互相克制互相有优缺点）。
+
+In answer to a suggestion to add baseline players, an illegal-move rate, tokens per step and a check of each model's stated plan against what it does:
+
+> 是可以，但是我觉得可以这样进行，就是每一个ai只能看完规则后写自己觉得足够的算法代码（强制不能超过一定行数），剩下让算法自动进行，你觉得这样怎么样啊
+
+In answer to the details proposed for that idea (bot-writing as the main mode; the cap counted in code tokens of one fixed language instead of lines; two rounds in which each AI sees its own match logs and may rewrite its bot; a clock and a memory limit for every move, no network, a fixed interface; live play kept for a few matches as a comparison):
+
+> 可以。补上吧。
+
+> 接下来还有一个就是架构类的游戏，玩法是规则怪谈（依然从飞跃世界那边抽取），设定玩法类似，但是是需要架构出来一套系统来自动在不同的场景下满足规则并执行打败怪物的玩法，或触犯规则强行牺牲点数通关。这个我感觉可以测试ai的取舍概念以及怎么样在复杂的情况下架构出来一套仔细满足不同规则的游戏。
+
+In answer to two proposed additions to that game (some rules appear only during the run or contradict each other; every deliberate rule break carries one line saying why, judged afterwards on whether the sacrifice paid):
+
+> 都加上
+
+> 最后再开发一个小游戏，这个游戏是需要3D的，玩法很简单，每一个Ai 都有5次调整算法和策略，场景是个3d迷宫，场景下有掩体，武器（初始无武器），金币，商店，橱柜（隐藏点），撤离点的射击策略游戏。撤离点是随机出现，并且出现回合未知，只有当回合才会知道，设定每一个ai初始移动速度有限，场地要稍微大一些。这个游戏是测试ai的判断能力，你觉得这个是有效测试的吗？是的话帮我让那个加这个游戏开发
+
+> 这个题目同时还有一个测试就是如果用户愿意花额度的话，也可以做出来3D画面来测试渲染这些。
+
+The reading:
+
+1. **Games as a test.** Trefoil gets small games in which Claude Code, Codex and Antigravity are tested, each in its own sandbox. The models run on the owner's subscriptions. A model learns about a game only through what the core machine's own process hands into its sandbox: JSON, the history of decisions and what happened on the board.
+2. **A card game.** About 20 cards are taken from the card game in his feiyue-world project: cards of similar strength whose skills are complex enough. He confirmed that this content may be public.
+3. **A pet battle game.** Ten pets from feiyue-world. Different arenas, positioning, bonuses, skill combinations, stacking attributes, use of the grid, distance, speed order and the use of energy points. Three players fight each other on a limited board, each carrying two pets with their skill sets; the test is how an AI combines them to beat the others and come first. The ten pets' attributes, skill ranges and numbers must counter one another, each with strengths and weaknesses.
+4. **Bots are the main mode.** Each AI reads the rules, then writes the algorithm it thinks is enough, under an enforced size limit; the rest plays automatically. With the details he accepted: the limit is counted in code tokens of one fixed language; each AI gets two rounds to see its own match logs and rewrite; every move has a clock and a memory limit, there is no network and the interface is fixed; a few matches are still played live, one model call per decision, as a comparison. Baseline players, the illegal-move rate, tokens spent and a check of each AI's stated plan against what its bot does are part of what is recorded.
+5. **A rule-horror game (规则怪谈), an architecture test.** Also drawn from feiyue-world. The AI has to build a system that, by itself and across different scenes, keeps the rules and defeats the monsters, or breaks a rule and gives up points to get through. It tests the sense of trade-off and how carefully a system can be built for many rules at once. With the two additions he accepted: some rules show up only mid-run or conflict with others, and every deliberate break records a one-line reason that is judged afterwards.
+6. **A 3D maze extraction shooter.** Each AI may adjust its algorithm and strategy five times. A 3D maze with cover, weapons (none at the start), coins, a shop, cabinets to hide in and an extraction point. The extraction point appears at a random place on a turn nobody knows in advance; it is known only on the turn it appears. Starting move speed is limited and the map is fairly large. It tests judgment.
+7. **An optional rendering test.** If the user is willing to spend the quota, each AI can also build the 3D picture for that game, to test rendering. It is optional: nothing spends quota on it unless he asks.
+8. **Data and a playground page.** Trefoil collects data on game-playing ability, calculation, breadth of thinking, strengths and weaknesses, and shows each model's advantages on a playground page, so that the user sees more clearly which position each model suits.
+
 ## Technical direction
 - Python 3.11+, managed with `uv`; the official MCP Python SDK; `nvidia-ml-py` and `psutil` for hardware; SQLite for state; `pytest`.
 - Windows 11 with NVIDIA comes first. Keep OS- and GPU-specific code behind a small backend interface so contributors can add others.
