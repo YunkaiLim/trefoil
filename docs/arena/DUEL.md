@@ -41,35 +41,32 @@ targets under reach, and pick and place two heroes out of three.
 HP and skill numbers below are the ones in this engine. "Changed" lists every difference from the
 source card apart from wording.
 
-| id | Card | Source | Skills here | Changed in the adaptation | Why it is in the set |
-| --- | --- | --- | --- | --- | --- |
-| `feiyue` | 绯月 | FY_FEIYUE | Gift: once per round at the ally's turn start, discard 1, the ally draws 2. Hand limit +1. | Nothing. | A support skill that acts on the other hero's turn and costs a card. |
-| `emilie` | 艾米莉 | FY_EMILIE | Pilfer: take a random enemy hand card, that hero draws 1. Enemies' distance to her +1. | Pilfer limited to 4 uses per match. | Hand disruption plus a positional passive. |
-| `cecilia` | 塞西莉娅 | FY_CECILIA | Close in: an enemy out of reach is in reach this turn. Second wind: heal 1 at turn start at 2 HP or less. | Second wind fires at 2 HP or less (source: exactly 1). | Reach play and a comeback rule. |
-| `bai` | 白 | FY_BAI | Tend: once per round an ally at 1 HP heals 1 at its turn start. Solace: once per round draw 1 when she or her ally is damaged. | Tend only at 1 HP (source: any wounded ally) and automatic. | Healing and card flow that both depend on the ally. |
-| `fuli` | 弗莉 | FY_FULI | Blaze: lose 1 HP, draw 2, one more strike this turn. Spark: draw 1 when her strike is dodged. | Blaze draws 2 (source: 3). | HP as a resource. |
-| `yunheng` | 云衡 | FY_TAOIST | Deduce: discard 1 or 2 in prep, draw as many, plus 1 for two. Burden: an enemy pays 1 extra card per strike until his next turn. | HP 3 (source 4); Burden is free (source: discard 1); Deduce gives 1 extra card for two. | Hand filtering plus a tax on the opponent. |
-| `madeleine` | 玛德琳 | FY_TOWN_BAKER | Pantry: draw 1 at turn start with fewer than 2 cards. Bank: discard 1 at end, draw 2 next turn. | HP 3 (source 4). | Delayed card advantage. |
-| `caspar` | 卡斯帕 | FY_TOWN_MERCHANT | Trade: give a chosen card, take a random one. Tinker: draw 1 for every gear equipped. | Trade no longer draws 1 afterwards. | Card exchange with either side and a gear engine. |
-| `yuefei` | 橘悦翡 | FY_YUEFEI | Riposte: once per round draw 1 when any strike is dodged. Expose: discard 1, an enemy takes +1 strike damage until her next turn. | Expose costs 1 card (source: 2). | A paid debuff that rewards planning two heroes' strikes. |
-| `seraphina` | 塞拉菲娜 | FY_SERAPHINA | Aegis: once per round, discard 1, the ally takes 1 less damage. Mend: discard 1 in prep, heal 1. | Aegis lasts until the ally's next turn (source: until her own). | Damage prevention against card cost. |
-| `yuntang` | 云棠 | FY_TAOIST_SISTER | Toll: a strike at her costs 1 extra card. Resolve: +1 strike damage at 1 HP. | HP 3 (source 4); Toll limited to 4 per match (source: unlimited); Resolve at 1 HP (source: 2 or less). | A defensive tax and a low-HP threat. |
-| `rosa` | 罗莎 | cards_candidate 罗莎 | Echo step: draw 1 when any strike is dodged, once between her turns. Cycle: discard 1 in prep, draw 1. | HP 4 (source 3); Echo step 2 per match (source: 3). | Reactive draw with a per-match budget. |
-| `mirei` | 米蕾 | cards_candidate 米蕾 | Bank: discard 1 at end, draw 2 next turn, 3 per match. Hand limit +1. | HP 4 (source 3). | Delayed advantage with a budget. |
-| `eli` | 伊莱 | cards_candidate 伊莱 | Mark: an enemy out of reach is in reach this turn. Spark: draw 2 when his strike is dodged, 3 per match. | HP 4 (source 3); Spark draws 2 (source: 1). | Reach play with a consolation engine. |
-| `oren` | 奥伦 | cards_candidate 奥伦 | Toll: a strike or duel at him costs 1 extra card, 3 per match. Reach +1. | "Distance to others -1" became reach +1; an attack that cannot pay is not legal (source: it is void and still counts). | A limited tax and a reach passive. |
-| `bruno` | 布鲁诺 | cards_candidate 布鲁诺 | Tinker: the first gear each turn draws 1. Hand limit +1. | HP 4 (source 3). | The plainest card of the set; a gear engine with a larger hand. |
-| `yechuan` | 叶川遥 | C001 | One stance per turn. Rush: skip the draw, strike limit +2, draw 2 after the first strike. Rest: skip play and discard, draw 4 next turn. | Rush draws 2 (source: 1); Rest draws 4 (source: 3); the judgment phase does not exist here. | Tempo choice between a burst turn and a stored turn. |
-| `shenlan` | 深蓝岚 | C010 | Swap: discard 1 or 2 in prep, draw as many. Contest: her card against an enemy's highest rank, the lower loses 1 HP. | Swap is 1 or 2 (source: up to her HP); the opponent's card is shown automatically (its highest rank); a tie costs nobody; she draws 1 when she wins. | The only skill that uses card ranks; risk against information. |
-| `kanon` | 花音弦 | C026 | Charge: discard 2 at end, the next turn is a release turn with 2 extra cards. Echo: on a release turn each gain outside the draw phase costs an enemy 1 HP. | Echo hits the enemy with the lowest HP (source: another hero) and at most twice a turn. | A two-turn plan with a pay-off that ignores shields. |
-| `haibara` | 灰原奏 | C063 | Heavy: strikes deal more with gear equipped. Invert: skip the draw, the next damage heals. | Heavy is capped at +1 (source: +1 per gear); Invert once per match (source: once per round, 3 per match). | Gear scaling and a defensive read of the opponent's turn. |
-
-The C-series cards appear under their original display names from the source's `presentation`
-block. The legacy names in that data that belong to third-party works are not used anywhere.
+| id | Card | Skills here | Changed in the adaptation | Why it is in the set |
+| --- | --- | --- | --- | --- |
+| `feiyue` | 绯月 | Gift: once per round at the ally's turn start, discard 1, the ally draws 2. Hand limit +1. | Nothing. | A support skill that acts on the other hero's turn and costs a card. |
+| `emilie` | 艾米莉 | Pilfer: take a random enemy hand card, that hero draws 1. Enemies' distance to her +1. | Pilfer limited to 4 uses per match. | Hand disruption plus a positional passive. |
+| `cecilia` | 塞西莉娅 | Close in: an enemy out of reach is in reach this turn. Second wind: heal 1 at turn start at 2 HP or less. | Second wind fires at 2 HP or less (source: exactly 1). | Reach play and a comeback rule. |
+| `bai` | 白 | Tend: once per round an ally at 1 HP heals 1 at its turn start. Solace: once per round draw 1 when she or her ally is damaged. | Tend only at 1 HP (source: any wounded ally) and automatic. | Healing and card flow that both depend on the ally. |
+| `fuli` | 弗莉 | Blaze: lose 1 HP, draw 2, one more strike this turn. Spark: draw 1 when her strike is dodged. | Blaze draws 2 (source: 3). | HP as a resource. |
+| `yunheng` | 云衡 | Deduce: discard 1 or 2 in prep, draw as many, plus 1 for two. Burden: an enemy pays 1 extra card per strike until his next turn. | HP 3 (source 4); Burden is free (source: discard 1); Deduce gives 1 extra card for two. | Hand filtering plus a tax on the opponent. |
+| `madeleine` | 玛德琳 | Pantry: draw 1 at turn start with fewer than 2 cards. Bank: discard 1 at end, draw 2 next turn. | HP 3 (source 4). | Delayed card advantage. |
+| `caspar` | 卡斯帕 | Trade: give a chosen card, take a random one. Tinker: draw 1 for every gear equipped. | Trade no longer draws 1 afterwards. | Card exchange with either side and a gear engine. |
+| `yuefei` | 橘悦翡 | Riposte: once per round draw 1 when any strike is dodged. Expose: discard 1, an enemy takes +1 strike damage until her next turn. | Expose costs 1 card (source: 2). | A paid debuff that rewards planning two heroes' strikes. |
+| `seraphina` | 塞拉菲娜 | Aegis: once per round, discard 1, the ally takes 1 less damage. Mend: discard 1 in prep, heal 1. | Aegis lasts until the ally's next turn (source: until her own). | Damage prevention against card cost. |
+| `yuntang` | 云棠 | Toll: a strike at her costs 1 extra card. Resolve: +1 strike damage at 1 HP. | HP 3 (source 4); Toll limited to 4 per match (source: unlimited); Resolve at 1 HP (source: 2 or less). | A defensive tax and a low-HP threat. |
+| `rosa` | 罗莎 | Echo step: draw 1 when any strike is dodged, once between her turns. Cycle: discard 1 in prep, draw 1. | HP 4 (source 3); Echo step 2 per match (source: 3). | Reactive draw with a per-match budget. |
+| `mirei` | 米蕾 | Bank: discard 1 at end, draw 2 next turn, 3 per match. Hand limit +1. | HP 4 (source 3). | Delayed advantage with a budget. |
+| `eli` | 伊莱 | Mark: an enemy out of reach is in reach this turn. Spark: draw 2 when his strike is dodged, 3 per match. | HP 4 (source 3); Spark draws 2 (source: 1). | Reach play with a consolation engine. |
+| `oren` | 奥伦 | Toll: a strike or duel at him costs 1 extra card, 3 per match. Reach +1. | "Distance to others -1" became reach +1; an attack that cannot pay is not legal (source: it is void and still counts). | A limited tax and a reach passive. |
+| `bruno` | 布鲁诺 | Tinker: the first gear each turn draws 1. Hand limit +1. | HP 4 (source 3). | The plainest card of the set; a gear engine with a larger hand. |
+| `yechuan` | 叶川遥 | One stance per turn. Rush: skip the draw, strike limit +2, draw 2 after the first strike. Rest: skip play and discard, draw 4 next turn. | Rush draws 2 (source: 1); Rest draws 4 (source: 3); the judgment phase does not exist here. | Tempo choice between a burst turn and a stored turn. |
+| `shenlan` | 深蓝岚 | Swap: discard 1 or 2 in prep, draw as many. Contest: her card against an enemy's highest rank, the lower loses 1 HP. | Swap is 1 or 2 (source: up to her HP); the opponent's card is shown automatically (its highest rank); a tie costs nobody; she draws 1 when she wins. | The only skill that uses card ranks; risk against information. |
+| `kanon` | 花音弦 | Charge: discard 2 at end, the next turn is a release turn with 2 extra cards. Echo: on a release turn each gain outside the draw phase costs an enemy 1 HP. | Echo hits the enemy with the lowest HP (source: another hero) and at most twice a turn. | A two-turn plan with a pay-off that ignores shields. |
+| `haibara` | 灰原奏 | Heavy: strikes deal more with gear equipped. Invert: skip the draw, the next damage heals. | Heavy is capped at +1 (source: +1 per gear); Invert once per match (source: once per round, 3 per match). | Gear scaling and a defensive read of the opponent's turn. |
 
 **Left out.** 卢卡 (a 17-year-old character; left out of a combat card set). 伊蕾娜, 费利克斯 and 诺拉
-(each repeats skills already present in 罗莎, 米蕾 and 玛德琳). C007, C013 and C023 (left out on
-request). The remaining C-series cards were not needed to reach twenty.
+(each repeats skills already present in 罗莎, 米蕾 and 玛德琳). Other cards of the source game are not
+used.
 
 ## Balance
 
