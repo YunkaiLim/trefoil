@@ -6,7 +6,7 @@
 
 Why it holds together, as the owner put it: every lane is handed the original instruction, so no lane depends on another's retelling of it; a lane that sees overreach or a mistake reports it; and the points ledger counts what was reported, refined or caught (a detail worked out, an omission someone else noticed) as units. The arena is the first of the three parts: it says which seat a lane should be tried in. The ledger and the reporting between lanes are Trefoil's own records, described in [REQUIREMENTS.md](REQUIREMENTS.md) ("v1.2 owner requirements").
 
-Five small games in which each lane writes a bot under a size cap, the bots play by the hundred, and a report shows how each lane's bot played. The owner's requests are quoted in full in [REQUIREMENTS.md](REQUIREMENTS.md) ("v1.3 owner requirements" and "v1.4 owner requirements"); the decisions are D57 to D72 in [DECISIONS.md](DECISIONS.md).
+Five small games in which each lane writes a bot under a size cap, the bots play by the hundred, and a report shows how each lane's bot played. The owner's requests are quoted in full in [REQUIREMENTS.md](REQUIREMENTS.md) ("v1.3 owner requirements" and "v1.4 owner requirements"); the decisions are D57 to D72 and D78 in [DECISIONS.md](DECISIONS.md).
 
 ## What each game is for
 
@@ -92,7 +92,20 @@ Game 5 differs in two ways, both so that a revision cannot be fitted to matches 
 
 One Python file that defines `choose(view)`. `view` is the JSON the rules describe: what that seat may know, `view["legal"]` (every legal action), `view["events"]` (what happened since its last decision) and `view["history"]` (its own last decisions). It returns one legal action or its index, optionally with a `"why"` line. Anything else counts as an illegal move and the game's safe default is played.
 
-A bot runs in a child process with a short list of builtins and imports (`bisect`, `collections`, `copy`, `functools`, `heapq`, `itertools`, `math`, `operator`, `random`), 250 ms per decision, 5 s to load and, on Linux and macOS, a 256 MB memory limit. A bot that runs over its clock or crashes is stopped for the rest of that match. This is a guard rail against mistakes and casual cheating, not a security boundary: do not run a bot from someone you do not trust.
+A bot runs in a child process with a short list of builtins and imports (`bisect`, `collections`, `copy`, `functools`, `heapq`, `itertools`, `math`, `operator`, `random`), a clock of 250 ms per decision and 5 s to load, and a 256 MB memory limit. A bot that runs over its clock, goes over its memory limit or crashes is stopped for the rest of that match; going over the memory limit is recorded as `memory` and counted as a crash. This is a guard rail against mistakes and casual cheating, not a security boundary: do not run a bot from someone you do not trust.
+
+What each limit is, on each OS (D78):
+
+| Limit | Linux and macOS | Windows |
+|---|---|---|
+| Clock | `move_ms` per decision and `load_ms` to load, in wall time, kept by the referee | the same |
+| CPU time | no limit of its own: a bot cannot start threads or processes, and its code runs only while the referee waits for its answer, so it cannot use more CPU time than its clock | the same |
+| Memory | `memory_mb` of address space (`RLIMIT_AS`), set by the bot's process on itself before the bot's code runs | `memory_mb` of committed memory for the bot's process, and for all the processes in its job object together. The referee starts the process suspended and puts it in the job before anything in it runs |
+| Over the memory limit | the allocation fails: the bot is stopped, the decision is recorded as `memory`, and it counts as a crash | the same; a bot whose process dies of it is `memory` too, because the job reports it |
+| End of the match | the referee kills the bot's process | the referee closes the job, which kills the bot's process and anything it started; so does the end of the referee's own process, however it ends |
+| No limit can be set | the bot's code is not run: `play` stops with the reason and that match is not recorded | the same |
+
+macOS makes the same call as Linux, but CI runs only on Linux and Windows, so it is not tested there.
 
 ### Live play, for comparison
 
@@ -204,7 +217,7 @@ All optional, under `[arena]` in `trefoil.toml`:
 | `seed` | 1 | the first seed; fixed, so every round and lane meets the same matches |
 | `move_ms` | 250 | a bot's clock for one decision |
 | `load_ms` | 5000 | a bot's clock to start |
-| `memory_mb` | 256 | a bot's memory limit, where the platform has one |
+| `memory_mb` | 256 | a bot's memory limit: address space on Linux and macOS, committed memory on Windows. A bot that cannot be given it is not played |
 | `write_timeout_seconds` | 900 | one bot-writing or viewer-writing call |
 | `revisions` | each game's own | revision rounds per lane |
 | `token_caps` | each game's own | a table of game name to cap |
@@ -221,7 +234,7 @@ All optional, under `[arena]` in `trefoil.toml`:
 
 ## Where things are
 
-- Code: `src/trefoil/arena/` (`game.py` the contract every game follows, `limits.py` the size counter, `sandbox.py` and `_botproc.py` the bot's check and child process, `contest.py` the folders and hand-ins, `referee.py` the matches, `metrics.py` the report, `site.py` the page, `replay3d.py`, `render_task.py` and `render_contest.py` the 3D parts, `players.py` the kinds of player including the month-by-month relay, `market_build.py` the pool builder, `games/` the games; game 5 is `market.py`, `exchange.py`, `market_data.py` and `market_book.py`), and `src/trefoil/cli_arena.py`.
+- Code: `src/trefoil/arena/` (`game.py` the contract every game follows, `limits.py` the size counter, `sandbox.py` and `_botproc.py` the bot's check and child process, `winjob.py` its job object on Windows, `contest.py` the folders and hand-ins, `referee.py` the matches, `metrics.py` the report, `site.py` the page, `replay3d.py`, `render_task.py` and `render_contest.py` the 3D parts, `players.py` the kinds of player including the month-by-month relay, `market_build.py` the pool builder, `games/` the games; game 5 is `market.py`, `exchange.py`, `market_data.py` and `market_book.py`), and `src/trefoil/cli_arena.py`.
 - State: everything under `.trefoil/arena/`: `matches.jsonl`, `bots/GAME/LANE/rN.py` and `.json`, `logs/`, `replays/`, `render/`, `market/` (your pool, if you built one), `playground.html`.
 - A new game is one module in `games/` with a `GAME` object that follows `game.py`, plus its name in `games/__init__.py`.
 
@@ -230,7 +243,8 @@ All optional, under `[arena]` in `trefoil.toml`:
 - **A writing call is not jailed by Trefoil.** The lane's CLI is started in an empty folder outside the project, but what else it can read on the machine is decided by that CLI's own sandbox and permission settings. A lane that went looking could read another lane's stored bot under `.trefoil/arena/bots/`. Use each tool's own workspace restriction.
 - **The games are public.** Rules, engines and baselines are in this repository, so a model trained after publication may have seen them. Seeds can be changed (`seed`); the rules cannot without a code change.
 - **One-step analysis is shallow.** It flatters cautious play and misses plans that pay later. The score is the measure; the analysis is a hint.
-- **Windows has no memory limit for bots,** only the clock.
+- **The memory limit counts different things.** Linux and macOS count address space, which includes memory reserved and never used, so the same `memory_mb` leaves a bot less room there than on Windows, which counts committed memory.
+- **The clock is wall time,** on every OS. A bot on a busy machine gets less CPU inside its 250 ms; there is no CPU-time limit (D78).
 - **Balance was checked with the greedy baseline,** not with strong play. A lopsided card or pet may still show once real bots play.
 - **Solo games and small fields are thin.** `tower` and `market` with 20 seeds only just reach `min_matches`.
 - **Game 5 has only run on generated markets here.** The splice, the name check and the banker's market are tested on practice data and on a tiny generated set of price files. Nothing has been run on real price history, and no real model has traded.
