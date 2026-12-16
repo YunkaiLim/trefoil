@@ -127,6 +127,8 @@ class GovernorSettings:
     owner_words: str = "hold"  # hold | note | off: the brief's verbatim owner request against the seals (D49)
     request_screen: str = "hold"  # strict | hold | note | off: a result's "Request check" against the request (D49)
     handoff_order: str = "hold"  # hold | note | off: the owner's words first, then each analyst's section (D51)
+    unset_holds: frozenset[str] = frozenset()  # of those (and "[entropy] check"), the keys trefoil.toml leaves unset:
+    #                                            they hold only briefs whose owner request is sealed (D74)
     analysis_from: tuple[str, ...] = ()  # lanes whose "## Analysis from <lane>" must follow the owner's words
     analysis_exempt_seats: tuple[str, ...] = ("commander",)  # seats that write the analysis, so need none yet
     research: research.ResearchSettings = field(default_factory=research.ResearchSettings)  # [governor.research]
@@ -319,6 +321,7 @@ def governor_settings_from_table(
         owner_words=owner_words,
         request_screen=request_screen,
         handoff_order=handoff_order,
+        unset_holds=frozenset(key for key in ownerwords.UNTIL_SEALED if key not in table),
         analysis_from=tuple(dict.fromkeys(item.strip() for item in analysis_from)),
         analysis_exempt_seats=tuple(dict.fromkeys(item.strip() for item in exempt)),
         research=research_settings,
@@ -328,7 +331,14 @@ def governor_settings_from_table(
 def load_governor_settings(config: Config) -> GovernorSettings:
     """``[governor]`` (and the lane-to-seat map from ``[seats]``) from ``trefoil.toml``."""
     seats = load_extension_table(config.root, "seats")
-    return governor_settings_from_table(load_extension_table(config.root, "governor"), config, seats)
+    settings = governor_settings_from_table(load_extension_table(config.root, "governor"), config, seats)
+    try:
+        entropy_set = "check" in load_extension_table(config.root, "entropy")
+    except ConfigError:  # a broken [entropy] table must not stop the governor; wiring says why
+        entropy_set = False
+    if not entropy_set:  # the entropy check holds by default too, and the governor runs it (D74)
+        settings = replace(settings, unset_holds=settings.unset_holds | {ownerwords.ENTROPY_CHECK})
+    return settings
 
 
 def _infer_rules(raw: Any, problems: list[str]) -> tuple[InferRule, ...]:
@@ -1022,6 +1032,7 @@ class Governor:
         by_id = {task.id: task for task in tasks}
         profiles = {task.id: self._safe_profile(task) for task in tasks if task.status not in (DONE,)}
         config_notes.extend(note for found in profiles.values() if found.lane for note in found.config_notes)
+        config_notes.extend(self._until_sealed_notes(profiles))
         self._forget_started(by_id, now)
         self._submitted_lanes.clear()
         outcomes = self._finished(tasks, mode, now, errors, actions, groups)
@@ -1111,6 +1122,18 @@ class Governor:
                             config_notes=tuple(dict.fromkeys(config_notes)), config_notes_new=config_new)
         self._log_tick(result, taken, by_id)
         return result
+
+    def _until_sealed_notes(self, profiles: Mapping[int, TaskProfile]) -> list[str]:
+        """The checks that hold only briefs whose owner request is sealed, because trefoil.toml
+        leaves their key unset (D74). A config note, once a governed brief carries an owner
+        request: said once per config load, and once more when the first seal changes it."""
+        if not self.settings.unset_holds or not any(
+                found.lane and found.brief and ownerwords.check(found.brief, found.card, ()).status != "none"
+                for found in profiles.values()):
+            return []
+        seals, _ = ownerwords.load_seals(self.config.state_dir)
+        note = ownerwords.until_sealed_note(self.settings.unset_holds, bool(seals))
+        return [note] if note else []
 
     def _started_unreleased(self, tasks: Sequence[ExternalTask], now: datetime) -> list[unreleased.Unreleased]:
         """Run mode: tasks of governed groups that started since the governor first ran in run

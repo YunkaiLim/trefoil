@@ -26,6 +26,13 @@ module makes the comparison mechanical:
   judgment, analysis and breakdown), so every lane that receives the brief reads the same
   words and the same breakdown in the same order (``[governor] handoff_order``).
 
+- **Until sealed.** The checks that hold by default (``owner_words``, ``request_screen``,
+  ``handoff_order`` and ``[entropy] check``) hold, while the config does not set their key,
+  only a brief whose owner request the owner sealed; for every other brief the hold is a
+  note (``until_sealed``). So an upgrade never starts holding work that ran the day before:
+  before the first ``trefoil seal`` every one of them notes. A key the config sets always
+  wins (D74).
+
 Nothing here rewrites a brief or an answer. A seal is the owner's act: seats are told not
 to run ``trefoil seal``, and the store is plain JSON lines in the state folder.
 """
@@ -45,9 +52,9 @@ from typing import Any
 from trefoil.timeutil import to_iso
 
 __all__ = [
-    "ANALYSIS_HEADING", "CHECK_MODES", "REQUEST_CHECK_FILE", "SCREEN_MODES", "SEAL_FILE", "Check", "Order", "Screen",
-    "Seal", "analysis_sections", "check", "fingerprint", "load_seals", "normalize", "order", "quoted_request", "seal",
-    "screen",
+    "ANALYSIS_HEADING", "CHECK_MODES", "ENTROPY_CHECK", "REQUEST_CHECK_FILE", "SCREEN_MODES", "SEAL_FILE", "UNTIL_SEALED",
+    "Check", "Order", "Screen", "Seal", "analysis_sections", "check", "fingerprint", "load_seals", "normalize", "order",
+    "quoted_request", "seal", "sealed_request", "screen", "until_sealed", "until_sealed_note",
 ]  # fmt: skip
 
 SEAL_FILE = "owner-words.jsonl"
@@ -360,3 +367,56 @@ def order(brief: str, card: Mapping[str, Any] | None, analysts: Sequence[str] = 
     if empty:
         return Order("empty-analysis", f"{', '.join(ANALYSIS_HEADING.format(lane=lane) for lane in empty)} has no text")
     return Order("ok", f"the owner's words come first, then the analysis from {', '.join(wanted)}")
+
+
+# -- until sealed: a check that holds by default starts as a note after an upgrade (D74) ----------
+
+UNTIL_SEALED = ("owner_words", "request_screen", "handoff_order")  # the [governor] keys that hold by default
+ENTROPY_CHECK = "[entropy] check"  # the same rule for the entropy check (CREW.md section 5)
+_SHOWN_ORDER = (*UNTIL_SEALED, ENTROPY_CHECK)
+
+
+def sealed_request(brief: str, card: Mapping[str, Any] | None, seals: Sequence[Seal]) -> bool:
+    """Whether the brief's owner request is one the owner sealed: its verbatim line is a sealed
+    request or a changed copy of one (``drift``), or its front matter names a fingerprint that is
+    in the seal store. A brief with no request, an unsealed one or an unknown fingerprint is not."""
+    if not seals:
+        return False
+    found = check(brief, card, seals)
+    return bool(found.seal) and found.seal in {item.id for item in seals}
+
+
+def _shown(key: str) -> str:
+    return key if key.startswith("[") else f"[governor] {key}"
+
+
+def until_sealed(mode: str, unset: bool, brief: str, card: Mapping[str, Any] | None,
+                 seals: Sequence[Seal], key: str = "") -> tuple[str, str]:
+    """``(mode, why)``: the mode a check runs in for one brief. While the config does not set the
+    check's key (``unset``), a hold applies only to a brief whose owner request the owner sealed
+    (``sealed_request``); for every other brief it becomes ``"note"`` and ``why`` says so. So an
+    upgrade never starts holding work that ran the day before, and before the first seal every
+    such check notes. A key the config sets always wins (D74)."""
+    if not unset or mode not in ("hold", "strict") or sealed_request(brief, card, seals):
+        return mode, ""
+    name = _shown(key) if key else "the check"
+    if not seals:
+        return "note", (f"not held: {name} is not set in trefoil.toml and the owner has sealed no request yet, so it "
+                        f"notes until the first seal (`trefoil seal`); set it to \"hold\" to hold now (D74)")
+    return "note", (f"not held: {name} is not set in trefoil.toml, so it holds only briefs whose owner request is "
+                    f"sealed, and this one is not (`trefoil seal` the words, or set it to \"hold\") (D74)")
+
+
+def until_sealed_note(unset: Iterable[str], sealed_any: bool) -> str:
+    """The config note naming the checks that run under ``until_sealed``; ``""`` when none does."""
+    keys = [key for key in _SHOWN_ORDER if key in set(unset)]
+    if not keys:
+        return ""
+    names = ", ".join(_shown(key) for key in keys)
+    if not sealed_any:
+        return (f"note until first seal: {names} {'is' if len(keys) == 1 else 'are'} not set and the owner has "
+                f"sealed no request yet, so {'it notes' if len(keys) == 1 else 'they note'} instead of holding until "
+                f"the first `trefoil seal`; set a key to \"hold\" (or \"note\", \"off\") to choose now (D74)")
+    return (f"hold for sealed requests only: {names} {'is' if len(keys) == 1 else 'are'} not set, so "
+            f"{'it holds' if len(keys) == 1 else 'they hold'} only briefs whose owner request is sealed and "
+            f"{'notes' if len(keys) == 1 else 'note'} the rest; set a key to \"hold\" to hold every brief (D74)")

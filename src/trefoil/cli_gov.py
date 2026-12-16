@@ -185,11 +185,14 @@ def governed_queue(ctx: Any) -> GovernedQueue | None:
         return None
     if not settings.groups:
         return None
+    seals, _ = ownerwords.load_seals(ctx.config.state_dir)
+    note = ownerwords.until_sealed_note(settings.unset_holds, bool(seals))  # which checks note until sealed (D74)
+    notes = (note,) if note else ()
     try:
         tasks = make_client(ctx.config, settings, run=ctx.services.pueue_run or subprocess.run).status()
     except Exception as exc:  # noqa: BLE001 - pueue missing, not running, or an unreadable status
-        return GovernedQueue(settings.groups, error=str(exc))
-    return GovernedQueue(settings.groups, tasks, read_decision_log(ctx.config.state_dir / LOG_FILE))
+        return GovernedQueue(settings.groups, error=str(exc), notes=notes)
+    return GovernedQueue(settings.groups, tasks, read_decision_log(ctx.config.state_dir / LOG_FILE), notes=notes)
 
 
 def _governor(ctx: Any, record: bool = True) -> Governor:

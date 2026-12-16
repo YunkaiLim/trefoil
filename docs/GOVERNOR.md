@@ -168,7 +168,8 @@ Some notes describe the config, not a task or a tick:
 
 - two matching `[governor.infer]` rules give the same amount (`ram_mb is given more than once ...`), or a rule's resource cannot be read;
 - a governed group's parallel differs from its lane cap (`group X parallel is 5, lane Y cap is 3`);
-- no group is governed.
+- no group is governed;
+- a check that holds by default is not set in `trefoil.toml` (`note until first seal: ...`, then `hold for sealed requests only: ...`; 8.13, D74), said once a governed brief carries an owner request.
 
 These are **config notes**. `gov run` and `gov shadow` print each one once, as `  config note: ...` under the tick that first met it, and not again while the same config is loaded. A task's own lines keep only what is about that task: its files, its card, its guards.
 
@@ -464,7 +465,7 @@ A brief handed from one seat or lane to the next carries the owner's request on 
 
 **Compare, at every release.** For each new release (not a resume: a paused task was admitted before) the governor reads the brief's verbatim line, which may run over several lines up to a blank line or a heading, and finds it among the seals:
 
-| Status | When | `[governor] owner_words = "hold"` (default) |
+| Status | When | `[governor] owner_words = "hold"` (the default; unset, see "Until the first seal") |
 | --- | --- | --- |
 | `ok` | the line is, word for word, a sealed request (the one the front matter names, when it names one) | released as usual |
 | `drift` | the line differs from the words the front matter names, or from the closest seal (similarity 0.6 or more); the reason quotes the first change | held |
@@ -474,9 +475,18 @@ A brief handed from one seat or lane to the next carries the owner's request on 
 
 A brief with no verbatim line and no owner origin is not checked. `owner_words = "note"` turns a hold into a note and `"off"` skips the check. A held task is released at the next tick after the brief carries the sealed words. `trefoil lint` reports the same result as `OW01`.
 
+**Until the first seal: an upgrade starts by noting (D74).** `owner_words`, `request_screen`, `handoff_order` (8.14) and `[entropy] check` (CREW.md section 5) hold by default. A setup that upgrades keeps the `trefoil.toml` it had, without these keys, and its briefs may already quote an owner request that was never sealed, or carry `origin: owner`. Holding those would stop work that ran the day before. So while `trefoil.toml` does not set one of these keys, the check holds only a brief whose owner request the owner sealed, and only notes every other one:
+
+| `trefoil.toml` | Nothing sealed yet | After the first `trefoil seal` |
+| --- | --- | --- |
+| key not set | note, for every brief | hold a brief whose request is sealed: its verbatim line is a seal or a changed copy of one (`drift`), or its front matter names a sealed fingerprint; note the rest |
+| key set (`"hold"`, `"note"`, `"off"`, `"strict"`) | as set | as set |
+
+A brief with no verbatim line and no owner origin is not checked in any mode, so it was never held and is not now. The note on a brief that is not held says why (`not held: [governor] owner_words is not set in trefoil.toml and the owner has sealed no request yet ...`). `gov shadow` and `gov run` say once, as a config note, which checks run this way (`note until first seal: [governor] owner_words, ...`; after the first seal `hold for sealed requests only: ...`); `trefoil doctor` says the same under Governor. `trefoil init --governor` writes the three keys and `[entropy] check` set to `"hold"`, so a new setup holds on purpose. Set a key to `"hold"` to hold every brief now. The look check (`[entropy.look]`, CREW.md section 6) needs no such rule: it holds only under a request whose references were sealed with the owner's words.
+
 **Screen, at the finish.** Every seat template asks for a line `Request check: met`, `partly` or `not met` in the report, with one sentence comparing the result with the owner's words, when the brief carries them. A `REQUEST_CHECK.md` written in the task folder after the run started (a review by another seat) wins over the seat's own line. For a clean run of such a brief, `[governor] request_screen`:
 
-- `hold` (default): `partly` and `not met` make the outcome `failed` with class `off-request`, routing records `failed`, and every task that waits for it (queue dependencies and `after` lists, also once the queue cleaned it away) is held with the verdict as the reason. A report with no verdict is a note.
+- `hold` (default; while the key is not set, only for a brief whose request is sealed, see "Until the first seal" above): `partly` and `not met` make the outcome `failed` with class `off-request`, routing records `failed`, and every task that waits for it (queue dependencies and `after` lists, also once the queue cleaned it away) is held with the verdict as the reason. A report with no verdict is a note.
 - `strict`: a report with no verdict is held too.
 - `note`: the verdict is a note only. `off`: no screen.
 
@@ -494,7 +504,7 @@ As with D41, the finished original and every running task are left alone (D35), 
 
 ### 8.14 The handoff order and research before the run (D51)
 
-**Owner's words first, then the analysis.** Every brief that carries the owner's words is checked at every new release for its layout (`[governor] handoff_order`, `hold` by default, or `note`, `off`):
+**Owner's words first, then the analysis.** Every brief that carries the owner's words is checked at every new release for its layout (`[governor] handoff_order`, `hold` by default, or `note`, `off`; while the key is not set, it holds only briefs whose request is sealed, 8.13, D74):
 
 1. the `Owner's request, verbatim:` line is the first thing in the brief (after the front matter; blank lines, HTML comments and the owner's own `Owner authorization:` line may stand above it);
 2. right after it, before any other section, one `## Analysis from <lane>` section, with text, for each lane in `[governor] analysis_from` (empty by default; for example `["gemini", "claude"]`): that lane's judgment, analysis and breakdown of the request.

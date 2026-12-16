@@ -35,6 +35,7 @@ class GovernedQueue:
     tasks: Sequence[ExternalTask] = ()
     records: Sequence[Mapping[str, Any]] = ()  # decision-log rows
     error: str = ""
+    notes: Sequence[str] = ()  # about the governor's config, such as the checks that note until the first seal (D74)
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,7 @@ class DoctorReport:
     started_without_release: tuple[Unreleased, ...] = ()  # governed tasks the queue started past the governor
     governor_error: str = ""  # why the external queue could not be read
     governed_counts: Mapping[str, int] = field(default_factory=dict)  # status -> tasks in the governed groups
+    governor_notes: tuple[str, ...] = ()  # about the governor's config (D74)
     antigravity_lane: bool = False  # a lane already runs Antigravity (`agy` in its command)
 
     def to_dict(self) -> dict[str, Any]:
@@ -109,6 +111,7 @@ class DoctorReport:
                 "started_without_release": [item.to_dict() for item in self.started_without_release],
                 "error": self.governor_error,
                 "external_queue": dict(self.governed_counts),
+                "notes": list(self.governor_notes),
             },
         }
 
@@ -171,6 +174,7 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
                                  if governed and not governed.error else ()),
         governor_error=governed.error if governed else "",
         governed_counts=governed_counts,
+        governor_notes=tuple(governed.notes) if governed else (),
         antigravity_lane=antigravity_lane,
     )
 
@@ -243,6 +247,7 @@ def render(report: DoctorReport) -> str:
             lines.append(f"  external queue, governed groups: {summary}")
         elif not report.governor_error:
             lines.append("  external queue, governed groups: no tasks")
+        lines.extend(f"  note: {note}" for note in report.governor_notes)
     if not report.antigravity_lane:
         lines.extend(["", "Optional Antigravity lane (unverified flags, check your installed CLI)",
                       "[lanes.agy]", 'adapter = "gemini"', 'command = ["agy"]'])
