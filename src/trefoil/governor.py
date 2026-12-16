@@ -30,7 +30,8 @@ from typing import Any, Protocol
 
 import yaml
 
-from trefoil import confignotes, danger, debt, diskwatch, failures, gpuslot, ordering, ownerwords, pausewatch, report, research, routing, unreleased
+from trefoil import (confignotes, danger, debt, diskwatch, failures, gpuslot, groupwatch, ordering, ownerwords,
+                     pausewatch, report, research, routing, unreleased)
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
 from trefoil.config import CONFIG_FILE, STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
@@ -134,6 +135,13 @@ class GovernorSettings:
     research: research.ResearchSettings = field(default_factory=research.ResearchSettings)  # [governor.research]
     # answer_grace_seconds, exit_codes, partial_markers: how a finished run's files and exit code are read (D76)
     reading: failures.ReadingSettings = field(default_factory=failures.ReadingSettings)
+    # [governor.groups_paused]: group -> "hold" (default) | "force-start": a paused group's tasks are
+    # released one by one with `pueue start <id>`, and the group is never resumed (issue 47, D77)
+    groups_paused: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+
+    def force_starts(self, group: str, state: GroupState | None) -> bool:
+        """True when ``group`` is paused in the queue and the owner set it to ``"force-start"``."""
+        return groupwatch.force_starts(self.groups_paused, group, state)
 
 
 def governor_settings_from_table(
@@ -165,6 +173,9 @@ def governor_settings_from_table(
         [governor.groups]          # external group -> Trefoil lane
         agents = "codex"
 
+        [governor.groups_paused]   # while the queue has the group paused: "hold" (default) | "force-start"
+        agents = "hold"
+
         [[governor.infer]]
         pattern = "(?i)engine lock"
         resources = ["slot:engine", "lock:engine"]
@@ -180,7 +191,7 @@ def governor_settings_from_table(
              "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel",
              "owner_words", "request_screen", "handoff_order", "analysis_from", "analysis_exempt_seats", "research",
              "takeover_agreement_min", "order_file", "disk_sample_minutes", "disk_warn_gb_per_hour", "disk_scan_entries",
-             "answer_grace_seconds", "exit_codes", "partial_markers"}
+             "answer_grace_seconds", "exit_codes", "partial_markers", "groups_paused"}
     for key in table:
         if key not in known:
             problems.append(f"[governor] unknown key {key!r}")
@@ -197,6 +208,19 @@ def governor_settings_from_table(
             problems.append(f"[governor.groups] {group} names an unknown lane {lane!r}")
         else:
             groups[str(group)] = lane.strip()
+
+    groups_paused: dict[str, str] = {}
+    raw_paused = table.get("groups_paused", {})
+    if not isinstance(raw_paused, Mapping):
+        problems.append('[governor.groups_paused] must be a table of group = "hold" or "force-start"')
+        raw_paused = {}
+    for group, value in raw_paused.items():
+        if value not in groupwatch.MODES:
+            problems.append(f'[governor.groups_paused] {group} must be "hold" or "force-start"')
+        elif str(group) not in raw_groups:
+            problems.append(f"[governor.groups_paused] {group} is not a governed group in [governor.groups]")
+        else:
+            groups_paused[str(group)] = value
 
     pattern = table.get("folder_pattern", DEFAULT_FOLDER_PATTERN)
     if not isinstance(pattern, str) or not pattern:
@@ -333,6 +357,7 @@ def governor_settings_from_table(
         analysis_exempt_seats=tuple(dict.fromkeys(item.strip() for item in exempt)),
         research=research_settings,
         reading=reading,
+        groups_paused=MappingProxyType(groups_paused),
     )
 
 
@@ -816,6 +841,8 @@ class TickResult:
     disk_sizes: tuple[diskwatch.Sample, ...] = ()  # running task folders measured this tick (not every tick)
     disk_warnings: tuple[diskwatch.Growth, ...] = ()  # folders that began to grow faster than the warning
     pauses: tuple[pausewatch.Pause, ...] = ()  # governed tasks first seen paused, or seen running again (D76)
+    restart_hazards: tuple[groupwatch.Hazard, ...] = ()  # queued tasks above the lane cap behind a high parallel (#44)
+    hazard_rows: tuple[Mapping[str, Any], ...] = ()  # restart_hazard rows to log: hazards that began, changed or ended
 
     @property
     def released(self) -> tuple[int, ...]:
@@ -967,7 +994,9 @@ class Governor:
         self.pauses = pausewatch.PauseWatch(lambda: _tail_records(self.log_path, HOLDS_READ_LIMIT) if self.record else [])
         self.config_said = confignotes.Said(config.source or config.root / CONFIG_FILE)  # config notes, once per load
         self._config_logged: dict[str, tuple[str, ...]] = {}  # mode -> the notes of the newest config_notes row
+        self._hazards_said: dict[str, dict[str, tuple[str, int, int]]] = {}  # mode -> group -> restart hazard said
         self.tasks: tuple[ExternalTask, ...] = ()  # what the last tick read
+        self.queue_groups: Mapping[str, GroupState] = MappingProxyType({})  # the groups the last tick read
         self.last_snapshot: GovernorSnapshot | None = None
         self.last_profiles: Mapping[int, TaskProfile] = MappingProxyType({})
 
@@ -1025,6 +1054,7 @@ class Governor:
             self._log_tick(result, {})
             return result
         self.tasks = tuple(tasks)
+        self.queue_groups = MappingProxyType(groups)  # after this tick's parallel calls, as it decides with them
         config_notes: list[str] = []  # about the config, not this tick: said once per config load (D48)
         if not self.settings.groups:
             config_notes.append("no governed groups: set [governor.groups] to map queue groups to lanes")
@@ -1121,6 +1151,7 @@ class Governor:
                 decision = replace(decision, via="stash" if done else "")
             decisions.append(decision)
             taken[task.id] = done
+        hazards, hazard_rows = self._restart_hazards(tasks, groups, decisions, taken, mode, now, notes)
         errors.extend(self._state_errors)
         self._state_errors.clear()
         idle = self._idle_events(tick, mode, reading, notes) if self.record else ()
@@ -1132,7 +1163,8 @@ class Governor:
                             idle=idle, reading=reading, scale_changes=tuple(scale_changes),
                             started_unreleased=tuple(started_unreleased), owed=owed, disk_sizes=disk_sizes,
                             disk_warnings=self._disk_warnings(tick.growers, mode), pauses=pauses,
-                            config_notes=tuple(dict.fromkeys(config_notes)), config_notes_new=config_new)
+                            config_notes=tuple(dict.fromkeys(config_notes)), config_notes_new=config_new,
+                            restart_hazards=hazards, hazard_rows=hazard_rows)
         self._log_tick(result, taken, by_id)
         return result
 
@@ -1147,6 +1179,50 @@ class Governor:
         seals, _ = ownerwords.load_seals(self.config.state_dir)
         note = ownerwords.until_sealed_note(self.settings.unset_holds, bool(seals))
         return [note] if note else []
+
+    def _restart_hazards(self, tasks: Sequence[ExternalTask], groups: Mapping[str, GroupState],
+                         decisions: Sequence[Decision], taken: Mapping[int, bool], mode: str, now: datetime,
+                         notes: list[str]) -> tuple[tuple[groupwatch.Hazard, ...], tuple[dict[str, Any], ...]]:
+        """Queued tasks above the lane cap behind a group parallel above it (issue 44), as the
+        queue stands after this tick's own calls. Said once per change, not on every tick: one
+        tick note and one ``restart_hazard`` row when a hazard starts or its parallel or cap
+        changes, and one when it ends. A restarted governor reads the log and does not repeat
+        it. Only a warning: nothing is stashed, paused or started for it."""
+        queued = {task.id for task in tasks if task.status == QUEUED}
+        for decision in decisions:
+            if not taken.get(decision.task_id):
+                continue
+            if decision.via == "stash":
+                queued.discard(decision.task_id)
+            elif decision.action == RELEASE and decision.via == "enqueue":
+                queued.add(decision.task_id)
+        hazards = groupwatch.restart_hazards(tasks, groups, self.settings.groups, self.config, queued=queued)
+        if mode not in self._hazards_said:
+            said: dict[str, tuple[str, int, int]] = {}
+            if self.record:
+                for group, row in groupwatch.newest_rows(_tail_records(self.log_path, HOLDS_READ_LIMIT), mode).items():
+                    key = groupwatch.row_key(row)
+                    if key is not None:
+                        said[group] = key
+            self._hazards_said[mode] = said
+        said = self._hazards_said[mode]
+        at = to_iso(now)
+        rows: list[dict[str, Any]] = []
+        current = {hazard.group: hazard for hazard in hazards}
+        for hazard in hazards:
+            if said.get(hazard.group) == hazard.key:
+                continue
+            said[hazard.group] = hazard.key
+            notes.append(f"{hazard.describe()}; fix: {hazard.fix()}")
+            rows.append({"at": at, "mode": mode, "event": groupwatch.EVENT, **hazard.to_dict(), "cleared": False})
+        for group in [name for name in said if name not in current]:
+            del said[group]
+            text = (f"restart hazard gone: group {group} no longer has more queued tasks than its lane cap behind a "
+                    f"parallel above it")
+            notes.append(text)
+            rows.append({"at": at, "mode": mode, "event": groupwatch.EVENT, "group": group,
+                         "lane": self.settings.groups.get(group), "message": text, "cleared": True})
+        return hazards, tuple(rows)
 
     def _started_unreleased(self, tasks: Sequence[ExternalTask], now: datetime) -> list[unreleased.Unreleased]:
         """Run mode: tasks of governed groups that started since the governor first ran in run
@@ -1279,8 +1355,10 @@ class Governor:
         self._danger_noted = False
         waiting = {mapping[t.group] for t in tick.by_id.values()
                    if t.group in mapping and t.status not in (RUNNING, DONE)}
+        # a paused group set to "force-start" still takes releases, so it can have a free slot too
         available = {lane for group, lane in mapping.items()
-                     if (state := tick.groups.get(group)) and state.status == RUNNING
+                     if (state := tick.groups.get(group))
+                     and (state.status == RUNNING or self.settings.force_starts(group, state))
                      and (not state.parallel or tick.group_count(group) < state.parallel)}
         quota = self.quota_states(tick.now)
         candidates = []
@@ -1468,7 +1546,13 @@ class Governor:
         if reading is None:
             reasons.append("no hardware reading; nothing is released without one")
         group = snapshot.groups.get(task.group)
-        if group is not None and group.status == "Paused":
+        force_start = self.settings.force_starts(task.group, group)
+        if force_start:
+            # the owner keeps the group paused and starts its tasks one by one (issue 47): every
+            # other check still applies, and the release is `pueue start <id>` for this task only
+            notes.append(f'group {task.group} is paused; groups_paused.{task.group} = "force-start": released task '
+                         f"by task with `pueue start {task.id}`, and the group is never resumed")
+        elif groupwatch.is_paused(group):
             reasons.append(f"group {task.group} is paused")
         if group is not None and group.parallel:
             in_group = tick.group_count(task.group, except_id=task.id)  # running and starting tasks; paused ones do not run
@@ -1522,7 +1606,10 @@ class Governor:
                 notes.append("it waits for more than a free lane slot, so new work in its lane may start meanwhile")
             return replace(base, action=HOLD, reasons=tuple(reasons), notes=tuple(notes))
         tick.released_lanes[lane] = task.id
-        return replace(base, action=RELEASE, via=_RELEASE_VIA[task.status], notes=tuple(notes))
+        # in a paused group set to "force-start" a stashed task is started directly: enqueued, it
+        # would wait as a queued task behind the paused group for the next restart or resume (#44)
+        via = "start" if force_start else _RELEASE_VIA[task.status]
+        return replace(base, action=RELEASE, via=via, notes=tuple(notes))
 
     # -- order file and `after` ----------------------------------------------------
 
@@ -2479,6 +2566,7 @@ class Governor:
             records.append({"at": at, "mode": result.mode, "event": DISK_WARN_EVENT, **grower.to_dict()})
         for pause in result.pauses:
             records.append({"at": at, "mode": result.mode, "event": pause.event, **pause.to_dict()})
+        records.extend(dict(row) for row in result.hazard_rows)
         for outcome in result.outcomes:
             task = (by_id or {}).get(outcome.task_id)
             record = {"at": at, "mode": result.mode, "event": "outcome", **outcome.to_dict(), "taken": True}

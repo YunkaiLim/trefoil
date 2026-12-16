@@ -28,6 +28,11 @@ ended yet. Every governor tick writes at least one line to the decision log, so 
 stretch with ticks still counts as covered; older logs without those lines show quiet
 stretches as gaps, which only makes the report more careful.
 
+A paused group is judged with the owner's ``[governor.groups_paused]`` setting, and the
+report says which one: with ``"force-start"`` a paused group is no hold reason, so a
+``group G is paused`` reason in older shadow lines is left out of the judgment (the start is
+judged on shadow's other reasons), and a start in that group is judged like any other.
+
 The report also lists, apart from the comparison, every task of a governed group that
 started while the governor was in run mode without a governor release (``unreleased``): a
 task added without ``--stashed`` is started by the queue itself, past every check.
@@ -45,7 +50,7 @@ from datetime import datetime, timedelta
 from itertools import pairwise
 from typing import Any
 
-from trefoil import unreleased
+from trefoil import groupwatch, unreleased
 from trefoil.executors.pueue import ExternalTask
 from trefoil.timeutil import from_iso, to_iso
 
@@ -90,6 +95,7 @@ _ORDER_REASON = re.compile(
 _PACING = next(pattern for name, pattern in _GROUPS if name == "one release per lane per tick")
 # the capacity holds a slot freed between two ticks can clear, with the cap they name
 _GROUP_FULL = re.compile(r"^group (?P<name>\S+) runs \d+ of its (?P<cap>\d+) parallel tasks$")
+_GROUP_PAUSED = re.compile(r"^group (?P<name>\S+) is paused$")
 _LANE_FULL = re.compile(r"^lane (?P<name>\S+) (?:max_parallel|scaled cap) (?P<cap>\d+) reached\b")
 
 
@@ -150,6 +156,7 @@ class AgreementReport:
     shadow_ticks: int = 0
     notes: tuple[str, ...] = field(default_factory=tuple)
     started_without_release: tuple[unreleased.Unreleased, ...] = ()  # run-mode time only; not part of the percentage
+    groups_paused: Mapping[str, str] = field(default_factory=dict)  # governed group -> the setting it was judged with
 
     @property
     def judged(self) -> list[Item]:
@@ -214,6 +221,7 @@ class AgreementReport:
             "gaps": [{"start": to_iso(gap.start), "end": to_iso(gap.end) if gap.end else None} for gap in self.gaps],
             "notes": list(self.notes),
             "started_without_release": [item.to_dict() for item in self.started_without_release],
+            "groups_paused": dict(self.groups_paused),
         }
 
 
@@ -247,11 +255,15 @@ def compare(
     window_minutes: float = DEFAULT_WINDOW_MINUTES,
     tick_seconds: float | None = None,
     threshold: float = DEFAULT_THRESHOLD,
+    groups_paused: Mapping[str, str] | None = None,
 ) -> AgreementReport:
     """Compare the shadow records of a decision log with the queue's real start times.
 
     ``groups`` maps governed queue groups to lanes (``[governor.groups]``); tasks of other
-    groups are left out. ``records`` are decision-log rows; rows of other modes are ignored."""
+    groups are left out. ``records`` are decision-log rows; rows of other modes are ignored.
+    ``groups_paused`` is ``[governor.groups_paused]``: a group set to ``"force-start"`` is
+    judged as one where a paused group holds nothing back."""
+    paused_modes = {group: groupwatch.mode_of(groups_paused or {}, group) for group in groups}
     records = list(records)
     tasks = list(tasks)
     notes: list[str] = []
@@ -300,7 +312,7 @@ def compare(
         if task.start is None or task.start > now or (since is not None and task.start < since):
             continue
         items.append(_judge_start(task, groups[task.group], decisions.get(task.id, []), tick_times, tick_delta,
-                                  governed, groups))
+                                  governed, groups, paused_modes.get(task.group, groupwatch.HOLD)))
 
     for task_id, rows in sorted(decisions.items()):
         task = by_id.get(task_id)
@@ -317,6 +329,7 @@ def compare(
         threshold=threshold, items=tuple(items), gaps=tuple(gaps), notes=tuple(notes),
         shadow_ticks=sum(1 for at in tick_times if (since is None or at >= since) and at <= now),
         started_without_release=unreleased.started_without_release(records, tasks, groups, since=since),
+        groups_paused=paused_modes,
     )
 
 
@@ -328,6 +341,10 @@ def render(report: AgreementReport) -> str:
     tick_note = {"measured": "measured from the log", "given": "given", "default": "default, too few ticks to measure"}
     lines.append(f"tick {report.tick_seconds:g} s ({tick_note[report.tick_source]}); a shadow release must be followed "
                  f"by a real start within {report.window_minutes:g} min")
+    if report.groups_paused:
+        settings = ", ".join(f'{group} = "{mode}"' for group, mode in report.groups_paused.items())
+        lines.append(f"paused groups judged with [governor.groups_paused]: {settings} (\"force-start\": a paused group "
+                     f"holds nothing back, and a start in it is judged like any other)")
     percent = report.percent
     agreement = f"{percent:.1f}%" if percent is not None else "n/a"
     lines.append(f"compared {len(report.judged)}: {len(report.agreements)} agree, {len(report.disagreements)} disagree "
@@ -394,7 +411,7 @@ def _covered(moment: datetime, tick_times: Sequence[datetime], tick: timedelta) 
 
 def _judge_start(task: ExternalTask, lane: str, rows: Sequence[tuple[datetime, str, tuple[str, ...], str]],
                  tick_times: Sequence[datetime], tick: timedelta, governed: Sequence[ExternalTask] = (),
-                 groups: Mapping[str, str] | None = None) -> Item:
+                 groups: Mapping[str, str] | None = None, paused_mode: str = groupwatch.HOLD) -> Item:
     start = task.start
     assert start is not None
     base = Item("start", task.id, lane, start, None, reality=f"started at {to_iso(start)}")
@@ -408,6 +425,15 @@ def _judge_start(task: ExternalTask, lane: str, rows: Sequence[tuple[datetime, s
         return _replace(base, agreed=True, shadow="shadow would have released it")
     decided_at, decision, reasons, _ = before[-1]
     shadow = f"shadow said {decision}: " + ("; ".join(reasons) if reasons else "no reason recorded")
+    if decision == "hold" and paused_mode == groupwatch.FORCE_START:
+        # judged with the setting in force now: a paused group set to "force-start" holds nothing back
+        kept = tuple(reason for reason in reasons if not ((match := _GROUP_PAUSED.match(reason))
+                                                          and match["name"] == task.group))
+        if len(kept) < len(reasons):
+            reasons = kept
+            shadow += f' (groups_paused.{task.group} = "force-start": its paused group is no hold reason)'
+            if not reasons:
+                return _replace(base, agreed=True, shadow=shadow + "; shadow would have released it")
     freed: list[str] = []
     if decision == "hold" and reasons:
         reasons, freed = _freed_between_ticks(task, lane, reasons, decided_at, governed, groups or {})

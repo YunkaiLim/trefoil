@@ -25,6 +25,7 @@ def test_the_governor_example_config_is_valid_everywhere(root):
     assert settings.seats == {"claude": "commander", "codex": "executor", "gemini": "writer"}
     assert len(settings.infer) == 2 and settings.write_effort and settings.log_lines == 200
     assert settings.folder_pattern == DEFAULT_FOLDER_PATTERN and settings.raise_parallel is False
+    assert settings.groups_paused == {"agents": "hold"}
     assert load_max_hours(root) == 24.0
     assert load_resource_settings(config).capacity("engine") == 1
     assert [spec.name for spec in load_lock_specs(config)] == ["engine", "gpu"]

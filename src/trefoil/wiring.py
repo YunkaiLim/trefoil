@@ -61,6 +61,7 @@ from trefoil.governor import profile as profile_task
 from trefoil.seats import AUTHORIZATION_LABEL
 from trefoil.guards import GuardSet, HistoryEvent, load_guards
 from trefoil.guards import evaluate as evaluate_guards
+from trefoil.groupwatch import report_section as queue_groups_section
 from trefoil.hardware.base import HardwareBackend
 from trefoil.jobqueue import JobQueue
 from trefoil.power import FullPower
@@ -1282,6 +1283,7 @@ def compose_report(
     pull_requests: Sequence[debt.PullRequest] = (),
     debt_notes: Sequence[str] = (),
     drives: Sequence[diskwatch.Drive] = (),
+    groups: Mapping[str, Any] | None = None,
 ) -> Report:
     """``report.build_report`` over the governor's records, plus a "Disk" section (free space
     per drive in ``drives``, and the task folders that grew, from the ``event: disk`` rows)
@@ -1292,7 +1294,8 @@ def compose_report(
     Pure apart from reading the full power state and, for a paused run, the times of its
     answer files. ``debt_items`` (``None``: the debt list is
     off) and ``pull_requests`` add an "Unreviewed" section: finished work nobody accepted
-    (``trefoil.debt``)."""
+    (``trefoil.debt``). ``groups`` (the queue's group states, ``None`` when not read) adds a
+    "Queue groups" section: paused governed groups and restart hazards (``trefoil.groupwatch``)."""
     settings = settings or load_governor_settings(config)
     report_settings = report_settings or ReportSettings()
     rules = rules or EffortRules()
@@ -1331,6 +1334,9 @@ def compose_report(
     disk_lines = diskwatch.render(drives, growers, settings.disk.warn_gb_per_hour)
     if disk_lines:
         lines += ["", *disk_lines]
+    group_lines, group_data = queue_groups_section(tasks, groups, settings.groups, settings.groups_paused, config)
+    if group_lines:
+        lines += ["", *group_lines]
     lines += ["", "## Modes", "", *(f"- {item}" for item in modes)]
     if extra:
         lines += ["", "## Notes", "", *(f"- {item}" for item in extra)]
@@ -1341,6 +1347,7 @@ def compose_report(
                               "pull_requests": [pull.to_dict() for pull in pull_requests], "notes": list(debt_notes)}
     data["disk"] = {"drives": [drive.to_dict() for drive in drives], "growers": [item.to_dict() for item in growers]}
     data["paused"] = paused
+    data["groups"] = group_data
     data["notes"] = list(data.get("notes", [])) + extra
     data["config_notes"] = list(confignotes.newest(rows))  # what the config last loaded had to say (D48); JSON only
     return Report("\n".join(lines) + "\n", MappingProxyType(data))
