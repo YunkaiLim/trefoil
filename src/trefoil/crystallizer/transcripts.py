@@ -8,6 +8,8 @@ kept only as the recorded result of a command and never interpreted.
 from __future__ import annotations
 
 import ast
+import gzip
+import lzma
 import re
 import json
 import shlex
@@ -15,7 +17,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from trefoil.crystallizer.redact import redact
 
@@ -47,34 +49,48 @@ class Session:
     redactions: int = 0
 
 
+TRANSCRIPT_GLOBS = ("*.jsonl", "*.jsonl.gz", "*.jsonl.xz")  # the last two: copies `trefoil sessions` archived
+
+
 def find_transcripts(paths: Iterable[Path]) -> list[Path]:
-    """``.jsonl`` files under the given files and folders, sorted."""
+    """``.jsonl`` files (plain, or compressed by ``trefoil sessions``) under the given files and
+    folders: plain files first, then compressed ones, each sorted."""
     found: set[Path] = set()
     for path in paths:
         path = Path(path).expanduser()
         if path.is_file():
             found.add(path)
         elif path.is_dir():
-            found.update(item for item in path.rglob("*.jsonl") if item.is_file())
-    return sorted(found)
+            for pattern in TRANSCRIPT_GLOBS:
+                found.update(item for item in path.rglob(pattern) if item.is_file())
+    return sorted(found, key=lambda item: (item.suffix in {".gz", ".xz"}, item))
 
 
 def read_sessions(paths: Iterable[Path]) -> tuple[list[Session], list[str]]:
-    """Read every transcript found. Returns sessions and notes about files that were skipped."""
+    """Read every transcript found. Returns sessions and notes about files that were skipped.
+    A session found twice (its original and its archived copy) is counted once, from the
+    original."""
     sessions: list[Session] = []
     notes: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    twice = 0
     for path in find_transcripts(paths):
         try:
             session = read_session(path)
-        except OSError as exc:
-            notes.append(f"{path}: cannot read: {exc.strerror or exc}")
+        except (OSError, EOFError, lzma.LZMAError) as exc:  # the last two: a damaged compressed copy
+            notes.append(f"{path}: cannot read: {getattr(exc, 'strerror', None) or exc}")
             continue
         if session is None:
             notes.append(f"{path}: not a Claude Code or Codex session log, 0 actions")
+        elif session.session_id and (session.vendor, session.session_id) in seen:
+            twice += 1
         elif session.actions:
+            seen.add((session.vendor, session.session_id))
             sessions.append(session)
         else:
             notes.append(f"{path}: unsupported format, 0 actions")
+    if twice:
+        notes.append(f"{twice} file(s) held a session already read from another file (an archived copy); counted once")
     return sessions, notes
 
 
@@ -84,7 +100,7 @@ def read_session(path: Path) -> Session | None:
         raise OSError(0, f"larger than {MAX_FILE_BYTES // (1024 * 1024)} MB")
     records: list[Mapping[str, Any]] = []
     redactions = 0
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
+    with _open_text(path) as handle:
         for line in handle:
             clean, count = redact(line)  # before parsing: nothing downstream sees a secret
             redactions += count
@@ -100,6 +116,15 @@ def read_session(path: Path) -> Session | None:
     if vendor == "codex":
         return _codex(records, str(path), redactions)
     return None
+
+
+def _open_text(path: Path) -> IO[str]:
+    """A transcript as text: plain, or a ``.gz`` / ``.xz`` copy from ``trefoil sessions``."""
+    if path.suffix == ".gz":
+        return gzip.open(path, "rt", encoding="utf-8", errors="replace")
+    if path.suffix == ".xz":
+        return lzma.open(path, "rt", encoding="utf-8", errors="replace")
+    return path.open("r", encoding="utf-8", errors="replace")
 
 
 def _detect(records: list[Mapping[str, Any]]) -> str | None:

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from trefoil import __version__, cli_arena, cli_canary, cli_crew, cli_gov, cli_init, cli_tools
+from trefoil import __version__, cli_arena, cli_canary, cli_crew, cli_gov, cli_init, cli_sessions, cli_tools
 from trefoil import doctor, handoff, hygiene, projectmap
 from trefoil.adapters import AgentAdapter, build_adapters
 from trefoil.cards import CardError, load_card
@@ -185,6 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
     cli_canary.register(commands)
     cli_gov.register(commands)
     cli_crew.register(commands)
+    cli_sessions.register(commands)
     cli_arena.register(commands)
     cli_init.register(commands)
     return parser

@@ -66,6 +66,17 @@ def _settings(ctx: Any) -> CrystallizerSettings:
     return CrystallizerSettings.from_table(load_extension_table(ctx.config.root, "crystallizer"))
 
 
+def _archived_transcripts(ctx: Any) -> list[Path]:
+    """With ``[sessions]`` set, the archive's Claude Code and Codex copies are read too, so
+    sessions whose originals were moved still count (a session read twice counts once)."""
+    if not load_extension_table(ctx.config.root, "sessions"):
+        return []
+    from trefoil import sessions
+
+    archive = sessions.load_settings(ctx.config).archive_dir
+    return [archive / vendor for vendor in ("claude", "codex") if (archive / vendor).is_dir()]
+
+
 def _registry(ctx: Any) -> Registry:
     return Registry(ctx.config.db_path, ctx.config.state_dir / "tools", clock=ctx.services.clock)
 
@@ -83,6 +94,7 @@ def _mine(ctx: Any) -> int:
             return EXIT_USAGE
     else:
         paths = [Path(raw) if Path(raw).expanduser().is_absolute() else ctx.config.root / raw for raw in settings.transcripts]
+        paths += _archived_transcripts(ctx)
     files = find_transcripts(paths)
     sessions, notes = read_sessions(files)
     skipped = skipped_actions(sessions)
