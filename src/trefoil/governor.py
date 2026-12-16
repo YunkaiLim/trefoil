@@ -61,6 +61,7 @@ SEEN_FILE = "governor_seen.json"  # finished tasks whose outcome run mode alread
 SHADOW_SEEN_FILE = "governor_seen.shadow.json"  # the same for shadow mode, so shadow never uses up run's outcomes
 RESUMED_FILE = "governor_resumed.json"  # paused_by_governor ids already resumed once; never resumed again
 SCALE_FILE = "governor_scale.json"  # mode -> lane -> the cap its [lanes.X.scale] bands set last
+SCALE_GROUPS_KEY = "run_groups"  # in SCALE_FILE: group -> {"owner": its parallel before scaling, "set": the last one set}
 SUCCEEDED_FILE = "governor_succeeded.json"  # tasks seen ending with success, for `after` once the queue cleaned them
 OFF_REQUEST_FILE = "governor_off_request.json"  # finished tasks whose result does not meet the owner's request (D49)
 SUCCEEDED_KEEP = 5000  # the newest entries kept in SUCCEEDED_FILE
@@ -2371,13 +2372,8 @@ class Governor:
         if not lanes:
             return [], {}
         if self._scale_caps is None:
-            data = _read_json(self.scale_path)
-            self._scale_caps = {}
-            if isinstance(data, Mapping):
-                for saved_mode, caps in data.items():
-                    if isinstance(caps, Mapping):
-                        self._scale_caps[str(saved_mode)] = {str(lane): int(cap) for lane, cap in caps.items()
-                                                             if isinstance(cap, int) and not isinstance(cap, bool)}
+            self._load_scale_state()
+        assert self._scale_caps is not None
         current = self._scale_caps.setdefault(mode, {})
         raising = self._raise_since.setdefault(mode, {})
         if reading is not None:
@@ -2419,15 +2415,53 @@ class Governor:
                                            samples, span, None if waited is None else lane_scale.raise_after_s))
                 current[lane_name] = decision.cap
         if changes and self.record:
-            self._save_json(self.scale_path, self._scale_caps)
+            self._save_scale_state()
         return changes, dict(current)
+
+    def _load_scale_state(self) -> None:
+        """Read ``governor_scale.json`` once: the caps per mode, and for run mode the group
+        parallels the scaling set and the owner's parallel from before it first lowered them
+        (``run_groups``), so a restart while a cap is lowered raises the group again later."""
+        data = _read_json(self.scale_path)
+        self._scale_caps = {}
+        if not isinstance(data, Mapping):
+            return
+        for saved_mode, caps in data.items():
+            if saved_mode == SCALE_GROUPS_KEY:
+                continue
+            if isinstance(caps, Mapping):
+                self._scale_caps[str(saved_mode)] = {str(lane): int(cap) for lane, cap in caps.items()
+                                                     if isinstance(cap, int) and not isinstance(cap, bool)}
+        saved = data.get(SCALE_GROUPS_KEY)
+        if not isinstance(saved, Mapping):
+            return
+        for group, entry in saved.items():
+            if not isinstance(entry, Mapping):
+                continue
+            owner, set_to = entry.get("owner"), entry.get("set")
+            if _is_int(owner) and owner >= 0:
+                self._scale_owner.setdefault(str(group), owner)
+            if _is_int(set_to) and set_to >= 1:
+                self._scale_set.setdefault(str(group), set_to)
+
+    def _save_scale_state(self) -> None:
+        data: dict[str, Any] = {mode: dict(caps) for mode, caps in (self._scale_caps or {}).items()}
+        groups = {group: {"owner": owner, **({"set": self._scale_set[group]} if group in self._scale_set else {})}
+                  for group, owner in sorted(self._scale_owner.items())}
+        if groups:
+            data[SCALE_GROUPS_KEY] = groups
+        self._save_json(self.scale_path, data)
 
     def _apply_scale(self, caps: Mapping[str, int], groups: dict[str, GroupState], actions: list[str],
                      errors: list[str], notes: list[str]) -> None:
         """Run mode: a scaled lane's group parallel follows its cap. Lowering only stops new
         releases; running tasks go on (the governor never pauses or stops anything, D35). The
         parallel is raised again only where the scaling lowered it, never above the group's
-        own earlier value, unless ``[governor] raise_parallel = true``."""
+        own earlier value, unless ``[governor] raise_parallel = true``. What the scaling set
+        and the owner's earlier value are kept in ``governor_scale.json`` (``run_groups``): a
+        restart while the cap is lowered still raises the group once memory is back. Only a
+        parallel changed outside the governor gives the group back to its owner."""
+        before = (dict(self._scale_set), dict(self._scale_owner))
         for group, lane in self.settings.groups.items():
             cap, state = caps.get(lane), groups.get(group)
             if cap is None or state is None:
@@ -2438,7 +2472,7 @@ class Governor:
                 notes.append(f"group {group} parallel was changed to {parallel or 'unlimited'} outside the governor; "
                              f"the scaled cap for lane {lane} no longer raises it")
                 self._scale_set.pop(group, None)
-                self._scale_owner[group] = parallel
+                self._scale_owner[group] = parallel or 0
                 set_before = None
             target = None
             if not parallel or parallel > cap:  # 0 = unlimited; None = the queue did not say
@@ -2460,6 +2494,8 @@ class Governor:
             actions.append(f"parallel {group} {target}")
             groups[group] = GroupState(state.status, target)
             self._scale_set[group] = target
+        if self.record and (dict(self._scale_set), dict(self._scale_owner)) != before:
+            self._save_scale_state()
 
     def _lane_cap(self, lane_name: str) -> int | None:
         lane = self.config.lane(lane_name)

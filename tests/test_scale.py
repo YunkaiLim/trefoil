@@ -298,13 +298,81 @@ def test_an_owners_lower_limit_is_not_raised(root, clock, pueue, machine):
 def test_the_cap_is_kept_across_a_restart_and_when_max_parallel_drops(root, clock, pueue, machine):
     machine.ram_free = 8000
     ticks(scaled(root, clock, pueue, machine), "run", 1, clock)
-    assert json.loads((root / ".trefoil" / SCALE_FILE).read_text(encoding="utf-8")) == {"run": {"codex": 1}}
+    assert json.loads((root / ".trefoil" / SCALE_FILE).read_text(encoding="utf-8")) == {
+        "run": {"codex": 1}, "run_groups": {"agents": {"owner": 2, "set": 1}}}
     machine.ram_free = 14000  # between bands: the restarted governor keeps the saved cap
     restarted = scaled(root, clock, pueue, machine)
     assert restarted.tick("run").scale_changes == ()
     (root / ".trefoil" / SCALE_FILE).write_text('{"run": {"codex": 2}}', encoding="utf-8")
     lower = {"codex": {"max_parallel": 1, "scale": [{"ram_free_mb_below": 12288, "cap": 1}]}}
     assert [change.cap for change in scaled(root, clock, pueue, machine, lanes=lower).tick("run").scale_changes] == [1]
+
+
+def test_a_restart_while_the_cap_is_lowered_raises_the_group_again(root, clock, pueue, machine):
+    """Audit 2 (b): the owner's parallel from before the scaling lowered it is kept in the state
+    file, so a governor restarted while the cap is 1 raises the group back once memory is back."""
+    quick = {"codex": {"max_parallel": 2, "scale": {"bands": BANDS, "raise_after_s": 0}}}
+    machine.ram_free = 8000
+    scaled(root, clock, pueue, machine, lanes=quick).tick("run")
+    assert pueue.groups["agents"]["parallel_tasks"] == 1
+    clock.advance(minutes=15)
+    machine.ram_free = 24000
+    restarted = scaled(root, clock, pueue, machine, lanes=quick)
+    result = restarted.tick("run")
+    assert [change.cap for change in result.scale_changes] == [2]
+    assert "parallel agents 2" in result.actions_taken and pueue.groups["agents"]["parallel_tasks"] == 2
+    assert not any("outside the governor" in note for note in result.notes)
+
+
+def test_a_restart_with_the_cap_still_low_waits_and_then_raises(root, clock, pueue, machine):
+    machine.ram_free = 8000
+    scaled(root, clock, pueue, machine).tick("run")
+    restarted = scaled(root, clock, pueue, machine)
+    ticks(restarted, "run", 3, clock)
+    assert pueue.groups["agents"]["parallel_tasks"] == 1  # memory is still short: nothing changes
+    machine.ram_free = 24000
+    ticks(restarted, "run", 22, clock)  # raise slow: 600 s of asking
+    assert pueue.groups["agents"]["parallel_tasks"] == 2
+
+
+def test_after_a_restart_an_owner_change_still_gives_the_group_back(root, clock, pueue, machine):
+    quick = {"codex": {"max_parallel": 2, "scale": {"bands": BANDS, "raise_after_s": 0}}}
+    machine.ram_free = 8000
+    scaled(root, clock, pueue, machine, lanes=quick).tick("run")
+    pueue.groups["agents"]["parallel_tasks"] = 1  # still what the governor set ...
+    pueue.groups["agents"]["parallel_tasks"] = 3  # ... until the owner sets 3 by hand while it is stopped
+    machine.ram_free = 8000
+    restarted = scaled(root, clock, pueue, machine, lanes=quick)
+    first = restarted.tick("run")
+    assert any("changed to 3 outside the governor" in note for note in first.notes)
+    assert pueue.groups["agents"]["parallel_tasks"] == 1  # above the cap: lowered again, the owner's value is 3
+    clock.advance(seconds=30)
+    machine.ram_free = 24000
+    ticks(restarted, "run", 3, clock)  # the average of the last 3 readings passes 16384 MB on the third
+    assert pueue.groups["agents"]["parallel_tasks"] == 2  # back up to the cap (the owner's 3 is above it)
+    state = json.loads((root / ".trefoil" / SCALE_FILE).read_text(encoding="utf-8"))
+    assert state["run_groups"] == {"agents": {"owner": 3, "set": 2}}
+
+
+def test_an_owners_lower_limit_is_still_not_raised_after_a_restart(root, clock, pueue, machine):
+    pueue.groups["agents"]["parallel_tasks"] = 1  # the owner's, before any scaling
+    machine.ram_free = 8000
+    scaled(root, clock, pueue, machine).tick("run")
+    machine.ram_free = 24000
+    restarted = scaled(root, clock, pueue, machine, lanes={"codex": {"max_parallel": 2, "scale": {
+        "bands": BANDS, "raise_after_s": 0}}})
+    restarted.tick("run")
+    assert pueue.groups["agents"]["parallel_tasks"] == 1
+    assert [call for call in pueue.calls if call[0] == "parallel"] == []
+
+
+def test_explain_and_shadow_do_not_touch_the_saved_group_record(root, clock, pueue, machine):
+    machine.ram_free = 8000
+    scaled(root, clock, pueue, machine).tick("run")
+    path = root / ".trefoil" / SCALE_FILE
+    saved = path.read_text(encoding="utf-8")
+    scaled(root, clock, pueue, machine).tick("shadow")
+    assert json.loads(path.read_text(encoding="utf-8"))["run_groups"] == json.loads(saved)["run_groups"]
 
 
 def test_no_reading_keeps_the_cap(root, clock, pueue, machine):
