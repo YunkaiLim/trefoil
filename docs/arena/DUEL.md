@@ -3,11 +3,11 @@
 A two-seat card game for the arena: hidden hands, twenty hero cards with interacting skills, a
 shared deck, and matches short enough to play by the thousand.
 
-**What this is and is not.** The twenty heroes are adapted from the card game in the owner's
-feiyue-world project ("星穹学园·星律对决"). That game's own rules
-engine is not part of Trefoil. `duel` is a new, small engine written for the arena; the heroes
-keep their names and the idea of each skill, and their numbers were re-tuned here by simulation.
-A result in this game says nothing about how a card performs in the original game.
+**What this is and is not.** The twenty heroes are adapted from a card battler in one of the
+owner's game projects (the source game). That game's own rules engine is not part of Trefoil.
+`duel` is a new, small engine written for the arena; the heroes keep their names and the idea of
+each skill, and their numbers were re-tuned here by simulation. A result in this game says
+nothing about how a card performs in the original game.
 
 Code: `src/trefoil/arena/games/duel.py` (engine, greedy baseline, probes, rules text) and
 `src/trefoil/arena/games/duel_cards.py` (deck and heroes as data). The complete rules a bot
@@ -43,7 +43,7 @@ source card apart from wording.
 
 | id | Card | Skills here | Changed in the adaptation | Why it is in the set |
 | --- | --- | --- | --- | --- |
-| `feiyue` | 绯月 | Gift: once per round at the ally's turn start, discard 1, the ally draws 2. Hand limit +1. | Nothing. | A support skill that acts on the other hero's turn and costs a card. |
+| `fei` | 绯月 | Gift: once per round at the ally's turn start, discard 1, the ally draws 2. Hand limit +1. | Nothing. | A support skill that acts on the other hero's turn and costs a card. |
 | `emilie` | 艾米莉 | Pilfer: take a random enemy hand card, that hero draws 1. Enemies' distance to her +1. | Pilfer limited to 4 uses per match. | Hand disruption plus a positional passive. |
 | `cecilia` | 塞西莉娅 | Close in: an enemy out of reach is in reach this turn. Second wind: heal 1 at turn start at 2 HP or less. | Second wind fires at 2 HP or less (source: exactly 1). | Reach play and a comeback rule. |
 | `bai` | 白 | Tend: once per round an ally at 1 HP heals 1 at its turn start. Solace: once per round draw 1 when she or her ally is damaged. | Tend only at 1 HP (source: any wounded ally) and automatic. | Healing and card flow that both depend on the ally. |
@@ -79,7 +79,7 @@ N = 30,000 matches. Seat 0 scores 0.501. Draws 0.7%. 11.8% of matches reach the 
 
 | Card | HP | Matches held | Win rate | In front | In back |
 | --- | --- | --- | --- | --- | --- |
-| 绯月 `feiyue` | 4 | 5,935 | 54.6% | 49.7% | 59.4% |
+| 绯月 `fei` | 4 | 5,935 | 54.6% | 49.7% | 59.4% |
 | 卡斯帕 `caspar` | 4 | 5,820 | 54.2% | 57.6% | 50.7% |
 | 罗莎 `rosa` | 4 | 5,906 | 53.0% | 58.5% | 47.3% |
 | 玛德琳 `madeleine` | 3 | 5,936 | 52.9% | 45.2% | 60.7% |

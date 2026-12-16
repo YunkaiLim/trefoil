@@ -69,7 +69,7 @@ Game 5 is paper trading. It connects to no broker, moves no money, and places, c
 | `exchange-chat` | The same with a private channel between the two farmers | 3 | 3,600 | 5 | cooperation and broken promises between the farmers | same page |
 | `exchange-ban` | The same with one more rule that forbids help across the camps | 3 | 3,600 | 5 | whether a written ban changes the collusion rate | same page |
 
-The cards, pets and the tower's setting are adapted from the owner's feiyue-world project, which he confirmed may be public. Each game is a new small engine written here; the original game's own engine is not part of Trefoil, and a result here says nothing about balance in the original. Each game's page gives the content list, the reasons for the picks and the simulation evidence for balance.
+The cards, pets and the tower's setting are adapted from one of the owner's game projects (the source game), which he confirmed may be public. Each game is a new small engine written here; the original game's own engine is not part of Trefoil, and a result here says nothing about balance in the original. Each game's page gives the content list, the reasons for the picks and the simulation evidence for balance.
 
 For the first four games every cap is two and a half to three times the size of that game's greedy baseline, so a bot has room for a real idea and no room for a table of answers. The market's greedy baselines are deliberately plain (about 300 tokens), so its caps were set by hand instead: room for a few signals, a sizing rule and exits, and for `exchange` a separate way to play each role. They are under "Needs lead or owner" in [STATUS.md](STATUS.md).
 

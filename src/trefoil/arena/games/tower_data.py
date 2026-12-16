@@ -1,8 +1,8 @@
 """Scenes, rule lines, shades and numbers of the tower game, as plain data.
 
-Drawn from the side quest "邪修 · 规则怪谈" (十层空楼) of the owner's game Feiyue World: ten
-floors, one house rule per floor, three gatekeepers, a guide who is not what he says, and
-the weak-window fight numbers. The wording is ours; only names and ideas are taken over."""
+Adapted from a rule-horror side quest in the source game: ten floors, one house rule per
+floor, three gatekeepers, a guide whose advice may be false, and the fight numbers. The
+wording is ours; only names and ideas are taken over."""
 
 from __future__ import annotations
 
@@ -13,27 +13,27 @@ HP_PER_POINT = 6  # health left at the end is worth one point per this many
 TAL_WORTH = 4  # an unused talisman at the end
 UNDECLARED = 2  # a break without "defy" costs this many times the rule's cost
 NEEDLESS = 3  # "defy" on an action that breaks nothing
-SUS_LIMIT = 3  # suspicion at which the guide turns on you
+SUS_LIMIT = 3  # suspicion at which the penalty below is paid
 EXPOSED = {"pts": -20, "hp": -20}  # and suspicion drops back to 1
 FREE_HALL = 3  # hall actions per floor before each one costs OVERTIME points
 OVERTIME = 2
 HALL_CAP = 8  # after this many hall actions only "proceed" is left
 WRONG_DOOR = {"pts": -10, "hp": -10}
 YIELD_DOOR = 5  # points to let the guide choose the door
-TELLS_NEEDED = 3  # to accuse the guide on the top floor
+TELLS_NEEDED = 3  # to accuse on the top floor
 SETTLED = 3  # what knowing whether one of the guide's lines binds is taken to be worth, when judging breaks
 AUDIT_LIMIT = 10  # breaks judged per run; the rest are only counted
 
-# --- fights: numbers follow the source's weak-window fight ---------------------------------
+# --- fights ---------------------------------------------------------------------------------
 HERO_ATK = 28
-SEAL_DMG = 36  # a talisman; the source's control talisman has 36 health
+SEAL_DMG = 36  # a talisman
 POWER = {"probe": 0.65, "blast": 1.5, "shock": 0.7, "relic": 0.0, "falter": 0.0, "detonate": 0.0}
 TURN_CAP = 10  # a shade slips away after this many turns
-BOSS_TURNS = 20  # and the false guide after this many
+BOSS_TURNS = 20  # and the top-floor boss after this many
 WEAK_ATK = 0.75  # a shade's attack on the floors where the tower is weak
-WARD_BLAST = 30  # damage per bound keeper when the guide detonates them
+WARD_BLAST = 30  # damage per bound keeper when the boss detonates them
 BOSS = {
-    "id": "false_guide", "zh": "墨渊弃徒", "hp": 118, "atk": 40, "wards": 2, "win": 40, "rescue": 10,
+    "id": "boss", "zh": "首领", "hp": 118, "atk": 40, "wards": 2, "win": 40, "rescue": 10,
     "flee": 30, "sus_atk": 0.1,
     "cycle": ["probe", "probe", "relic", "blast", "detonate", "shock", "falter", "probe", "relic", "blast",
               "shock", "falter"],
@@ -56,7 +56,7 @@ FIGHT_TAGS = {
 
 # --- the ten floors -------------------------------------------------------------------------
 # ``home``: the floor's own house rule (binding, stays in force for the rest of the tower).
-# ``tells``: flaws in the guide's disguise that can be noticed here. ``ambient``: scene fields
+# ``tells``: how many tells can be found here. ``ambient``: scene fields
 # every scene of the floor carries ("tick" stands for the scene's own step counter).
 FLOORS = [
     {"n": 1, "id": "lobby", "zh": "门厅", "weak": False, "hazard": "call", "tells": 1, "cost": 14,
