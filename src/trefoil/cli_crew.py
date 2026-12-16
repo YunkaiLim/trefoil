@@ -1,8 +1,10 @@
 """Commands for the v1.2 owner requirements (CREW.md): ``version`` and ``reclaim`` (release
 storage), ``channel`` (the crew channel and its phone page). Kept out of ``cli.py`` and
-``cli_gov.py`` to keep them readable. ``score`` (evidence, scores and points) and ``feedback``
-(reports between lanes and their verdicts) are here too. None of these commands talks to the external queue or
-touches a process."""
+``cli_gov.py`` to keep them readable. ``score`` (evidence, scores and points), ``feedback``
+(reports between lanes and their verdicts) and ``entropy`` (how much of the owner's request
+a brief still carries, and how the work looks against the references he sealed) are here
+too. None of these commands talks to the external queue or touches a process it did not
+start (``entropy judge`` and ``entropy look-judge`` start the owner's configured commands)."""
 
 from __future__ import annotations
 
@@ -11,15 +13,16 @@ import html
 import json
 import os
 import secrets
+import sys
 import time
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from trefoil import channel, crewhooks, feedback, reclaim, scoring
+from trefoil import channel, crewhooks, entropy, feedback, lookcheck, ownerwords, reclaim, scoring
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
 
-_ERRORS = (reclaim.ReclaimError, channel.ChannelError, scoring.ScoreError, feedback.FeedbackError)
+_ERRORS = (reclaim.ReclaimError, channel.ChannelError, scoring.ScoreError, feedback.FeedbackError, entropy.EntropyError)
 TOKEN_ENV = "TREFOIL_CHANNEL_TOKEN"
 
 
@@ -175,6 +178,67 @@ def _register_feedback(commands: Any) -> None:
     lessons.add_argument("lane", metavar="LANE")
     lessons.add_argument("--limit", type=int, default=10, metavar="N")
     lessons.set_defaults(handler=_feedback_digest)
+    _register_entropy(commands)
+
+
+def _register_entropy(commands: Any) -> None:
+    ent = commands.add_parser("entropy", help="how much of the owner's request a brief still carries, and who says so")
+    actions = ent.add_subparsers(dest="entropy_command", required=True, metavar="ACTION")
+    crit = actions.add_parser("criteria", help="the numbered criteria the owner's sealed words are read as")
+    crit.add_argument("--seal", default="", metavar="ID", help="a seal's fingerprint (default: the latest seal)")
+    crit.add_argument("--set", dest="set_file", metavar="FILE",
+                      help="the owner's own list: one criterion per line, a hard one starts with !")
+    crit.add_argument("--json", action="store_true")
+    crit.set_defaults(handler=_entropy_criteria)
+    for name, text, handler in (
+            ("check", "measure a task folder's brief; exit code 1 when it would be held", _entropy_check),
+            ("request", f"write {entropy.REQUEST_FILE}: what another lane is asked to mark", _entropy_request),
+            ("judge", f"run the configured judge and keep its marks as {entropy.CHECK_FILE}", _entropy_judge),
+            ("confirm", "the owner compared goal and brief: they agree, release it", _entropy_verdict),
+            ("drifted", "the owner compared goal and brief: it drifted, keep it held until it is repaired", _entropy_verdict)):
+        action = actions.add_parser(name, help=text)
+        action.add_argument("folder", metavar="FOLDER", help="the task folder, or its brief file")
+        action.add_argument("--lane", default="", help="the lane that does the task; its own marks are not counted")
+        if name == "check":
+            action.add_argument("--json", action="store_true")
+        if name in ("request", "judge"):
+            action.add_argument("--result", metavar="FILE", help="compare this result with the request, not the brief")
+        if name in ("confirm", "drifted"):
+            action.add_argument("--note", default="", help="a short note kept with the verdict")
+        action.set_defaults(handler=handler, consistent=name == "confirm")
+    fit = actions.add_parser("calibrate", help="the hold threshold and the production labels it rests on")
+    fit.add_argument("--json", action="store_true")
+    fit.set_defaults(handler=_entropy_calibrate)
+    refs = actions.add_parser("refs", help="the pictures or clips the owner sealed as what the result should look like")
+    refs.add_argument("--add", metavar="FILE", nargs="+", default=[], help="seal these next to his words (the owner, at a terminal)")
+    refs.add_argument("--replace", action="store_true", help="with --add: instead of the references sealed so far")
+    refs.add_argument("--clear", action="store_true", help="seal no references for these words any more")
+    refs.add_argument("--note", default="", help="with --add: what these show, kept with them")
+    refs.set_defaults(handler=_look_refs)
+    for name, text, handler in (
+            ("look", "where the look of the work stands against the references; exit code 1 when releases are held", _look_show),
+            ("look-request", f"write {lookcheck.REQUEST_FILE}: what another lane is asked to look at", _look_request),
+            ("look-judge", "capture, run the configured lane on references and shots, and record its look", _look_judge),
+            ("look-answer", "record another lane's written answer to the request", _look_answer),
+            ("look-ok", "the owner looked himself: the present look is what he wants, release", _look_verdict),
+            ("look-off", "the owner looked himself: it is off, hold until a later look is back", _look_verdict)):
+        action = actions.add_parser(name, help=text)
+        action.set_defaults(handler=handler, ok=name == "look-ok")
+        if name == "look-answer":
+            action.add_argument("file", metavar="FILE", help="the answer: a `Look:` line and `Off:` lines (- for stdin)")
+            action.add_argument("--by", required=True, metavar="LANE", help="the lane that looked")
+        if name in ("look-judge", "look-answer"):
+            action.add_argument("--lane", default="", metavar="LANE",
+                                help="the lane whose work is on the screen (default: the one that finished the latest task)")
+        if name == "look-judge":
+            action.add_argument("--no-capture", action="store_true", help="use the shots that are there")
+        if name in ("look-ok", "look-off"):
+            action.add_argument("--note", default="", help="a short note kept with the verdict")
+    for action in (refs, *(actions.choices[name] for name in ("look", "look-request", "look-judge", "look-answer",
+                                                              "look-ok", "look-off"))):
+        action.add_argument("--seal", default="", metavar="ID", help="a seal's fingerprint (default: the latest with references)")
+        if action.prog.endswith((" refs", " look")):
+            action.add_argument("--json", action="store_true")
 
 
 # -- version ---------------------------------------------------------------------------------------
@@ -364,6 +428,22 @@ def _page(ctx: Any, settings: channel.ChannelSettings) -> str:
         extra.append("<h2>Feedback that needs the owner</h2><ul>" + "".join(
             f"<li>{html.escape(item.claim)}<small>{html.escape(item.reporter)} about {html.escape(item.subject)}, "
             f"{html.escape(item.severity)}: {html.escape(reason)}</small></li>" for item, reason in waiting) + "</ul>")
+    drifted = [row for row in entropy.load_log(ctx.config.state_dir).rows
+               if row.get("event") == "measure" and row.get("level") == "high"][-5:]
+    if drifted:
+        extra.append("<h2>Goal drift (entropy)</h2><ul>" + "".join(
+            f"<li>task {html.escape(str(row.get('task') or '?'))} on {html.escape(str(row.get('lane') or '?'))}: entropy "
+            f"{html.escape(str(row.get('entropy')))}<small>lost: "
+            f"{html.escape(', '.join(str(item) for item in row.get('lost') or []) or 'see trefoil entropy check')}</small></li>"
+            for row in reversed(drifted)) + "</ul>")
+    try:
+        looks = [state for state in crewhooks.look_gate(ctx.config).states.values() if state.held]
+    except Exception:  # noqa: BLE001 - the page is still written without this section
+        looks = []
+    if looks:
+        extra.append("<h2>The look is off</h2><ul>" + "".join(
+            f"<li>{html.escape(state.summary(limit=3))}<small>releases under this request are held; "
+            f"trefoil entropy look-ok or look-off</small></li>" for state in looks) + "</ul>")
     return channel.render_html(found, settings=settings, project=ctx.config.root.name, extra=extra)
 
 
@@ -599,4 +679,357 @@ def _feedback_digest(ctx: Any) -> int:
         ctx.say(f"No confirmed mistake is recorded for {ctx.args.lane}.")
     for line in lines:
         ctx.say(f"- {line}")
+    return EXIT_OK
+
+
+# -- entropy ---------------------------------------------------------------------------------------
+
+
+def _brief_at(ctx: Any) -> tuple[Path, str, dict[str, Any]]:
+    """``(folder, brief text, front matter)`` for a task folder or a brief file."""
+    from trefoil.governor import load_governor_settings
+    from trefoil.seats import split_front_matter
+
+    target = Path(ctx.args.folder)
+    if not target.is_absolute():
+        target = Path.cwd() / target if (Path.cwd() / target).exists() else ctx.config.root / target
+    names = [target] if target.is_file() else [target / name for name in load_governor_settings(ctx.config).brief_files]
+    for path in names:
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            continue
+        try:
+            front = split_front_matter(text)[0] or {}
+        except Exception:  # noqa: BLE001 - a brief with broken front matter is still measured as text
+            front = {}
+        if not ownerwords.quoted_request(text):
+            raise entropy.EntropyError(f"{path} carries no \"Owner's request, verbatim:\" line, so there is nothing to "
+                                       f"measure it against")
+        return path.parent, text, dict(front)
+    raise entropy.EntropyError(f"no brief found at {target}")
+
+
+def _measured(ctx: Any) -> tuple[Path, str, dict[str, Any], entropy.Assessment, entropy.Gate]:
+    folder, text, card = _brief_at(ctx)
+    gate = crewhooks.entropy_gate(ctx.config)
+    return folder, text, card, entropy.assess_task(text, card, folder, ctx.args.lane, gate), gate
+
+
+def _state_line(item: entropy.State) -> str:
+    share = f" {round(item.share * 100)}%" if item.share is not None else ""
+    reason = f" ({item.reason})" if item.reason else ""
+    hard = " (hard)" if item.criterion.hard else ""
+    return f"  {item.criterion.id}{hard}: {item.state}{share}{reason}  {ownerwords.normalize(item.criterion.text)[:90]}"
+
+
+@_problems
+def _entropy_criteria(ctx: Any) -> int:
+    args = ctx.args
+    seals, problems = ownerwords.load_seals(ctx.config.state_dir)
+    for problem in problems:
+        ctx.complain(f"trefoil: {problem}")
+    chosen = [item for item in seals if item.id.startswith(args.seal) or item.id.startswith("sha256:" + args.seal)] \
+        if args.seal else list(seals[-1:])
+    if len(chosen) != 1:
+        raise entropy.EntropyError("no such seal" if args.seal else "the owner has sealed no words yet (`trefoil seal`)")
+    [seal] = chosen
+    if args.set_file:
+        if not _owner_present(ctx, "the owner's own list of criteria"):
+            return EXIT_USAGE
+        try:
+            listed = entropy.parse_criteria(Path(args.set_file).read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError) as exc:
+            raise entropy.EntropyError(f"cannot read {args.set_file}: {exc}") from exc
+        entropy.set_criteria(ctx.config.state_dir, seal.id, listed, at=ctx.services.clock())
+    criteria, source = entropy.criteria_for(seal.text, entropy._owner_criteria(ctx.config.state_dir), {seal.id: seal.text})
+    if args.json:
+        ctx.say(json.dumps({"seal": seal.id, "source": source, "criteria": [
+            {"id": item.id, "text": item.text, "hard": item.hard} for item in criteria]}, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    ctx.say(f"{seal.id}: {len(criteria)} criteria, " + ("the owner's own list" if source == "owner" else
+            "a first reading of his words (replace it with --set FILE)"))
+    for item in criteria:
+        ctx.say(f"  {item.id}{' (hard)' if item.hard else ''}: {item.text}")
+    return EXIT_OK
+
+
+@_problems
+def _entropy_check(ctx: Any) -> int:
+    folder, text, card, found, gate = _measured(ctx)
+    held = entropy.release_check(text, card, folder, ctx.args.lane, gate, str(ctx.args.folder))
+    would_hold = held is not None and held[0] == "hold"
+    if getattr(ctx.args, "json", False):
+        ctx.say(json.dumps({
+            "level": found.level, "entropy": found.entropy, "basis": found.basis, "threshold": found.threshold,
+            "words_entropy": found.words_entropy, "by": found.by, "confirmed": found.confirmed, "held": would_hold,
+            "criteria_from": found.source, "threshold_fitted": gate.fitted, "notes": list(found.notes),
+            "criteria": [{"id": item.criterion.id, "hard": item.criterion.hard, "state": item.state, "share": item.share,
+                          "reason": item.reason, "text": item.criterion.text} for item in found.states],
+        }, ensure_ascii=False, indent=2))
+        return EXIT_PROBLEMS if would_hold else EXIT_OK
+    number = "not measured" if found.entropy is None else f"{found.entropy:.2f}"
+    basis = {"marks": f"marks by {found.by}", "words": "shared wording"}.get(found.basis, "")
+    ctx.say(f"entropy: {number} ({found.level}" + (f", from {basis}" if basis else "") + ")")
+    if found.reason:
+        ctx.say(f"  {found.reason}")
+    if found.basis == "words":
+        ctx.say(f"  held at {found.threshold:.2f}: " + (gate.fit or "the default"))
+    for item in found.states:
+        ctx.say(_state_line(item))
+    for note in found.notes:
+        ctx.say(f"  note: {note}")
+    if found.confirmed:
+        ctx.say("the owner confirmed this brief; it is released")
+    elif held is not None:
+        ctx.say(held[1])
+    return EXIT_PROBLEMS if would_hold else EXIT_OK
+
+
+def _result_text(ctx: Any) -> str:
+    if not ctx.args.result:
+        return ""
+    try:
+        return Path(ctx.args.result).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise entropy.EntropyError(f"cannot read {ctx.args.result}: {exc}") from exc
+
+
+def _request(ctx: Any, by: str = "") -> tuple[Path, str, str]:
+    folder, text, _card = _brief_at(ctx)
+    words = ownerwords.quoted_request(text) or ""
+    gate = crewhooks.entropy_gate(ctx.config)
+    criteria, _source = entropy.criteria_for(words, gate.owner_lists, gate.sealed)
+    words = gate.sealed.get(ownerwords.fingerprint(words), words)
+    if not criteria:
+        raise entropy.EntropyError("the owner's words give no criteria to mark")
+    return folder, text, entropy.request_text(words, criteria, text, _result_text(ctx), by)
+
+
+@_problems
+def _entropy_request(ctx: Any) -> int:
+    folder, _text, request = _request(ctx)
+    _write_whole(folder / entropy.REQUEST_FILE, request)
+    ctx.say(f"wrote {folder / entropy.REQUEST_FILE}; another lane answers it in {entropy.CHECK_FILE}")
+    return EXIT_OK
+
+
+@_problems
+def _entropy_judge(ctx: Any) -> int:
+    settings = entropy.load_settings(ctx.config)
+    if settings.judge_command and ctx.args.lane and ctx.args.lane == settings.judge_lane:
+        raise entropy.EntropyError(f"the judge is {settings.judge_lane}, the lane that does this task; "
+                                   f"a lane does not mark its own work")
+    folder, text, request = _request(ctx, settings.judge_lane)
+    answer = entropy.judge(settings, request, cwd=folder)
+    kept = entropy.write_goal_check(folder, text, settings.judge_lane, answer)
+    ctx.say(f"{settings.judge_lane} marked {len(kept.marks)} criteria; kept as {folder / entropy.CHECK_FILE}")
+    return _entropy_check(ctx)
+
+
+@_problems
+def _entropy_verdict(ctx: Any) -> int:
+    consistent = ctx.args.consistent
+    folder, _text, _card, found, _gate = _measured(ctx)
+    if not _owner_present(ctx, "the owner's comparison of goal and brief"):
+        return EXIT_USAGE
+    entropy.record_confirm(ctx.config.state_dir, found, at=ctx.services.clock(), consistent=consistent, note=ctx.args.note)
+    if found.basis == "marks" and found.by:  # his verdict judges the lane that marked it, too
+        crewhooks.reviewer_checked(ctx.config, found.by, found.level != "high", consistent, "goal check", ctx.services.clock())
+    if consistent:
+        ctx.say(f"confirmed: the brief in {folder} agrees with the owner's request; the governor releases it")
+    else:
+        ctx.say(f"recorded as drifted: the brief in {folder} stays held until it is repaired or checked again")
+    return EXIT_OK
+
+
+@_problems
+def _entropy_calibrate(ctx: Any) -> int:
+    settings = entropy.load_settings(ctx.config)
+    book = feedback.load(ctx.config.state_dir)
+    reported = [item.task for item in book.reports if item.kind == "goal_drift" and item.status == "valid" and item.task]
+    found = entropy.samples(entropy.load_log(ctx.config.state_dir), reported)
+    fit = entropy.calibrate(found, settings)
+    by_source: dict[str, int] = {}
+    for item in found:
+        by_source[item.source] = by_source.get(item.source, 0) + 1
+    if ctx.args.json:
+        ctx.say(json.dumps({"threshold": fit.threshold, "basis": fit.basis, "labelled": fit.labelled, "drifted": fit.drifted,
+                            "false_alarms": fit.false_alarms, "misses": fit.misses, "reason": fit.reason,
+                            "labels_from": by_source, "default": settings.hold_at}, indent=2))
+        return EXIT_OK
+    ctx.say(f"hold threshold: {fit.threshold:.2f} ({fit.basis})")
+    ctx.say(f"  {fit.reason}")
+    if found:
+        ctx.say("  labels: " + ", ".join(f"{count} from {name}" for name, count in sorted(by_source.items())))
+    return EXIT_OK
+
+
+# -- the look against the owner's references (CREW.md section 6) -----------------------------------
+
+
+def _look_seal(ctx: Any, need_references: bool = True) -> tuple[ownerwords.Seal, lookcheck.ReferenceSet | None]:
+    """The seal the command is about: ``--seal``, else the latest one with references, else
+    (where references are not needed yet) the latest seal."""
+    seals, problems = ownerwords.load_seals(ctx.config.state_dir)
+    for problem in problems:
+        ctx.complain(f"trefoil: {problem}")
+    sealed = lookcheck.load_references(ctx.config.state_dir)
+    wanted = ctx.args.seal
+    if wanted:
+        chosen = [item for item in seals if item.id.startswith(wanted) or item.id.startswith("sha256:" + wanted)]
+        if len(chosen) != 1:
+            raise entropy.EntropyError("no such seal")
+    else:
+        chosen = [item for item in seals if item.id in sealed][-1:] or ([] if need_references else list(seals[-1:]))
+        if not chosen and not seals:
+            raise entropy.EntropyError("the owner has sealed no words yet (`trefoil seal`)")
+    if not chosen or (need_references and chosen[0].id not in sealed):
+        raise entropy.EntropyError("the owner sealed no references for these words (`trefoil entropy refs --add FILE ...`)")
+    return chosen[0], sealed.get(chosen[0].id)
+
+
+def _look_state(ctx: Any, references: lookcheck.ReferenceSet) -> tuple[lookcheck.LookState, lookcheck.LookGate]:
+    gate = crewhooks.look_gate(ctx.config)
+    state = gate.states.get(references.seal) or lookcheck.state_for(
+        references, entropy.load_log(ctx.config.state_dir).rows, gate.settings, gate.line)
+    return state, gate
+
+
+@_problems
+def _look_refs(ctx: Any) -> int:
+    args = ctx.args
+    changing = bool(args.add or args.clear)
+    seal, found = _look_seal(ctx, need_references=not changing)
+    if changing:
+        if args.add and args.clear:
+            raise entropy.EntropyError("--add and --clear do not go together")
+        if not _owner_present(ctx, "the owner's references"):
+            return EXIT_USAGE
+        found = lookcheck.seal_references(ctx.config.state_dir, ctx.config.root, seal.id, args.add, at=ctx.services.clock(),
+                                          note=args.note, keep=not (args.replace or args.clear))
+    checked = lookcheck.verify(ctx.config.root, found) if found is not None else []
+    if args.json:
+        ctx.say(json.dumps({"seal": seal.id, "references": found.id if found else "", "items": [
+            {"id": item.id, "path": item.path, "kind": item.kind, "bytes": item.bytes, "note": item.note, "state": state}
+            for item, state in checked]}, ensure_ascii=False, indent=2))
+    elif not checked:
+        ctx.say(f"{seal.id}: no references are sealed for these words")
+    else:
+        ctx.say(f"{seal.id}: {len(checked)} reference{'s' if len(checked) != 1 else ''} sealed ({found.id})")
+        for item, state in checked:
+            ctx.say(f"  {item.id} ({item.kind}, {state}): {item.path}" + (f" - {item.note}" if item.note else ""))
+    spoiled = [item.id for item, state in checked if state != "ok"]
+    if spoiled:
+        ctx.complain(f"trefoil: {', '.join(spoiled)} no longer what the owner sealed; no look is taken until he seals "
+                     f"them again (`trefoil entropy refs --add FILE ... --replace`)")
+    return EXIT_PROBLEMS if spoiled else EXIT_OK
+
+
+@_problems
+def _look_show(ctx: Any) -> int:
+    _seal, found = _look_seal(ctx)
+    state, gate = _look_state(ctx, found)
+    held = state.held and gate.settings.check == "hold"
+    if getattr(ctx.args, "json", False):
+        ctx.say(json.dumps({"level": state.level, "look": state.closeness, "best_before": state.best, "by": state.by,
+                            "off": list(state.off), "line": state.line, "owner": state.owner, "held": held, "due": state.due,
+                            "line_rests_on": gate.fit, "notes": list(state.notes)}, ensure_ascii=False, indent=2))
+        return EXIT_PROBLEMS if held else EXIT_OK
+    number = "not compared yet" if state.closeness is None else f"{state.closeness:.2f}"
+    ctx.say(f"look: {number} ({state.level}" + (f", by {state.by}" if state.by else "") + ")")
+    ctx.say(f"  held below {state.line:.2f}: " + (gate.fit or "the default"))
+    if state.best is not None:
+        ctx.say(f"  the best before: {state.best:.2f}")
+    if state.reason:
+        ctx.say(f"  {state.reason}")
+    for line in state.off:
+        ctx.say(f"  off: {line}")
+    for note in state.notes:
+        ctx.say(f"  note: {note}")
+    if state.due:
+        ctx.say(f"  {state.due} task{'s' if state.due != 1 else ''} finished under this request since anybody looked")
+    if state.owner:
+        ctx.say("the owner looked himself: " + ("it is what he wants; releases go on" if state.owner == "ok" else
+                                                "it is off; releases are held until a later look is back"))
+    elif held:
+        ctx.say("releases under this request are held until a later look is back above the line "
+                "(`trefoil entropy look-judge`) or the owner has looked himself (`trefoil entropy look-ok`)")
+    return EXIT_PROBLEMS if held else EXIT_OK
+
+
+def _look_material(ctx: Any, by: str = "") -> tuple[ownerwords.Seal, lookcheck.ReferenceSet, tuple[lookcheck.Shot, ...], str]:
+    seal, found = _look_seal(ctx)
+    settings = lookcheck.load_settings(ctx.config)
+    spoiled = [f"{item.id} ({item.path}) is {state}" for item, state in lookcheck.verify(ctx.config.root, found) if state != "ok"]
+    if spoiled:
+        raise entropy.EntropyError(f"{'; '.join(spoiled)}: not what the owner sealed any more, so no look is taken "
+                                   f"(`trefoil entropy refs`)")
+    shots = lookcheck.find_shots(ctx.config.root, settings)
+    if not shots:
+        raise entropy.EntropyError(f"there are no shots of the present work under {', '.join(settings.shots)} "
+                                   f"([entropy.look] shots; [entropy.look] capture can make them)")
+    return seal, found, shots, lookcheck.request_text(seal.text, found, shots, ctx.config.root, by)
+
+
+def _look_keep(ctx: Any, found: lookcheck.ReferenceSet, shots: tuple[lookcheck.Shot, ...], answer: str, by: str) -> int:
+    parsed = lookcheck.parse_answer(answer)
+    now = ctx.services.clock()
+    work_lane = ctx.args.lane or _look_state(ctx, found)[0].work_lane
+    row = lookcheck.record_look(ctx.config.state_dir, found, shots, parsed, at=now, by=by, work_lane=work_lane)
+    if row["counted"]:
+        crewhooks.look_recorded(ctx.config, row, now)
+        ctx.say(f"{by} scored the look {parsed.closeness:.2f} on {len(shots)} shot{'s' if len(shots) != 1 else ''}; recorded")
+    else:
+        ctx.complain(f"trefoil: recorded but not counted: {row['why_not']}")
+    return _look_show(ctx)
+
+
+@_problems
+def _look_request(ctx: Any) -> int:
+    _seal, _found, shots, request = _look_material(ctx)
+    target = ctx.config.root / lookcheck.REQUEST_FILE
+    _write_whole(target, request)
+    ctx.say(f"wrote {target} ({len(shots)} shots); another lane answers it, and "
+            f"`trefoil entropy look-answer FILE --by LANE` records the answer")
+    return EXIT_OK
+
+
+@_problems
+def _look_judge(ctx: Any) -> int:
+    settings = lookcheck.load_settings(ctx.config)
+    judge = lookcheck.judge_settings(ctx.config, settings)
+    if not judge.judge_command:
+        lookcheck.judge(judge, "")  # says what is missing
+    if not ctx.args.no_capture:
+        lookcheck.capture(ctx.config.root, settings)
+    _seal, found, shots, request = _look_material(ctx, judge.judge_lane)
+    return _look_keep(ctx, found, shots, lookcheck.judge(judge, request, cwd=ctx.config.root), judge.judge_lane)
+
+
+@_problems
+def _look_answer(ctx: Any) -> int:
+    _seal, found, shots, _request = _look_material(ctx)
+    try:
+        answer = sys.stdin.read() if ctx.args.file == "-" else Path(ctx.args.file).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise entropy.EntropyError(f"cannot read {ctx.args.file}: {exc}") from exc
+    return _look_keep(ctx, found, shots, answer, ctx.args.by)
+
+
+@_problems
+def _look_verdict(ctx: Any) -> int:
+    _seal, found = _look_seal(ctx)
+    state, _gate = _look_state(ctx, found)
+    if not _owner_present(ctx, "the owner's own look at the work"):
+        return EXIT_USAGE
+    now = ctx.services.clock()
+    lookcheck.record_verdict(ctx.config.state_dir, state, at=now, ok=ctx.args.ok, note=ctx.args.note)
+    if state.by and state.checked_level and not state.owner:  # his look judges the lane that looked before him, too
+        crewhooks.reviewer_checked(ctx.config, state.by, state.checked_level != "high", ctx.args.ok, "look check", now)
+    if ctx.args.ok:
+        ctx.say("recorded: the present look is what the owner wants; releases under this request go on, and it is the "
+                "baseline for later looks")
+    else:
+        ctx.say("recorded as off: releases under this request are held until a later look by another lane is back above the line")
     return EXIT_OK

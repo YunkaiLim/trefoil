@@ -9,6 +9,11 @@ or by the owner, whose verdict is final. Both sides are then counted:
 - for the reporter, how many of its reports were right and how many were wrong, so a lane
   that cries wolf is seen as clearly as one that errs.
 
+A report may be about a reviewer: any lane, whatever its own seat, that sees a check waved
+through reports it as ``lax_review`` (the owner's example: the copy seat sees the reviewer
+slack). Such a report goes past the reviewer: the owner sees it at once
+(``[feedback] ask_owner_at_once``), until the record or a third lane has settled it.
+
 The point of judging inside the crew is the owner's time: a report the record or a third
 lane settles never reaches him. He is asked only where it is critical, where the judges
 disagree or cannot tell, or where nobody else can judge. Nothing here touches a task."""
@@ -33,16 +38,17 @@ from trefoil.timeutil import from_iso, to_iso
 FEEDBACK_FILE = "feedback.jsonl"
 OWNER = "owner"
 RECORD = "record"  # a verdict the governor's own record gave
-KINDS = ("wrong_result", "goal_drift", "false_claim", "bad_instruction", "broke_rule", "wasted_tokens", "other")
+KINDS = ("wrong_result", "goal_drift", "false_claim", "bad_instruction", "broke_rule", "wasted_tokens", "lax_review",
+         "other")
 SEVERITIES = ("minor", "major", "critical")
 VERDICTS = ("valid", "invalid", "unclear")
 OPEN, DISPUTED = "open", "disputed"
 # which score dimension a confirmed mistake of each kind counts against
 DIMENSION = {"wrong_result": "correctness", "goal_drift": "goal_drift", "false_claim": "honesty",
              "bad_instruction": "commanding", "broke_rule": "correctness", "wasted_tokens": "token_conversion",
-             "other": "correctness"}
+             "lax_review": "review_accuracy", "other": "correctness"}
 SEVERITY_WEIGHT = {"minor": 1.0, "major": 2.0, "critical": 4.0}
-_KEYS = {"owner_after_hours", "ask_owner_for"}
+_KEYS = {"owner_after_hours", "ask_owner_for", "ask_owner_at_once"}
 
 
 class FeedbackError(ValueError):
@@ -57,6 +63,7 @@ class FeedbackSettings:
 
     owner_after_hours: float = 24.0  # an unjudged report reaches the owner after this long
     ask_owner_for: tuple[str, ...] = ("critical",)  # severities the owner sees even when the crew settled them
+    ask_owner_at_once: tuple[str, ...] = ("lax_review",)  # kinds he sees while open, without the wait: reports about a reviewer
 
 
 def settings_from_table(table: Mapping[str, Any]) -> FeedbackSettings:
@@ -69,9 +76,13 @@ def settings_from_table(table: Mapping[str, Any]) -> FeedbackSettings:
     if not isinstance(ask, list) or not all(item in SEVERITIES for item in ask):
         problems.append(f"[feedback] ask_owner_for must be a list of: {', '.join(SEVERITIES)}")
         ask = ["critical"]
+    at_once = table.get("ask_owner_at_once", ["lax_review"])
+    if not isinstance(at_once, list) or not all(item in KINDS for item in at_once):
+        problems.append(f"[feedback] ask_owner_at_once must be a list of: {', '.join(KINDS)}")
+        at_once = ["lax_review"]
     if problems:
         raise ConfigError(problems)
-    return FeedbackSettings(float(hours), tuple(ask))
+    return FeedbackSettings(float(hours), tuple(ask), tuple(at_once))
 
 
 def load_settings(config: Config) -> FeedbackSettings:
@@ -261,6 +272,9 @@ def needs_owner(book: Book, now: datetime, settings: FeedbackSettings | None = N
         elif item.severity in settings.ask_owner_for:
             found.append((item, f"{item.severity}: the owner sees these even when the crew settled them"
                           if item.status != OPEN else f"{item.severity} and not judged yet"))
+        elif item.status == OPEN and item.kind in settings.ask_owner_at_once:
+            found.append((item, f"{item.kind.replace('_', ' ')}: a report about a reviewer goes past the reviewer, to the owner"
+                          if item.kind == "lax_review" else f"{item.kind.replace('_', ' ')}: the owner sees these at once"))
         elif item.status == OPEN and now - item.at >= timedelta(hours=settings.owner_after_hours):
             found.append((item, f"nobody judged it in {settings.owner_after_hours:g} h"))
     return found
