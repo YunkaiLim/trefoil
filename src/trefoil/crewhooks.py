@@ -91,6 +91,14 @@ def _model(profile: Any, usage: tuple[int, str] | None = None) -> str:
     return usage[1] if usage else ""
 
 
+def _request_verdict_off(outcome: Any) -> str:
+    """Why the result does not meet the owner's request, for an ``off-request`` outcome only: a
+    ``partial`` one holds its dependents the same way, but it is no verdict on the request (D76)."""
+    if getattr(outcome, "failure_class", "") != "off-request":
+        return ""
+    return getattr(outcome, "off_request", "") or ""
+
+
 def _fresh(path: Path, task: Any) -> bool:
     started = getattr(task, "start", None)
     try:
@@ -124,7 +132,7 @@ def _score(config: Config, task: Any, profile: Any, outcome: Any, answer: str, n
             names.append(skill)
         for name in names:
             scoring.record(config.state_dir, dimension=name, value=0.0 if failed else 1.0, why=why, **common)
-    off = getattr(outcome, "off_request", "") or ""
+    off = _request_verdict_off(outcome)
     verdict = "partly" if "partly" in off else "not met" if off else \
         ownerwords.screen(getattr(profile, "brief", "") or "", card, answer).verdict
     if verdict in ("met", "partly", "not met"):
@@ -249,7 +257,7 @@ def _entropy(config: Config, task: Any, profile: Any, outcome: Any, answer: str,
     card = getattr(profile, "card", None) or {}
     fresh = folder is not None and _fresh(Path(folder) / entropy.CHECK_FILE, task)
     found = entropy.assess_task(brief, card, folder, lane, gate, check_text=None if fresh else "")
-    off = getattr(outcome, "off_request", "") or ""
+    off = _request_verdict_off(outcome)
     verdict = "not met" if off else ownerwords.screen(brief, card, answer).verdict
     label = "drifted" if verdict in ("partly", "not met") else "consistent" if verdict == "met" else ""
     task_id = str(getattr(task, "id", ""))

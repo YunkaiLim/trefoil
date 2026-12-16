@@ -15,7 +15,7 @@ from trefoil.seats import render, split_front_matter
 
 from test_owner_words import REQUEST, backdate, sealed
 from test_quota_requeue import CopyQueue
-from test_wiring import TIME_BOX, LoggingPueue, task_folder, wired, write_config
+from test_wiring import TIME_BOX, LoggingPueue, on_clock, task_folder, wired, write_config
 
 ANALYSIS = "## Analysis from gemini\nTwo retries cover the timeouts in the logs.\n\n" \
            "## Analysis from claude\nStep 1 the client, step 2 the message.\n\n"
@@ -59,6 +59,7 @@ def decline_setup(root, clock, routing_extra=""):
     gov.tick("run")
     clock.advance(minutes=5)
     (root / "work" / "scene" / "REPORT.md").write_text("DECLINED (fit): not for this lane.\n", encoding="utf-8")
+    on_clock(clock, root / "work" / "scene" / "REPORT.md")
     queue.finish(1)
     return gov, queue
 

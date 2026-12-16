@@ -10,7 +10,7 @@ from trefoil.governor import HOLD, RELEASE, governor_settings_from_table, load_g
 from test_cli_gov import CONFIG, Cli
 from test_cli_init import Run
 from test_owner_words import REQUEST, brief, sealed
-from test_wiring import TIME_BOX, LoggingPueue, task_folder, wired, write_config
+from test_wiring import TIME_BOX, LoggingPueue, on_clock, task_folder, wired, write_config
 
 ALL = frozenset({*ownerwords.UNTIL_SEALED, ownerwords.ENTROPY_CHECK})
 # the owner's words are not the first thing in this brief (handoff_order, D51)
@@ -121,6 +121,7 @@ def test_request_screen_notes_an_off_request_result_until_the_request_is_sealed(
     gov.tick("run")
     clock.advance(minutes=5)
     (root / "work" / "upload" / "REPORT.md").write_text("Request check: not met - one retry only.\n", encoding="utf-8")
+    on_clock(clock, root / "work" / "upload" / "REPORT.md")  # written inside the run's own window (D76)
     pueue.finish(1)
     result = gov.tick("run")
     [outcome] = result.outcomes

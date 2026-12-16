@@ -14,7 +14,8 @@
   handling stays on the release side: a run that ended out of quota holds its lane until
   the reset, a decline or punt is recorded for routing with a reroute suggestion, and an
   unknown failure that repeats writes a guard proposal. Nothing is restarted, paused or
-  killed (D35).
+  killed (D35). A run's files are read only inside its own time window, and retries that
+  share a task folder are linked (D76).
 
 ``compose_report`` builds the owner's report from the decision log, the external queue
 and the quota left, with the full power state, dated effort caps and lane holds.
@@ -33,7 +34,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from trefoil import confignotes, crewhooks, debt, diskwatch, entropy, failures, lookcheck, ownerwords, planner, preflight, research, routing
+from trefoil import (confignotes, crewhooks, debt, diskwatch, entropy, failures, lookcheck, ownerwords, pausewatch, planner,
+                     preflight, research, routing)
 from trefoil.cards import done_paths
 from trefoil.config import Config
 from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
@@ -51,6 +53,7 @@ from trefoil.governor import (
     Outcome,
     TaskProfile,
     external_quota_states,
+    find_folder,
     load_governor_settings,
     make_client,
 )
@@ -78,8 +81,11 @@ _FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.
 # Kinds that say something about the lane's work, so they count for routing. Quota,
 # cancellation, a busy lock, a network blip, a content filter and a stated blocker (the
 # brief lacks something) say nothing about it.
+# A partial result is not one either: it is never counted as delivered, nor against the lane (D76).
 ROUTED_KINDS = (failures.OK, "declined", "punted", "limit", "build-broken", "time-box", "unknown")
 NEEDS_LEAD_FILE = "NEEDS_LEAD.md"
+GOOD_ENDS = (failures.OK, "succeeded")  # how a later attempt that made an earlier one good is shown
+_COPY_SUFFIX = re.compile(r"(?:-rq|-rr\d*)$")  # Trefoil's own copies of a task: re-queue after quota, reroute
 _BLOCKED_LINE = re.compile(r"(?i)^\s*(?:\*\*)?blocked(?:\*\*)?\s*[:：(\-—]")
 _VERBATIM_LINE = re.compile(r"(?i)^\s*owner['’]s request, verbatim\s*:")
 _GOAL_HEADING = re.compile(r"(?im)^\s{0,3}##\s+goal\s*#*\s*$")
@@ -636,14 +642,19 @@ class FinishedTasks:
     - ``blocked``: the seat stopped at a stated blocker (an executor's preflight verdict
       ``blocked: ...``, or a ``NEEDS_LEAD.md`` that opens with ``blocked:``); it needs the
       commander and is not counted as a pass;
+    - ``partial``: a done marker among the answer files opens with one of ``[governor]
+      partial_markers``; never counted as delivered (nor recorded for routing), and tasks that
+      wait for it stay held like those of an ``off-request`` result (D49, D76);
     - ``unknown``: count it; when it repeats, ``failures.propose_guard`` writes a draft rule;
     - every other class: a note saying what to do. The governor never restarts a task.
 
     In shadow mode nothing is written: no routing outcome and no proposal count (only the
     decision log row the governor writes itself).
 
-    The final answer is read from ``[governor] answer_files`` in the task folder (files
-    older than the run are ignored) and the log from the queue's ``log`` command."""
+    The final answer is read from ``[governor] answer_files`` in the task folder, only from
+    files written inside the run's own window (``window``), and the log from the queue's
+    ``log`` command. ``[governor] exit_codes`` maps a wrapper's exit codes to kinds. Retries
+    of the same work in the same folder are named in the notes (``retry_notes``)."""
 
     def __init__(
         self,
@@ -659,6 +670,10 @@ class FinishedTasks:
         self.settings = settings or load_governor_settings(config)
         self.policy = policy if policy is not None else routing.load_policy(config)
         self.rules = rules
+        self.tasks: Callable[[], Sequence[ExternalTask]] = lambda: ()  # the queue as the last tick read it
+        self._folders: dict[tuple[int, str, str], str] = {}
+        self._classes: dict[tuple[int, str], str] = {}  # (task id, end) -> the class this handler gave the run
+        self._logged: dict[int, tuple[datetime, str]] | None = None  # outcome rows of the log, read once
 
     def classify(self, task: ExternalTask, profile: TaskProfile) -> tuple[failures.FailureClass | None, str, list[str]]:
         """``(class, final answer, notes)``; the class is ``None`` for a task that never ran
@@ -672,54 +687,128 @@ class FinishedTasks:
                 log_tail = self.client.log(task.id, self.settings.log_lines)
             except Exception as exc:  # the answer files may still tell
                 notes.append(f"cannot read the queue log of task {task.id}: {exc}")
-        answer = self.answer(task, profile)
+        window = self.window(task, profile)
+        parts = self.answer_parts(task, profile, window)
+        answer = "\n\n".join(text for _, text in parts)
         lane = self.config.lane(profile.lane) if profile.lane else None
         failure = failures.classify(_exit(task), log_tail, answer,
-                                    quota_patterns=lane.exhaustion_patterns if lane is not None else ())
+                                    quota_patterns=lane.exhaustion_patterns if lane is not None else (),
+                                    exit_codes=self.settings.reading.exit_codes)
         stated = routing.parse_decline(answer)  # the decline protocol line of seats/DECLINE.md
         if stated is not None and failure.kind in (failures.OK, "unknown", "declined", "punted", "limit"):
             failure = failures.FailureClass(
                 "declined", f"DECLINED ({stated.decline_class or 'no class'}): {stated.reason}"[:240])
         elif failure.kind in (failures.OK, "unknown"):
-            blocker = self.blocker(task, profile)
-            if blocker:
+            blocker = self.blocker(task, profile, window)
+            partial = "" if blocker else self.partial(parts)
+            if blocker:  # a stated blocker keeps its meaning, also when the done marker says partial
                 failure = failures.FailureClass("blocked", blocker[:240])
+            elif partial:
+                failure = failures.FailureClass("partial", partial[:240])
+        notes.extend(self.retry_notes(task, profile, failure.kind))
         return failure, answer, notes
 
-    def blocker(self, task: ExternalTask, profile: TaskProfile) -> str:
+    def window(self, task: ExternalTask, profile: TaskProfile) -> tuple[float | None, float | None]:
+        """``(earliest, latest)`` modification time, in POSIX seconds, at which a file in the
+        task folder counts for this run (``None``: no bound). It is the run's start minus
+        ``[governor] answer_grace_seconds`` to its end plus the same, cut at the end of an
+        earlier run and at the start of a later run of the same folder: a retry works in the
+        folder of the run it retries, and its files are never that run's (D76)."""
+        grace = self.settings.reading.grace_seconds
+        low = task.start.timestamp() - grace if task.start is not None else None
+        high = task.end.timestamp() + grace if task.end is not None else None
+        for other in self.same_folder(task, profile):
+            if task.start is not None and other.end is not None and other.end <= task.start:
+                low = other.end.timestamp() if low is None else max(low, other.end.timestamp())
+            if task.end is not None and other.start is not None and other.start >= task.end:
+                high = other.start.timestamp() if high is None else min(high, other.start.timestamp())
+        return low, high
+
+    def blocker(self, task: ExternalTask, profile: TaskProfile,
+                window: tuple[float | None, float | None] | None = None) -> str:
         """The blocker the seat stated in this run, else ``""``: an executor's preflight verdict
-        ``blocked: ...``, or a ``NEEDS_LEAD.md`` written in this run whose first line says
-        ``blocked``. Files older than the run are ignored."""
+        ``blocked: ...``, or a ``NEEDS_LEAD.md`` whose first line says ``blocked``. Only files
+        written inside the run's window count (``window``)."""
         if profile.folder is None:
             return ""
-        if profile.seat == "executor":
-            gate = preflight.check_folder(profile.seat, profile.folder, started_at=task.start)
+        window = window or self.window(task, profile)
+        if profile.seat == "executor" and _written_in(profile.folder / preflight.PREFLIGHT_FILE, window):
+            gate = preflight.check_folder(profile.seat, profile.folder)  # the window was checked just now
             if gate.held:
                 return gate.detail
         path = profile.folder / NEEDS_LEAD_FILE
-        try:
-            if task.start is not None and path.stat().st_mtime < task.start.timestamp():
-                return ""
-        except OSError:
+        if not _written_in(path, window):
             return ""
         first = next((line.strip() for line in (_read(path) or "").splitlines() if line.strip()), "")
         return f"{NEEDS_LEAD_FILE}: {first}" if _BLOCKED_LINE.match(first) else ""
 
-    def answer(self, task: ExternalTask, profile: TaskProfile) -> str:
+    def answer_parts(self, task: ExternalTask, profile: TaskProfile,
+                     window: tuple[float | None, float | None] | None = None) -> list[tuple[str, str]]:
+        """``(file name, text)`` of each of ``[governor] answer_files`` written inside the run's
+        window; a file from an earlier or a later run of the same folder is not this run's."""
         if profile.folder is None:
-            return ""
+            return []
+        window = window or self.window(task, profile)
         parts = []
         for name in self.settings.answer_files:
             path = profile.folder / name
-            try:
-                if task.start is not None and path.stat().st_mtime < task.start.timestamp():
-                    continue  # left over from an earlier run
-            except OSError:
+            if not _written_in(path, window):
                 continue
             text = _read(path)
-            if text:
-                parts.append(text.strip())
-        return "\n\n".join(parts)
+            if text and text.strip():
+                parts.append((name, text.strip()))
+        return parts
+
+    def answer(self, task: ExternalTask, profile: TaskProfile) -> str:
+        return "\n\n".join(text for _, text in self.answer_parts(task, profile))
+
+    def partial(self, parts: Sequence[tuple[str, str]]) -> str:
+        """``"FILE: first line"`` when a done marker among the answer files opens with one of
+        ``[governor] partial_markers``, else ``""``. ``NEEDS_LEAD.md`` is the blocker file, not a
+        done marker: its ``blocked:`` line means ``blocked`` (``blocker``)."""
+        for name, text in parts:
+            if Path(name).name == NEEDS_LEAD_FILE:
+                continue
+            line = failures.partial_marker(text, self.settings.reading.partial_markers)
+            if line:
+                return f"{name}: {line}"
+        return ""
+
+    def same_folder(self, task: ExternalTask, profile: TaskProfile) -> list[ExternalTask]:
+        """The other tasks of the queue (as the last tick read it) that work in this task's folder."""
+        key = folder_key(profile.folder)
+        if not key:
+            return []
+        return [other for other in self.tasks() if other.id != task.id and self.folder_of(other) == key]
+
+    def folder_of(self, task: ExternalTask) -> str:
+        cached = (task.id, task.original_command or task.command, task.path)
+        if cached not in self._folders:
+            if len(self._folders) > 20000:
+                self._folders.clear()
+            self._folders[cached] = folder_key(find_folder(task, self.settings.folder_pattern))
+        return self._folders[cached]
+
+    def attempts(self, task: ExternalTask, profile: TaskProfile) -> tuple[list[ExternalTask], list[ExternalTask]]:
+        """The earlier and the later attempts of the same work: tasks of the same folder with
+        the same label (Trefoil's ``-rq`` and ``-rr`` copy suffixes left out), by task id."""
+        same = sorted((other for other in self.same_folder(task, profile) if same_work(task, other)),
+                      key=lambda other: other.id)
+        return [other for other in same if other.id < task.id], [other for other in same if other.id > task.id]
+
+    def retry_notes(self, task: ExternalTask, profile: TaskProfile, kind: str) -> list[str]:
+        before, after = self.attempts(task, profile)
+        return retry_notes(kind, before, after, self.kind_of) if before or after else []
+
+    def kind_of(self, task: ExternalTask) -> str:
+        """What became of another attempt: the class this handler gave it, else the newest
+        outcome row of the decision log written after it ended, else the queue's word."""
+        known = self._classes.get((task.id, _stamp(task.end)))
+        if known:
+            return known
+        if self._logged is None:
+            self._logged = logged_classes(read_decision_log(self.config.state_dir / LOG_FILE))
+        return attempt_kind(task, self._logged)
 
     def __call__(self, task: ExternalTask, profile: TaskProfile, mode: str, now: datetime) -> Outcome:
         failure, answer, notes = self.classify(task, profile)
@@ -731,6 +820,8 @@ class FinishedTasks:
         outcome = Outcome(task.id, FINISHED if failure.kind == failures.OK else FAILED, lane, failure.kind,
                           handling.action, failure.evidence)
         passed = failure.kind == failures.OK
+        if failure.kind == "partial":  # its dependents wait as for an off-request result (D49, D76)
+            outcome = replace(outcome, off_request=f"the run says it is only partly done ({failure.evidence})"[:240])
         if passed:
             off = self.screen(task, profile, answer, notes)
             if off:
@@ -786,6 +877,9 @@ class FinishedTasks:
             notes.append(_NEXT_STEP.get(kind, handling.note))
         if not shadow:  # the v1.2 records: versions, channel, scores, feedback, entropy (CREW.md)
             notes.extend(crewhooks.finished(self.config, task, profile, outcome, answer, now))
+        if len(self._classes) > 20000:
+            self._classes.clear()  # the decision log still has them
+        self._classes[(task.id, _stamp(task.end))] = outcome.failure_class
         return replace(outcome, notes=tuple(notes))
 
     def screen(self, task: ExternalTask, profile: TaskProfile, answer: str, notes: list[str]) -> str:
@@ -802,11 +896,8 @@ class FinishedTasks:
         review = ""
         if profile.folder is not None:
             path = profile.folder / ownerwords.REQUEST_CHECK_FILE
-            try:
-                if task.start is None or path.stat().st_mtime >= task.start.timestamp():
-                    review = _read(path) or ""
-            except OSError:
-                review = ""
+            if _written_in(path, self.window(task, profile)):  # a later retry's review is not this run's
+                review = _read(path) or ""
         found = ownerwords.screen(profile.brief, profile.card, answer, review)
         if found.verdict == "n/a":
             return ""
@@ -899,7 +990,92 @@ _NEXT_STEP = {
     "limit": "the lane reported a technical limit with evidence: check it before the task runs again; routing does not "
              "ask this lane again for the same card",
     "blocked": "the seat stopped at a stated blocker: the commander answers with a new brief version or a written decision",
+    "partial": "the run says it is only partly done: it is not counted as delivered, and tasks that wait for it stay "
+               "held until a reviewer's REQUEST_CHECK.md says \"Request check: met\"; finish the rest in a new run",
 }
+
+
+# -- retries that share a task folder (D76) -----------------------------------------------------
+
+
+def folder_key(folder: Path | None) -> str:
+    """A task folder in a form two tasks can be compared by (absolute, case as the system folds it)."""
+    return os.path.normcase(os.path.abspath(str(folder))) if folder is not None else ""
+
+
+def same_work(first: ExternalTask, second: ExternalTask) -> bool:
+    """Two tasks of one folder are attempts of the same work when their labels match, Trefoil's
+    copy suffixes (``-rq``, ``-rr``, ``-rr2``) left out; a re-queue copy of an unlabelled task
+    is labelled with that task's id."""
+    one, two = _label_base(first.label), _label_base(second.label)
+    return one == two or (not first.label and two == str(first.id)) or (not second.label and one == str(second.id))
+
+
+def _label_base(label: str | None) -> str:
+    text = (label or "").strip()
+    while _COPY_SUFFIX.search(text):
+        text = _COPY_SUFFIX.sub("", text)
+    return text
+
+
+def logged_classes(rows: Iterable[Mapping[str, Any]]) -> dict[int, tuple[datetime, str]]:
+    """Task id -> ``(at, class)`` of the newest ``outcome`` row with a class, whichever mode wrote it."""
+    found: dict[int, tuple[datetime, str]] = {}
+    for row in rows:
+        task, kind = row.get("task"), row.get("class")
+        if row.get("event") != "outcome" or not isinstance(task, int) or isinstance(task, bool) or not kind:
+            continue
+        try:
+            at = from_iso(str(row.get("at") or ""))
+        except ValueError:
+            continue
+        if task not in found or at >= found[task][0]:
+            found[task] = (at, str(kind))
+    return found
+
+
+def attempt_kind(task: ExternalTask, logged: Mapping[int, tuple[datetime, str]]) -> str:
+    """The class of a finished attempt as the decision log has it (a row written after the run
+    ended, so a reused id is not mistaken), else the queue's word: ``succeeded``, ``exit 20``,
+    ``running``, ``queued``."""
+    if task.status != DONE:
+        return task.status.lower()
+    row = logged.get(task.id)
+    if row is not None and (task.end is None or row[0] >= task.end):
+        return row[1]
+    if task.succeeded:
+        return "succeeded"
+    if task.exit_code is not None:
+        return f"exit {task.exit_code}"
+    return (task.result or "done").lower()
+
+
+def retry_notes(kind: str, before: Sequence[ExternalTask], after: Sequence[ExternalTask],
+                kind_of: Callable[[ExternalTask], str], *, superseded: bool = True) -> list[str]:
+    """``retry of task 13 (quota)`` and ``retried as task 14 (ok)``; with ``superseded``, a run
+    that did not end ``ok`` and that a later attempt made good is said to be superseded."""
+    notes = []
+    if before:
+        notes.append(f"retry of {_attempt_list(before, kind_of)}")
+    if after:
+        line = f"retried as {_attempt_list(after, kind_of)}"
+        good = superseded_by(kind, after, kind_of)
+        if superseded and good is not None:
+            line += f"; superseded: task {good.id} made it good"
+        notes.append(line)
+    return notes
+
+
+def superseded_by(kind: str, after: Sequence[ExternalTask], kind_of: Callable[[ExternalTask], str]) -> ExternalTask | None:
+    """The first later attempt that ended well, for a run that did not."""
+    if kind in GOOD_ENDS:
+        return None
+    return next((other for other in after if kind_of(other) in GOOD_ENDS), None)
+
+
+def _attempt_list(tasks: Sequence[ExternalTask], kind_of: Callable[[ExternalTask], str]) -> str:
+    items = [f"task {task.id} ({kind_of(task)})" for task in tasks]
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
 def quota_hold_until(config: Config, lane_name: str, now: datetime, reset_hint: str = "") -> datetime:
@@ -950,6 +1126,7 @@ def build_governor(
             return None
         return f"lane {lane} is out of quota until {until:%Y-%m-%d %H:%M} UTC"
 
+    finished = FinishedTasks(config, client, settings, policy=policy, rules=rules)
     governor = Governor.from_config(
         config,
         client=client,
@@ -958,12 +1135,13 @@ def build_governor(
         guard_eval=guard_evaluator(config, guard_set, rules, settings, policy),
         settings=settings,
         holds=holds,
-        outcome_hook=FinishedTasks(config, client, settings, policy=policy, rules=rules),
+        outcome_hook=finished,
         hold_lane=queue.hold_lane,
         hold_deadlines=lambda: queue.holds() if config.db_path.exists() else {},
         record=record,
         model_for=model_describer(config, rules),
     )
+    finished.tasks = lambda: governor.tasks  # retries of the same folder, for the window and the links (D76)
     governor.effort_tier = effort_chooser(config, rules, planner_settings, power,
                                           lambda: governor.quota_states(), clock)
     governor.order = plan_order(config, rules, planner_settings, power, lambda: governor.quota_states())
@@ -997,22 +1175,93 @@ def read_decision_log(path: Path, limit: int = LOG_READ_LIMIT) -> list[dict[str,
     return rows
 
 
-def task_summaries(tasks: Iterable[ExternalTask], settings: GovernorSettings) -> list[TaskSummary]:
+def task_summaries(tasks: Iterable[ExternalTask], settings: GovernorSettings,
+                   logged: Mapping[int, tuple[datetime, str]] | None = None) -> list[TaskSummary]:
     """The governed tasks of the external queue as the report sees them: running, paused,
-    queued, stashed, done or failed (a locked task counts as held)."""
+    queued, stashed, done or failed (a locked task counts as held). With ``logged`` (the
+    newest outcome class per task, ``logged_classes``) a finished task is shown as the
+    governor classified it: a clean exit whose result is ``partial``, ``off-request``,
+    ``declined`` or ``blocked`` is failed, with that class."""
     states = {RUNNING: "running", QUEUED: "queued", STASHED: "stashed", PAUSED: "paused"}
     result = []
     for task in tasks:
         lane = settings.groups.get(task.group)
         if not lane:
             continue
+        failure_class = None
         if task.status == DONE:
             state = "done" if task.succeeded else "failed"
+            kind = attempt_kind(task, logged) if logged else ""
+            if kind in failures.KINDS or kind == "off-request":
+                state, failure_class = "failed", kind
         else:
             state = states.get(task.status, "held")
         result.append(TaskSummary(id=str(task.id), lane=lane, state=state, label=task.label or "",
-                                  started_at=task.start, finished_at=task.end if task.status == DONE else None))
+                                  started_at=task.start, finished_at=task.end if task.status == DONE else None,
+                                  failure_class=failure_class))
     return result
+
+
+def retry_links(tasks: Sequence[ExternalTask], settings: GovernorSettings,
+                logged: Mapping[int, tuple[datetime, str]]) -> tuple[dict[str, str], dict[str, str]]:
+    """For the report: ``(task id -> how it links to the other attempts of the same work,
+    task id -> the later attempt that made a failed one good)``, over the governed tasks
+    still in the queue that share a task folder and a label (D76)."""
+    by_folder: dict[str, list[ExternalTask]] = {}
+    for task in tasks:
+        if settings.groups.get(task.group):
+            key = folder_key(find_folder(task, settings.folder_pattern))
+            if key:
+                by_folder.setdefault(key, []).append(task)
+
+    def kind_of(task: ExternalTask) -> str:
+        return attempt_kind(task, logged)
+
+    links: dict[str, str] = {}
+    superseded: dict[str, str] = {}
+    for group in by_folder.values():
+        for task in group:
+            same = sorted((other for other in group if other.id != task.id and same_work(task, other)),
+                          key=lambda other: other.id)
+            if not same:
+                continue
+            before = [other for other in same if other.id < task.id]
+            after = [other for other in same if other.id > task.id]
+            kind = kind_of(task)
+            links[str(task.id)] = "; ".join(retry_notes(kind, before, after, kind_of, superseded=False))
+            good = superseded_by(kind, after, kind_of) if task.status == DONE else None
+            if good is not None:
+                superseded[str(task.id)] = f"task {good.id} ({kind_of(good)})"
+    return links, superseded
+
+
+def paused_runs(rows: Sequence[Mapping[str, Any]], tasks: Sequence[ExternalTask], settings: GovernorSettings,
+                now: datetime, since: datetime | None = None) -> list[dict[str, Any]]:
+    """The pauses on record (``event: paused`` / ``resumed``) that reach into the report's
+    window, each with the answer files its run wrote while it was paused: what they say may
+    no longer hold. Reads file times only."""
+    by_run: dict[tuple[int, str], list[pausewatch.Pause]] = {}
+    for pause in pausewatch.episodes(rows):
+        by_run.setdefault(pause.key, []).append(pause)
+    live = {(task.id, _stamp(task.start)): task for task in tasks}
+    found = []
+    for key, pauses in by_run.items():
+        task = live.get(key)
+        folder = find_folder(task, settings.folder_pattern) if task is not None else None
+        end = task.end if task is not None and task.status == DONE else None
+        if task is not None and task.status == DONE and pauses[-1].resumed_at is None:
+            pauses[-1] = replace(pauses[-1], resumed_at=max(end or now, pauses[-1].paused_at), seen=task.describe())
+        stale = pausewatch.stale_files(pauses, folder, settings.answer_files, end=end, now=now)
+        for pause in pauses:
+            if since is not None and (pause.resumed_at or now) < since:
+                continue
+            files = [item for item in stale if item.pause is pause]
+            found.append({**pause.to_dict(), "notes": [pause.describe(now)], "open": pause.resumed_at is None,
+                          "stale": [item.to_dict() for item in files],
+                          "line": f"{pause.task} [{pause.lane or '?'}]" + (f" {pause.label}" if pause.label else "")
+                                  + f": {pause.describe(now)}" + "".join(f"; {item.describe()}" for item in files)})
+    found.sort(key=lambda item: (item["paused_at"], item["task"]))
+    return found
 
 
 def compose_report(
@@ -1037,7 +1286,11 @@ def compose_report(
     """``report.build_report`` over the governor's records, plus a "Disk" section (free space
     per drive in ``drives``, and the task folders that grew, from the ``event: disk`` rows)
     and a "Modes" section: full power, dated effort caps with their end, and lane holds.
-    Pure apart from reading the full power state. ``debt_items`` (``None``: the debt list is
+    Finished tasks are shown with the class the governor gave them, retries of the same work
+    are linked and a failure a later attempt made good is listed as superseded; a "Paused
+    runs" section lists the pauses on record, with the answer files written while paused (D76).
+    Pure apart from reading the full power state and, for a paused run, the times of its
+    answer files. ``debt_items`` (``None``: the debt list is
     off) and ``pull_requests`` add an "Unreviewed" section: finished work nobody accepted
     (``trefoil.debt``)."""
     settings = settings or load_governor_settings(config)
@@ -1049,8 +1302,11 @@ def compose_report(
     waiting = [planner.PlanJob(id=str(task.id), lane=settings.groups[task.group]) for task in tasks
                if settings.groups.get(task.group) and task.status not in (RUNNING, DONE, PAUSED)]
     suggestions = planner.suggestions(quota, waiting, now, planner_settings)
-    base = build_report(rows, task_summaries(tasks, settings), quota, suggestions, now, since=since,
-                        settings=report_settings, config=config, lanes=sorted(set(settings.groups.values())) or None)
+    logged = logged_classes(rows)
+    links, superseded = retry_links(tasks, settings, logged)
+    base = build_report(rows, task_summaries(tasks, settings, logged), quota, suggestions, now, since=since,
+                        settings=report_settings, config=config, lanes=sorted(set(settings.groups.values())) or None,
+                        retries=links, superseded=superseded)
     modes: list[str] = []
     state = power.status(now) if power is not None else None
     modes.append(state.describe() if state is not None else "full power is off")
@@ -1066,6 +1322,10 @@ def compose_report(
     growers = diskwatch.growth(diskwatch.samples_from_rows(rows), running, now,
                                diskwatch.window_minutes(settings.disk.sample_minutes))
     lines = [base.markdown.rstrip("\n")]
+    paused = paused_runs(rows, tasks, settings, now, since)
+    if paused:
+        lines += ["", f"## Paused runs ({len(paused)})", "",
+                  *_capped_lines([f"- {item['line']}" for item in paused], report_settings.list_limit)]
     if debt_items is not None:
         lines += ["", *debt.render(debt_items, pull_requests, debt_notes, report_settings.list_limit)]
     disk_lines = diskwatch.render(drives, growers, settings.disk.warn_gb_per_hour)
@@ -1080,12 +1340,19 @@ def compose_report(
         data["unreviewed"] = {"tasks": [item.to_dict() for item in debt_items],
                               "pull_requests": [pull.to_dict() for pull in pull_requests], "notes": list(debt_notes)}
     data["disk"] = {"drives": [drive.to_dict() for drive in drives], "growers": [item.to_dict() for item in growers]}
+    data["paused"] = paused
     data["notes"] = list(data.get("notes", [])) + extra
     data["config_notes"] = list(confignotes.newest(rows))  # what the config last loaded had to say (D48); JSON only
     return Report("\n".join(lines) + "\n", MappingProxyType(data))
 
 
 # -- small helpers -------------------------------------------------------------------------------
+
+
+def _capped_lines(lines: list[str], limit: int) -> list[str]:
+    if not limit or len(lines) <= limit:
+        return lines
+    return lines[:limit] + [f"- and {len(lines) - limit} more (every one is in the JSON report)"]
 
 
 def _shown(config: Config, folder: Path | None) -> str:
@@ -1106,6 +1373,16 @@ def _absolute(path: Path) -> str:
 
 def _stamp(moment: datetime | None) -> str:
     return to_iso(moment) if moment is not None else ""
+
+
+def _written_in(path: Path, window: tuple[float | None, float | None]) -> bool:
+    """The file exists and was last written inside ``window`` (POSIX seconds; ``None``: no bound)."""
+    try:
+        written = path.stat().st_mtime
+    except OSError:
+        return False
+    low, high = window
+    return (low is None or written >= low) and (high is None or written <= high)
 
 
 def _read(path: Path) -> str | None:
