@@ -1,4 +1,4 @@
-# The crew records: storage, channel, scores, feedback, entropy
+# The crew records: storage, channel, scores, feedback, entropy, the look
 
 Design for the owner's v1.2 requirements ([REQUIREMENTS.md](REQUIREMENTS.md), "v1.2 owner requirements"). The owner's words are quoted there; this page says how each one is built. Everything here keeps to the rules of governor mode: Trefoil never stops, pauses or kills a process it did not start, reads no vendor token, and sends nothing anywhere.
 
@@ -153,7 +153,7 @@ commander = "commanding"
 
 **What the owner asked.** When a model makes a serious mistake in its own work, other models can report it on their own, and it is recorded; valid and wrong judgments are both quantified; this helps correction and cuts the questions to the owner that are not needed to move on.
 
-**Reports.** `.trefoil/feedback.jsonl`. A report names the `reporter`, the `subject` (the lane whose work it is), a `kind` (`wrong_result`, `goal_drift`, `false_claim`, `bad_instruction`, `broke_rule`, `wasted_tokens`, `other`), a `severity` (`minor`, `major`, `critical`), the `claim`, and optionally the `task`, the `evidence` (where to look) and the `correction` (what to do instead). A lane does not report itself.
+**Reports.** `.trefoil/feedback.jsonl`. A report names the `reporter`, the `subject` (the lane whose work it is), a `kind` (`wrong_result`, `goal_drift`, `false_claim`, `bad_instruction`, `broke_rule`, `wasted_tokens`, `lax_review`, `other`), a `severity` (`minor`, `major`, `critical`), the `claim`, and optionally the `task`, the `evidence` (where to look) and the `correction` (what to do instead). A lane does not report itself.
 
 **Verdicts.** A report is a claim until it is judged `valid`, `invalid` or `unclear`:
 
@@ -165,6 +165,8 @@ The owner's newest verdict wins, then the record's, then the lanes' when they ag
 
 **When the owner is asked** (`trefoil feedback inbox`): the report is disputed; the judge could not tell; its severity is in `ask_owner_for` (`critical` by default); or nobody judged it within `owner_after_hours` (24). Everything else is settled inside the crew, and `feedback stats` counts how many were ("settled without the owner").
 
+**A reviewer who slacks** (the owner's addition of 2026-12-16: the copy seat sees the reviewer slack and reports it over the reviewer's head). Kind `lax_review`: the subject is the lane that reviewed, the claim is what it let through without checking. Any lane can file it; the reviewer cannot judge a report about itself, like any subject. Such a report is in the owner's inbox at once, while it is open, without the 24-hour wait (`ask_owner_at_once`), and leaves it when the record or a third lane has settled it. A valid one counts against the reviewer's `review_accuracy`. The owner's own verdicts judge reviewers as well, with no report needed: when he says `drifted` about a brief another lane's marks had passed, or `look-off` about a build a lane had scored as fine, that lane loses `review_accuracy`; when he agrees with the reviewer, it gains.
+
 **The numbers** (`trefoil feedback stats`): per reporter, reports judged right and wrong, with a reliability figure (the lower end of the 90% Wilson interval, so two right out of two is not yet certain); per subject, confirmed mistakes by kind, and reports about it that were cleared; per judging lane, verdicts later upheld or overturned by the owner or the record. Settled reports feed the scores: a confirmed mistake counts against the subject on the dimension of its kind, weighted by severity; the reporter's `review_accuracy` gains from a right report and loses from a wrong one. A cleared report costs its subject nothing.
 
 **Correction.** `trefoil feedback digest LANE` prints that lane's confirmed mistakes with their corrections, newest first: the lines to put into its next brief.
@@ -175,6 +177,7 @@ The owner's newest verdict wins, then the record's, then the lanes' when they ag
 [feedback]
 owner_after_hours = 24
 ask_owner_for = ["critical"]
+ask_owner_at_once = ["lax_review"]   # kinds he sees while they are open
 ```
 
 **Not built.** The governor does not hold or stop a task because of a report (a report never touches a task); digests are not inserted into briefs automatically; no report is filed automatically from a board check.
@@ -227,3 +230,59 @@ timeout_seconds = 600
 ```
 
 **Not built.** The governor does not start a goal check by itself (P29); a running task is never stopped or paused for entropy, only the next release waits; meaning is not compared by an embedding model (P30); the seat templates do not yet ask for the scope line.
+
+## 6. The look: the work against the owner's references
+
+**What the owner asked.** As soon as the work has moved away from what he first had in mind, he is pulled back. His example: he asks for a AAA-level game, and while the AI works it becomes the style of a cheap browser game; a person has to step in. He accepted the proposal to seal reference pictures or clips with his words, take pictures of the present build at each checkpoint, have a different model score how close they are, and pull him back early with what looks off (REQUIREMENTS, the addition of 2026-12-16).
+
+**Why section 5 does not see it.** Every written criterion can still read `met` (there is combat, there is a map, there is a story). What drifted is the look, and the look is only seen by looking.
+
+**References.** `trefoil entropy refs --add FILE ...` seals pictures (`.png`, `.jpg`, `.webp`, `.gif`, `.bmp`) or clips (`.mp4`, `.webm`, `.mov`, `.mkv`) for the newest sealed words, or for `--seal ID`. Taken only at an interactive terminal, since they are the owner's. A sealed reference is its path and the SHA-256 of its content in `.trefoil/references.jsonl`, tied to the seal of his words; the set has its own fingerprint. The file itself stays where it is (P31). A file that changed or is gone is no longer his reference: `trefoil entropy refs` says so and no look is taken until he seals again (`--replace`). `--clear` removes the references of a request; a request without references has no look check. At most 20 per request.
+
+**Shots.** The present state of the work, as pictures or clips: the newest `max_shots` files under `[entropy.look] shots` (globs from the project root, `shots/*` by default). `capture` is an optional command of the owner's that makes them (it starts the build and takes screenshots, for example); Trefoil starts it in the project root and waits for it, and only when `trefoil entropy look-judge` is run.
+
+**A look check.** Another lane is shown his words, the references and the shots, and answers with one number and a list:
+
+```
+Look: 0.35
+Off: flat lighting, no shadows, where the references have volumetric light
+Off: interface built from stock buttons and gradients
+```
+
+0 is nothing like the references, 1 is the same level and style (`35%` and `7/10` are read too). `trefoil entropy look-judge` captures, runs the command under `[entropy.look]` (or the one under `[entropy.judge]`) with the request on standard input and the project root as working directory, and records the answer; the model behind that command has to be one that can open pictures. `trefoil entropy look-request` writes `LOOK_CHECK_REQUEST.md` for a lane that answers by hand, and `trefoil entropy look-answer FILE --by LANE` records its answer. A look is a row in `.trefoil/entropy.jsonl` with the fingerprints of the references and of the shots, who looked and whose work was on the screen. A look without a name, or by the lane whose work it is, is kept and not counted.
+
+**Levels and the hold.** `trefoil entropy look` shows where a request stands; exit code 1 when its releases are held.
+
+- `high`: the latest counted look is under the line (`hold_below`, 0.5), or it fell by `drop` (0.25) from the best look this request had, wherever it ended. A slow slide from 0.9 to 0.6 is the owner's example and is caught by the fall, not by the line.
+- `watch`: under `watch_below` (0.7), or fallen by half of `drop`.
+- `ok`, `unmeasured` (references sealed, nobody has looked yet).
+
+With `check = "hold"` the governor holds **every** new release whose brief carries that request while the look is `high`; the reason names the number, who looked and what looks off. A look belongs to the request, not to one task: when the game looks wrong, more tasks under the same request make it worse. The governor reads only the log at each tick; it opens no picture and starts nothing. Running work is never stopped or paused (D35).
+
+The hold lifts when a later counted look is back above the line, or when the owner has looked himself: `trefoil entropy look-ok` (at an interactive terminal). After his ok the look he accepted is the baseline: he is asked again only if it falls further. `trefoil entropy look-off` records the opposite and holds until a later look by another lane is back above the line. The phone page lists requests whose look is off.
+
+**When a look is due.** The governor counts the tasks finished under the request since anybody looked; from `due_after` (3) it warns on each release that a look is due. It does not run the look itself (P31).
+
+**The line is fitted.** It starts at `hold_below` and is then fitted to the owner's own `look-ok` and `look-off` verdicts on builds that had been scored, with the same rule and costs as the words threshold in section 5 (`min_labels`, `ask_cost`, `miss_cost`), kept between 0.2 and 0.8.
+
+**Scores.** A counted look is `goal_drift` evidence for the lane whose work was on the screen. The owner's verdict on a scored build judges the lane that looked (section 4).
+
+**Settings.**
+
+```toml
+[entropy.look]
+check = "hold"            # hold | note | off
+shots = ["shots/*"]       # where the pictures of the present work are, from the project root
+max_shots = 6
+hold_below = 0.5
+watch_below = 0.7
+drop = 0.25
+due_after = 3
+lane = "gemini"           # who looks; falls back to [entropy.judge]
+command = ["gemini", "-p"]
+timeout_seconds = 600
+capture = []              # optional: the owner's command that makes the shots
+capture_timeout_seconds = 300
+```
+
+**Not built.** Trefoil takes no screenshot and compares no pixels itself: the capture command and the model that looks are the owner's. It does not check that the looking lane is from another vendor than the working lane, only that it is another lane. The governor does not start a look at a checkpoint by itself, and references are not copied into the state folder (both P31). Clips are passed as files; whether the looking model can open them is not checked.

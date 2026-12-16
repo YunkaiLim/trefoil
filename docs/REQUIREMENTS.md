@@ -137,6 +137,23 @@ The reading:
 4. **A feedback mechanism.** When a model makes a serious mistake inside its own work, the other models can report it on their own initiative. Reports are recorded, and Trefoil counts which reports proved to be valid judgments and which proved wrong. The record helps correct the work and lets it move on with fewer unnecessary questions to the owner.
 5. **An entropy number.** When the task goal and the requirements drift apart or disagree, the owner's requirement has been compressed to almost nothing inside the context. The number measures how much of his first instruction was weakened while the task ran. When it is too high, work goes on only after the owner has been brought back in through an interaction, or after the goal has been checked against the present result. This keeps the entropy of a running task reasonable. Items 3 and 4 exist so that this check works on data from real use.
 
+### Addition to item 5 and item 4, 2026-12-16
+
+The owner's words, unchanged:
+
+> 对，一旦ai工作期间用户初始观点已经偏了，就会拉回来，举一个例子：我要一个3A级别的游戏，ai坐着坐着就做成那种页游风，真人就需要干涉，然后文案位的看审核偷懒也能举报越权汇报。
+
+He was then asked whether the entropy check should also seal reference pictures or reference game clips that he approves next to his words at the start, take a few pictures of the present build at each checkpoint, and let a different model score how close they are to the references, pulling him back early with a list of what looks off once the score falls past the line. His answer:
+
+> 加进去
+
+The reading:
+
+- **The look drifts too, and words do not see it.** As soon as the work has moved away from what he first had in mind, he is pulled back in. His example: he asks for a AAA-level game and, while the AI works, it turns into the style of a cheap browser game; then a person has to step in. A check of text against his written criteria can pass every point and still miss this, so the look itself is compared. The game is his example, not the boundary: any work whose result is seen (a site, an interface, a picture, a clip) is covered.
+- **References are sealed with his words.** The pictures or clips he approves at the start are kept as his, like his words: what a later check compares against cannot be swapped quietly.
+- **At a checkpoint the present work is looked at by a different model,** which scores how close it is to the references and says what looks off. A fall past the line brings him back early, with that list.
+- **A reviewer who slacks can be reported.** The copy seat, when it sees that the reviewer waved something through without really checking, can report it, and the report goes past the reviewer, up to him. The copy seat is his example: any seat can. (`越权汇报` is read as "report over the reviewer's head"; if he meant something else by it, this reading is wrong and his words are right.)
+
 ## Technical direction
 - Python 3.11+, managed with `uv`; the official MCP Python SDK; `nvidia-ml-py` and `psutil` for hardware; SQLite for state; `pytest`.
 - Windows 11 with NVIDIA comes first. Keep OS- and GPU-specific code behind a small backend interface so contributors can add others.
