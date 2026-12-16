@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from trefoil.adapters import FakeAdapter
-from trefoil.arena import contest, games, metrics, referee, render_contest, site, store
+from trefoil.arena import contest, games, market_build, metrics, referee, render_contest, site, store
 from trefoil.arena.game import Game
-from trefoil.arena.players import BOT, LIVE, BotPlayer, LivePlayer
+from trefoil.arena.games import market_data
+from trefoil.arena.players import BOT, LIVE, BotPlayer, HybridPlayer, LivePlayer, RelayPlayer
 from trefoil.arena.store import ArenaSettings
 from trefoil.config import load_extension_table
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
@@ -45,7 +46,8 @@ def register(commands: Any) -> None:
     play.add_argument("--seeds", type=int, metavar="N", help="seeds per table (default: [arena] seeds)")
     play.add_argument("--seed", type=int, metavar="S", help="first seed (default: [arena] seed)")
     play.add_argument("--live", metavar="LANE",
-                      help="instead: this lane plays a few matches itself, one call per decision")
+                      help="instead: this lane plays a few matches itself, one call per decision (in a game with "
+                           "a banker's seat: one call per day it holds the seat, its written bot the rest)")
     play.add_argument("--live-matches", type=int, metavar="N", help="live matches (default: [arena] live_matches)")
     play.add_argument("--model", help="with --live: model to request (default: lane model)")
     play.set_defaults(handler=_play)
@@ -56,6 +58,17 @@ def register(commands: Any) -> None:
     page = actions.add_parser("site", help="write the playground page (one file, no scripts, no network)")
     page.add_argument("--out", metavar="PATH", help="default: .trefoil/arena/playground.html")
     page.set_defaults(handler=_site)
+    market = actions.add_parser("market", help="the paper-trading games' data: build it from your own files, look at it")
+    steps = market.add_subparsers(dest="market_command", required=True, metavar="STEP")
+    step = steps.add_parser("build", help="build this month's pool from price files you supply; downloads nothing")
+    step.add_argument("--from", dest="source", required=True, metavar="FOLDER",
+                      help="companies.csv, prices/TICKER.csv and optionally fundamentals/TICKER.csv")
+    step.add_argument("--edition", required=True, metavar="YYYY-MM", help="the month this pool is for")
+    step.set_defaults(handler=_market_build)
+    step = steps.add_parser("show", help="what one seed's market is made of (the answer sheet: not for a lane)")
+    step.add_argument("--seed", type=int, default=1)
+    step.add_argument("--game", default="market")
+    step.set_defaults(handler=_market_show)
     render = actions.add_parser("render", help="optional: each lane builds a 3D viewer for one recorded raid match")
     steps = render.add_subparsers(dest="render_command", required=True, metavar="STEP")
     step = steps.add_parser("prepare", help="fill a folder with the viewer task, for a tool you run by hand")
@@ -229,21 +242,55 @@ def _write(ctx: Any) -> int:
     return _say_record(ctx, record)
 
 
+def _bot(lane: str, record: dict, settings: ArenaSettings) -> BotPlayer:
+    return BotPlayer(
+        contest.label(lane, record["round"]), Path(record["path"]), lane=lane, round_number=record["round"],
+        move_ms=settings.move_ms, load_ms=settings.load_ms, memory_mb=settings.memory_mb,
+    )
+
+
+def _relay(lane: str, records: list[dict], settings: ArenaSettings) -> RelayPlayer:
+    """A lane's bots of every round as one player: round N trades month N+1."""
+    by_round = {record["round"]: record for record in records}
+    newest = records[-1]["round"]
+    bots = [_bot(lane, by_round.get(number) or next(by_round[later] for later in sorted(by_round) if later > number),
+                 settings) for number in range(newest + 1)]  # a rejected round's month goes to the next kept bot
+    return RelayPlayer(contest.label(lane, newest), bots, lane=lane, round_number=newest)
+
+
 def _bot_entrants(ctx: Any, game: Game, settings: ArenaSettings) -> list[referee.Entrant]:
     entrants = []
     for lane in contest.lanes(ctx.config.state_dir, game.name):
         records = contest.rounds(ctx.config.state_dir, game.name, lane)
-        for record in records:
-            def make(record: dict = record, lane: str = lane) -> BotPlayer:
-                return BotPlayer(
-                    contest.label(lane, record["round"]), Path(record["path"]), lane=lane, round_number=record["round"],
-                    move_ms=settings.move_ms, load_ms=settings.load_ms, memory_mb=settings.memory_mb,
-                )
+        if game.relay and records:
             entrants.append(referee.Entrant(
-                contest.label(lane, record["round"]), BOT, make, lane=lane, round=record["round"],
+                contest.label(lane, records[-1]["round"]), BOT,
+                lambda lane=lane, records=records: _relay(lane, records, settings), lane=lane,
+                round=records[-1]["round"],
+            ))
+            continue
+        for record in records:
+            entrants.append(referee.Entrant(
+                contest.label(lane, record["round"]), BOT,
+                lambda record=record, lane=lane: _bot(lane, record, settings), lane=lane, round=record["round"],
                 newest=record is records[-1],
             ))
     return entrants
+
+
+def _set_up(ctx: Any, game: Game, settings: ArenaSettings, lane: str = "") -> int | None:
+    """Give the game its settings and how far the lanes have come. Returns the newest round
+    any lane has handed in (0 with none), or None when the game cannot be set up."""
+    newest = [records[-1]["round"] for records in (
+        contest.rounds(ctx.config.state_dir, game.name, name)
+        for name in ([lane] if lane else contest.lanes(ctx.config.state_dir, game.name))) if records]
+    try:
+        # A game played in months goes only as far as every lane has a bot for.
+        game.setup({"state_dir": ctx.config.state_dir, "settings": settings, "rounds": min(newest) if newest else None})
+    except ValueError as exc:
+        ctx.complain(str(exc))
+        return None
+    return max(newest, default=0)
 
 
 def _play(ctx: Any) -> int:
@@ -259,6 +306,10 @@ def _play(ctx: Any) -> int:
         return EXIT_USAGE
     if ctx.args.live:
         return _play_live(ctx, game, settings, first, matches)
+    newest = _set_up(ctx, game, settings)
+    if newest is None:
+        return EXIT_PROBLEMS
+    first += game.fresh_seeds * newest  # a later round is scored on seeds no earlier round's logs showed
     entrants = referee.baseline_entrants(game) + _bot_entrants(ctx, game, settings)
     lanes = sorted({entrant.lane for entrant in entrants if entrant.lane})
     seeds = range(first, first + count)
@@ -279,23 +330,33 @@ def _play(ctx: Any) -> int:
 
 def _play_live(ctx: Any, game: Game, settings: ArenaSettings, first: int, matches: int) -> int:
     name = ctx.args.live
+    records = contest.rounds(ctx.config.state_dir, game.name, name) if game.relay else []
+    if game.relay and not records:
+        ctx.complain(f"{name} has no bot for {game.name} yet: its bot plays every day it is not in the banker's seat")
+        return EXIT_PROBLEMS
+    per = "one call per day in the banker's seat" if game.relay else "one call per decision"
     lane, adapter, code = _lane_ready(
         ctx, name,
         f"Approve up to {matches * settings.live_max_calls} live calls on {name} "
-        f"({matches} matches of {game.name}, one call per decision, at most {settings.live_max_calls} per match)?",
+        f"({matches} matches of {game.name}, {per}, at most {settings.live_max_calls} per match)?",
     )
     if code != EXIT_OK:
         return code
+    if _set_up(ctx, game, settings, name if game.relay else "") is None:
+        return EXIT_PROBLEMS
     parent = _scratch_parent(ctx)
     if parent is None:
         return EXIT_PROBLEMS
     model = ctx.args.model or lane.model
 
-    def make() -> LivePlayer:
-        return LivePlayer(
+    def make() -> LivePlayer | HybridPlayer:
+        live = LivePlayer(
             f"{lane.name}@live", adapter, lane=lane.name, model=model, scratch_parent=parent,
             timeout_s=settings.live_timeout_seconds, max_calls=settings.live_max_calls,
         )
+        if not game.relay:
+            return live
+        return HybridPlayer(f"{lane.name}@live", _relay(lane.name, records, settings), live, role="banker", lane=lane.name)
 
     entrants = [referee.Entrant(f"{lane.name}@live", LIVE, make, lane=lane.name)] + referee.baseline_entrants(game)
     tables = referee.live_tables(game, entrants, range(first, first + matches))
@@ -333,6 +394,51 @@ def _site(ctx: Any) -> int:
         ctx.complain(f"cannot write {path}: {exc}")
         return EXIT_PROBLEMS
     ctx.say(f"Wrote {path} ({len(document['games'])} game(s)). It is one file with no scripts; open it in a browser.")
+    return EXIT_OK
+
+
+def _market_build(ctx: Any) -> int:
+    folder = Path(ctx.args.source).expanduser().resolve()
+    if not store.NAME.fullmatch(ctx.args.edition):
+        ctx.complain("--edition must be letters, digits, '-' and '_', such as 2026-12")
+        return EXIT_USAGE
+    try:
+        pool = market_build.build(folder, ctx.args.edition)
+    except market_build.BuildError as exc:
+        ctx.complain(str(exc))
+        return EXIT_PROBLEMS
+    path = store.market_pool_path(ctx.config.state_dir)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(market_data.pool_document(pool), separators=(",", ":")), encoding="utf-8")
+    except OSError as exc:
+        ctx.complain(f"cannot write {path}: {exc}")
+        return EXIT_PROBLEMS
+    ctx.say(f"Built the {pool.edition} pool: {len(pool.sources)} companies over {pool.days} trading days, kept at {path}.")
+    ctx.say("It stays on this computer. Flow and crowd are estimates from price and volume, not reported figures.")
+    return EXIT_OK
+
+
+def _market_show(ctx: Any) -> int:
+    game = _game(ctx, ctx.args.game)
+    if game is None or not hasattr(game, "market"):
+        ctx.complain("--game must be one of the paper-trading games")
+        return EXIT_USAGE
+    if _set_up(ctx, game, _settings(ctx)) is None:
+        return EXIT_PROBLEMS
+    try:
+        market = game.market(ctx.args.seed)
+    except ValueError as exc:
+        ctx.complain(str(exc))
+        return EXIT_PROBLEMS
+    plan = market.plan
+    ctx.say(f"{game.name} seed {plan.seed}, edition {plan.edition}: a {plan.kind} market of {plan.days} trading days, "
+            f"joins every {plan.tempo}; {'generated practice data' if market.synthetic else 'built from supplied files'}.")
+    for stock in market.stocks:
+        rows = ", ".join(f"{ticker} from day {first - market_data.WARMUP}" for first, ticker in stock.segments)
+        left = f"; leaves the market ({stock.end})" if stock.last is not None else ""
+        ctx.say(f"  {stock.ticker:<6} {stock.name}: {'spliced' if stock.spliced else 'its own rows'} ({rows}){left}")
+    ctx.say(f"  {sum(len(items) for items in market.news.values())} news items, all written by the game.")
     return EXIT_OK
 
 

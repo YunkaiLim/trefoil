@@ -40,6 +40,10 @@ def replays_dir(state_dir: Path, game: str) -> Path:
     return arena_dir(state_dir) / "replays" / game
 
 
+def market_pool_path(state_dir: Path) -> Path:
+    return arena_dir(state_dir) / "market" / "pool.json"
+
+
 def page_path(state_dir: Path) -> Path:
     return arena_dir(state_dir) / "playground.html"
 
@@ -71,6 +75,8 @@ class ArenaSettings:
     revisions: int | None = None  # None: each game's own number
     token_caps: Mapping[str, int] = field(default_factory=dict)  # game name -> cap; default: the game's own
     render_test: bool = False  # the optional viewer-writing test; off until the owner turns it on
+    market_edition: str = ""  # which month's markets the paper-trading games draw ("2026-12"); "": the pool's own
+    market_pool: str = ""  # a pool file built by ``trefoil arena market build``; "": the one under the state folder
 
     @classmethod
     def from_table(cls, table: Mapping[str, Any]) -> ArenaSettings:
@@ -90,6 +96,13 @@ class ArenaSettings:
             elif key == "render_test":
                 if not isinstance(value, bool):
                     problems.append("[arena] render_test must be true or false")
+                else:
+                    values[key] = value
+            elif key in ("market_edition", "market_pool"):
+                if not isinstance(value, str) or len(value) > 500 or (key == "market_edition" and not (
+                        value == "" or NAME.fullmatch(value))):
+                    problems.append(f"[arena] {key} must be text" + (
+                        " of letters, digits, '-' and '_'" if key == "market_edition" else ""))
                 else:
                     values[key] = value
             elif key == "token_caps":

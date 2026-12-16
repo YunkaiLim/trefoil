@@ -114,12 +114,76 @@ class BotPlayer(Player):
         self.process.close()
 
 
+class RelayPlayer(Player):
+    """A lane's bots of every round, for a game played in months (``Game.relay``): the bot of
+    round N answers in month N+1 and the newest one in every later month. Each is its own
+    process, started when its month comes, so an older bot never sees a later month."""
+
+    kind = BOT
+
+    def __init__(self, label: str, bots: Sequence[Player], *, lane: str = "", round_number: int | None = None):
+        super().__init__(label, lane, round_number)
+        self.bots = list(bots)
+        self._begun: dict[int, Player] = {}
+        self._match: tuple[Game, int, int] | None = None
+
+    def begin(self, game: Game, seed: int, seat: int) -> None:
+        self._begun = {}
+        self._match = (game, seed, seat)
+
+    def decide(self, view: View) -> Answer:
+        month = view.get("month")
+        index = min(month, len(self.bots) - 1) if isinstance(month, int) and month >= 0 else len(self.bots) - 1
+        bot = self._begun.get(index)
+        if bot is None:
+            bot = self._begun[index] = self.bots[index]
+            bot.begin(*self._match)
+        return bot.decide(view)
+
+    def end(self) -> None:
+        begun, self._begun = self._begun, {}
+        for bot in begun.values():
+            try:
+                bot.end()
+            except Exception:  # closing one bot must not keep the others open
+                pass
+
+
+class HybridPlayer(Player):
+    """A written bot that hands the decision to its lane's CLI whenever the view gives it the
+    named role. For a game where one seat may change its mind every day while the others are
+    held to what they wrote: each of those decisions is one call."""
+
+    kind = LIVE
+
+    def __init__(self, label: str, bot: Player, live: Player, *, role: str, lane: str = ""):
+        super().__init__(label, lane, None)
+        self.bot, self.live, self.role = bot, live, role
+
+    def begin(self, game: Game, seed: int, seat: int) -> None:
+        self.bot.begin(game, seed, seat)
+        self.live.begin(game, seed, seat)
+
+    def decide(self, view: View) -> Answer:
+        if view.get("role") == self.role:
+            answer = self.live.decide(view)
+            if answer.problem != "call cap":
+                return answer
+        return self.bot.decide(view)
+
+    def end(self) -> None:
+        try:
+            self.bot.end()
+        finally:
+            self.live.end()
+
+
 LIVE_ANSWER = """\
 ## Answer
 
 Answer with one JSON object and nothing else:
 
-    {"action": <an index into "legal", or one of its objects>, "why": "<one line>",
+    {"action": <an index into "legal", one of its objects, or an answer the rules describe>, "why": "<one line>",
      "claims": [<names of the habits below that this move shows>],
      "considered": [<indices of other legal actions you weighed>]}
 
