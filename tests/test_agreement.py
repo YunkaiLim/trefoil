@@ -146,6 +146,71 @@ def test_a_hold_only_for_one_release_per_lane_per_tick_agrees_within_one_tick():
     assert by_task(mixed, "start")[3].verdict == agreement.TOO_STRICT  # another reason too: a real disagreement
 
 
+def ran(task_id, start, end=None, group="agents"):
+    return ExternalTask(task_id, group, "Done" if end else "Running", start=start, end=end, result="Success" if end else None)
+
+
+def at_ms(hour, minute, second, ms):
+    return t(hour, minute, second) + timedelta(milliseconds=ms)
+
+
+FULL = ("group agents runs 2 of its 2 parallel tasks", "lane codex max_parallel 2 reached")
+
+
+def test_a_full_group_handover_between_two_ticks_is_not_a_broken_cap():
+    # cap 2: task 1 ends 0.1 s before the queue starts task 3 in the freed slot; shadow's last
+    # word on task 3 came from the tick before, while tasks 1 and 2 were still running
+    rows = ticks(t(10, 0), t(10, 10), every=60) + [decision(t(10, 4), 3, "hold", *FULL)]
+    tasks = [ran(1, t(10, 0), at_ms(10, 4, 30, 400)), ran(2, t(10, 0, 10)), ran(3, at_ms(10, 4, 30, 500))]
+    report = agreement.compare(rows, tasks, GROUPS, t(10, 10))
+    three = by_task(report, "start")[3]
+    assert three.agreed is True and not report.unsafe
+    assert "by the real start a slot had freed: group agents ran 1 of 2, a task of it ended 0.1 s before" in three.shadow
+    assert "lane codex ran 1 of 2" in three.shadow and "next tick" in three.shadow
+
+
+def test_a_handover_is_still_judged_on_shadows_other_reasons():
+    reasons = (*FULL, "needs ROUND_OK.txt in the task folder: round 3 is over the budget of 2")
+    rows = ticks(t(10, 0), t(10, 10), every=60) + [decision(t(10, 4), 3, "hold", *reasons)]
+    tasks = [ran(1, t(10, 0), at_ms(10, 4, 30, 400)), ran(2, t(10, 0, 10)), ran(3, at_ms(10, 4, 30, 500))]
+    three = by_task(agreement.compare(rows, tasks, GROUPS, t(10, 10)), "start")[3]
+    assert three.verdict == agreement.TOO_STRICT and not three.unsafe and three.group == "task folder"
+    assert three.shadow.startswith("shadow said hold: group agents runs 2 of its 2") and "slot had freed" in three.shadow
+
+
+def test_a_start_with_no_freed_slot_still_broke_the_cap():
+    rows = ticks(t(10, 0), t(10, 10), every=60) + [decision(t(10, 4), 3, "hold", *FULL)]
+    # both others still run at the start: the queue really went over the cap
+    still = [ran(1, t(10, 0)), ran(2, t(10, 0, 10)), ran(3, at_ms(10, 4, 30, 500))]
+    assert [(item.task, item.group) for item in agreement.compare(rows, still, GROUPS, t(10, 10)).unsafe] == [
+        (3, agreement.HARD_CAP)]
+    # one ended, but only before shadow's decision: shadow's count already knew it
+    earlier = [ran(1, t(10, 0), t(10, 3, 50)), ran(2, t(10, 0, 10)), ran(4, t(10, 3, 55)), ran(3, at_ms(10, 4, 30, 500))]
+    assert [item.task for item in agreement.compare(rows, earlier, GROUPS, t(10, 10)).unsafe] == [3]
+    # one ended after the decision, but another took that slot first: still two running at the start
+    taken = [ran(1, t(10, 0), t(10, 4, 20)), ran(2, t(10, 0, 10)), ran(4, t(10, 4, 25)), ran(3, at_ms(10, 4, 30, 500))]
+    report = agreement.compare(rows, taken, GROUPS, t(10, 10))
+    assert [item.task for item in report.unsafe] == [3] and "slot had freed" not in report.unsafe[0].shadow
+
+
+def test_a_full_lane_counts_every_group_of_that_lane():
+    groups = {"agents": "codex", "batch": "codex"}
+    rows = ticks(t(10, 0), t(10, 10), every=60) + [decision(t(10, 4), 3, "hold", "lane codex max_parallel 2 reached")]
+    freed = [ran(1, t(10, 0), at_ms(10, 4, 30, 400), group="batch"), ran(2, t(10, 0, 10)), ran(3, at_ms(10, 4, 30, 500))]
+    assert by_task(agreement.compare(rows, freed, groups, t(10, 10)), "start")[3].agreed is True
+    # the other group of the lane still runs two: the lane was over its cap
+    busy = freed + [ran(5, t(10, 1), group="batch")]
+    assert [item.task for item in agreement.compare(rows, busy, groups, t(10, 10)).unsafe] == [3]
+
+
+def test_since_limits_the_shadow_tick_count():
+    rows = ticks(t(10, 0), t(11, 0), every=60)
+    assert agreement.compare(rows, [], GROUPS, t(11, 0)).shadow_ticks == 60
+    report = agreement.compare(rows, [], GROUPS, t(11, 0), since=t(10, 30))
+    assert report.shadow_ticks == 30 and "shadow ticks 30" in agreement.render(report)
+    assert agreement.compare(rows, [], GROUPS, t(10, 15)).shadow_ticks == 16  # none after now
+
+
 def test_a_task_gone_from_the_queue_is_a_disagreement_with_that_reason():
     rows = ticks(t(10, 0), t(10, 30)) + [decision(t(10, 1), 4, "release")]
     report = agreement.compare(rows, [], GROUPS, t(10, 30))

@@ -14,6 +14,13 @@ Two questions, each answered per item:
 2. **Every shadow "would release".** Did the task really start within ``window`` minutes?
    If not, that is a *shadow too loose* disagreement with what really happened.
 
+A hold whose only capacity reasons are a full group or a full lane is checked against the
+queue's own start and end times: when a task of that group or lane ended after shadow's last
+decision and before the real start, and fewer tasks than the cap were running at the start,
+the queue only took a slot that had just freed between two ticks. That reason did not hold at
+the real start; it is left out of the judgment, and the start is judged on shadow's other
+reasons (none left: shadow would have released it at the next tick).
+
 Items that cannot be judged are listed, not counted: a start with no shadow tick around it
 (shadow was not running, a missing stretch of the log), a task shadow never decided on before
 it started (the queue started it between two ticks), and a release whose window has not
@@ -76,6 +83,9 @@ _GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 _PACING = next(pattern for name, pattern in _GROUPS if name == "one release per lane per tick")
+# the capacity holds a slot freed between two ticks can clear, with the cap they name
+_GROUP_FULL = re.compile(r"^group (?P<name>\S+) runs \d+ of its (?P<cap>\d+) parallel tasks$")
+_LANE_FULL = re.compile(r"^lane (?P<name>\S+) (?:max_parallel|scaled cap) (?P<cap>\d+) reached\b")
 
 
 @dataclass(frozen=True)
@@ -281,7 +291,8 @@ def compare(
     for task in sorted(governed, key=lambda item: (item.start or now, item.id)):
         if task.start is None or task.start > now or (since is not None and task.start < since):
             continue
-        items.append(_judge_start(task, groups[task.group], decisions.get(task.id, []), tick_times, tick_delta))
+        items.append(_judge_start(task, groups[task.group], decisions.get(task.id, []), tick_times, tick_delta,
+                                  governed, groups))
 
     for task_id, rows in sorted(decisions.items()):
         task = by_id.get(task_id)
@@ -295,7 +306,8 @@ def compare(
     items.sort(key=lambda item: (item.at, item.task, item.kind))
     return AgreementReport(
         since=since, now=now, window_minutes=window_minutes, tick_seconds=tick, tick_source=source,
-        threshold=threshold, items=tuple(items), gaps=tuple(gaps), shadow_ticks=len(tick_times), notes=tuple(notes),
+        threshold=threshold, items=tuple(items), gaps=tuple(gaps), notes=tuple(notes),
+        shadow_ticks=sum(1 for at in tick_times if (since is None or at >= since) and at <= now),
         started_without_release=unreleased.started_without_release(records, tasks, groups, since=since),
     )
 
@@ -373,7 +385,8 @@ def _covered(moment: datetime, tick_times: Sequence[datetime], tick: timedelta) 
 
 
 def _judge_start(task: ExternalTask, lane: str, rows: Sequence[tuple[datetime, str, tuple[str, ...], str]],
-                 tick_times: Sequence[datetime], tick: timedelta) -> Item:
+                 tick_times: Sequence[datetime], tick: timedelta, governed: Sequence[ExternalTask] = (),
+                 groups: Mapping[str, str] | None = None) -> Item:
     start = task.start
     assert start is not None
     base = Item("start", task.id, lane, start, None, reality=f"started at {to_iso(start)}")
@@ -385,15 +398,70 @@ def _judge_start(task: ExternalTask, lane: str, rows: Sequence[tuple[datetime, s
                                            "between two ticks)")
     if any(decision == RELEASE and row_at >= start - tick * 1.5 for row_at, decision, *_ in before):
         return _replace(base, agreed=True, shadow="shadow would have released it")
-    _, decision, reasons, _ = before[-1]
+    decided_at, decision, reasons, _ = before[-1]
+    shadow = f"shadow said {decision}: " + ("; ".join(reasons) if reasons else "no reason recorded")
+    freed: list[str] = []
+    if decision == "hold" and reasons:
+        reasons, freed = _freed_between_ticks(task, lane, reasons, decided_at, governed, groups or {})
+    if freed:
+        shadow += f" (by the real start a slot had freed: {'; '.join(freed)})"
+        if not reasons:
+            # held only because its group or lane was full, and a task ended after that tick: the
+            # queue took the freed slot first, and shadow would have released it at the next tick
+            return _replace(base, agreed=True, shadow=shadow + "; shadow would have released it at the next tick")
     group, unsafe = reason_group(reasons)
     if decision == "hold" and reasons and all(_PACING.search(reason) for reason in reasons):
         # held only because its lane had already released one task in that pass: shadow would
         # have released it at the next tick, which is "within one tick"
+        if freed:
+            return _replace(base, agreed=True, shadow=shadow + "; shadow would have released it at the next tick")
         return _replace(base, agreed=True, shadow="shadow would have released it at the next tick (one release per "
                                                   "lane per tick)")
-    shadow = f"shadow said {decision}: " + ("; ".join(reasons) if reasons else "no reason recorded")
     return _replace(base, agreed=False, shadow=shadow, group=group, unsafe=unsafe)
+
+
+def _freed_between_ticks(task: ExternalTask, lane: str, reasons: tuple[str, ...], decided_at: datetime,
+                         governed: Sequence[ExternalTask], groups: Mapping[str, str]) -> tuple[tuple[str, ...], list[str]]:
+    """Shadow's reasons without the full-group and full-lane holds that no longer held at the
+    real start, and a line for each one left out.
+
+    Such a hold is left out only with evidence from the queue's own times: a task of that
+    group (or lane) ended after shadow's decision and no later than the start, and fewer
+    tasks than the cap the reason names were running at the start. A task counts as running
+    from its start to its end; a paused task counts too, so the count errs on the side of
+    keeping the hold. Without such an end the hold stands, as shadow logged it."""
+    start = task.start
+    assert start is not None
+
+    def members(name: str, kind: str) -> list[ExternalTask]:
+        if kind == "group":
+            return [other for other in governed if other.id != task.id and other.group == name]
+        return [other for other in governed if other.id != task.id and groups.get(other.group) == name]
+
+    def running_at(tasks: Sequence[ExternalTask]) -> int:
+        return sum(1 for other in tasks if other.start is not None
+                   and (other.start < start or (other.start == start and other.id < task.id))
+                   and (other.end is None or other.end > start))
+
+    kept: list[str] = []
+    freed: list[str] = []
+    for reason in reasons:
+        match, kind = _GROUP_FULL.match(reason), "group"
+        if match is None:
+            match, kind = _LANE_FULL.match(reason), "lane"
+        if match is None or (kind == "group" and match["name"] != task.group) or (kind == "lane" and match["name"] != lane):
+            kept.append(reason)
+            continue
+        cap = int(match["cap"])
+        others = members(match["name"], kind)
+        ended = sorted(other.end for other in others if other.end is not None and decided_at < other.end <= start)
+        count = running_at(others)
+        if not ended or count >= cap:
+            kept.append(reason)
+            continue
+        gap = (start - ended[-1]).total_seconds()
+        freed.append(f"{kind} {match['name']} ran {count} of {cap}, a task of it ended {gap:.1f} s before")
+    return tuple(kept), freed
 
 
 def _release_episodes(rows: Sequence[tuple[datetime, str, tuple[str, ...], str]]) -> list[tuple[datetime, str]]:
