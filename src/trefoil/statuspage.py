@@ -24,7 +24,8 @@ from trefoil.executors.pueue import GroupState
 from trefoil.hardware.history import Sample
 from trefoil.timeutil import from_iso
 
-COUNT_COLUMNS = ("running", "paused", "held", "stashed", "queued")
+COUNT_COLUMNS = ("running", "paused", "held", "stashed", "queued", "scheduled")  # report.COUNT_STATES
+OPTIONAL_COLUMNS = ("scheduled",)  # shown only when the lane has one
 MAX_POINTS = 240  # points per chart; more samples are folded into buckets (the worst reading of each)
 TABLE_ROWS = 48  # rows in the readings table under the charts
 
@@ -275,6 +276,7 @@ def _lanes(page: StatusPage) -> list[str]:
         parts.append(f"<h3>{_e(lane.name)} <span class=\"muted\">{_e(', '.join(caps))}</span></h3>")
         parts.append('<div class="counts">' + "".join(
             f"<div><span>{lane.counts.get(column, 0)}</span><small>{column}</small></div>" for column in COUNT_COLUMNS
+            if column not in OPTIONAL_COLUMNS or lane.counts.get(column, 0)
         ) + "</div>")
         for group, parallel, status in lane.groups:
             bits = [f"parallel {parallel}" if parallel is not None else "parallel unknown"]

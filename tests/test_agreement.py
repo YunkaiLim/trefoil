@@ -13,6 +13,7 @@ import pytest
 
 from trefoil import agreement
 from trefoil.config import ConfigError
+from trefoil.executors import PueueClient
 from trefoil.executors.pueue import ExternalTask, parse_status
 from trefoil.governor import governor_settings_from_table
 from trefoil.wiring import read_decision_log
@@ -471,6 +472,52 @@ def test_the_governor_writes_a_heartbeat_when_nothing_changed(root, clock):
     rows = read_decision_log(root / ".trefoil" / "governor.jsonl")
     assert [row.get("event") or row.get("decision") for row in rows] == ["reading", "hold", "tick"]
     assert rows[2]["candidates"] == 1
+
+
+def _shadow_run_with_moving_numbers(root, clock):
+    """A shadow governor that holds task 1 for free RAM (the number moves a little every tick) and
+    task 2 for a full group; the queue then starts task 1 anyway and task 2 in a freed slot."""
+    from itertools import cycle
+
+    from test_governor import reading
+
+    queue = FakePueue(clock, {"agents": 1})
+    queue.add(1, root=root)
+    queue.add(2, root=root, group="solo")
+    queue.groups["solo"] = {"status": "Running", "parallel_tasks": 1}
+    queue.add(3, "Running", started=clock() - timedelta(minutes=5), root=root, group="solo")
+    used = cycle([4000.0, 4012.0, 4003.0, 4020.0])
+    gov = governor(root, clock, queue, groups={"agents": "codex", "solo": "claude"},
+                   lanes={"codex": {"max_parallel": 2}, "claude": {"max_parallel": 1}},
+                   thresholds={"ram_free_mb_min": 30000}, readings=lambda: reading(ram_used=next(used)))
+    for minute in range(8):
+        gov.tick("shadow")
+        clock.advance(seconds=30)
+        if minute == 5:
+            queue.set(3, status="Done", result="Success", started=queue.tasks[3]["started"])
+            queue.tasks[3]["ended"] = clock()
+            queue.set(1, status="Running", started=clock() + timedelta(seconds=1))
+            queue.set(2, status="Running", started=clock() + timedelta(seconds=1))
+    return read_decision_log(gov.log_path), PueueClient(run=queue).status()
+
+
+def test_agreement_is_the_same_on_a_log_written_with_the_template_dedup(root, clock, monkeypatch, tmp_path):
+    """Issue 49: a hold logged once (not on every tick) gives gov agreement the same result."""
+    from trefoil import governor as governor_module
+
+    short_rows, tasks = _shadow_run_with_moving_numbers(root, clock)
+    monkeypatch.setattr(governor_module, "reason_key", tuple)  # the old key: the text itself
+    other = tmp_path / "full"
+    other.mkdir()
+    full_rows, _ = _shadow_run_with_moving_numbers(other, type(clock)(clock() - timedelta(minutes=4)))
+    assert len([row for row in short_rows if row.get("task") == 1]) < len([row for row in full_rows if row.get("task") == 1])
+
+    def verdicts(rows):
+        report = agreement.compare(rows, tasks, {"agents": "codex", "solo": "claude"}, clock())
+        return [(item.kind, item.task, item.verdict, item.group, item.unsafe) for item in report.items], report.shadow_ticks
+
+    assert verdicts(short_rows) == verdicts(full_rows)
+    assert any(item[1] == 1 and item[4] for item in verdicts(short_rows)[0])  # the RAM hold the queue broke
 
 
 def test_takeover_agreement_min_is_read_and_checked(root):

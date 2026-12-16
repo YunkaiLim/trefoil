@@ -138,6 +138,29 @@ def test_idle_lane_with_held_backlog_and_disabled_lane():
     assert lanes[0].message == "lane alpha idle 30 min, quota unknown, 1 waiting"
 
 
+def test_scheduled_tasks_are_no_backlog_and_no_hold(tmp_path):
+    """Issue 49: a delayed copy (the queue enqueues it by itself) is counted apart from held tasks."""
+    soon, later = NOW + timedelta(hours=3), NOW + timedelta(days=2)
+    tasks = [TaskSummary("1", "alpha", "scheduled", scheduled_at=later),
+             TaskSummary.from_mapping({"id": "2", "lane": "alpha", "state": "scheduled", "scheduled_at": iso(soon)}),
+             TaskSummary("3", "alpha", "done", finished_at=ago(30))]
+    (lane,) = idle_lanes(tasks, {}, NOW, lanes=["alpha"])
+    assert (lane.backlog, lane.scheduled, lane.next_scheduled) == (0, 2, soon)
+    assert lane.message == "lane alpha idle 30 min, quota unknown, nothing ready to run, 2 scheduled (next at 2026-03-02 15:00 UTC)"
+    rows = [{"at": iso(ago(5)), "mode": "shadow", "task": 1, "lane": "alpha", "decision": "skip",
+             "reasons": ["the queue enqueues it by itself at 2026-03-04 12:00 UTC (delayed when submitted)"]}]
+    report = build_report(rows, tasks, {}, [], NOW, settings=ReportSettings(idle_minutes=10), lanes=["alpha"])
+    data = report.to_dict()
+    assert data["held"] == [] and [item["id"] for item in data["scheduled"]] == ["2", "1"]
+    assert data["lanes"]["alpha"]["scheduled"] == 2 and data["lanes"]["alpha"]["held"] == 0
+    assert data["suggestions"] == ["lane alpha has been idle for 30 min with nothing ready to run: 2 scheduled (next at "
+                                   "2026-03-02 15:00 UTC), enqueued by the queue itself; queue its next job if it should "
+                                   "not wait"]
+    watchdog = IdleWatchdog(10)
+    (event,) = watchdog.check([lane], NOW)
+    assert event.message.endswith("nothing ready to run, 2 scheduled (next at 2026-03-02 15:00 UTC)")
+
+
 def test_idle_counts_from_last_report_when_no_activity_is_on_record():
     lanes = idle_lanes([], {"alpha": quota("alpha", used=0)}, NOW, since=ago(15))
     assert lanes[0].idle_minutes == pytest.approx(15)
@@ -359,9 +382,9 @@ def test_running_paused_held_and_stashed_are_counted_separately_per_lane():
     report = build_report(rows, tasks, {}, [], NOW, since=ago(60), lanes=["codex", "writers", "idle"])
     data = report.to_dict()
     assert data["lanes"] == {
-        "codex": {"running": 3, "paused": 3, "held": 9, "stashed": 2, "queued": 1},
-        "idle": {"running": 0, "paused": 0, "held": 0, "stashed": 0, "queued": 0},
-        "writers": {"running": 1, "paused": 0, "held": 0, "stashed": 0, "queued": 0},
+        "codex": {"running": 3, "paused": 3, "held": 9, "stashed": 2, "queued": 1, "scheduled": 0},
+        "idle": {"running": 0, "paused": 0, "held": 0, "stashed": 0, "queued": 0, "scheduled": 0},
+        "writers": {"running": 1, "paused": 0, "held": 0, "stashed": 0, "queued": 0, "scheduled": 0},
     }
     assert data["running"] == {"codex": 3, "writers": 1} and data["queued"] == 1
     text = report.markdown

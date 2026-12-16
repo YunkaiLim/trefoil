@@ -198,6 +198,57 @@ def test_a_client_without_read_is_asked_for_tasks_and_groups(root, clock, pueue)
     assert gov.tick("shadow").decision(1).action == RELEASE
 
 
+def test_an_unchanged_hold_is_logged_once_although_its_vram_number_moves(root, clock, pueue):
+    """Issue 49: a live number in a reason (used VRAM) is not part of the dedup key; a reason
+    that starts or stops holding is."""
+    from itertools import cycle
+
+    from trefoil.wiring import read_decision_log
+
+    pueue.add(1, folder=folder(root, "gpu", resources=["vram_mb:2000"]), root=root)
+    used = cycle([10708.0, 10716.0, 10701.0, 10730.0])
+    gov = governor(root, clock, pueue, thresholds={"gpu_vram_used_mb_max": 6000},
+                   readings=lambda: reading(vram_used=next(used)))
+
+    def logged():
+        return [row for row in read_decision_log(gov.log_path) if row.get("task") == 1]
+
+    results = []
+    for _ in range(4):
+        results.append(gov.tick("shadow"))
+        clock.advance(seconds=30)
+    assert len({result.decision(1).reasons for result in results}) == 4  # the text moved every tick ...
+    (row,) = logged()  # ... and the hold was logged once, with the numbers of the tick that logged it
+    assert row["decision"] == HOLD and any("10708 MB" in reason for reason in row["reasons"])
+    assert len([row for row in read_decision_log(gov.log_path) if row.get("event") == "tick"]) == 3  # heartbeats
+
+    pueue.groups["agents"]["status"] = "Paused"  # a check starts holding: logged again
+    gov.tick("shadow")
+    clock.advance(seconds=30)
+    gov.tick("shadow")  # unchanged again
+    clock.advance(seconds=30)
+    pueue.groups["agents"]["status"] = "Running"  # ... and stops: logged again
+    gov.tick("shadow")
+    rows = logged()
+    assert len(rows) == 3 and "group agents is paused" in rows[1]["reasons"] and "group agents is paused" not in rows[2]["reasons"]
+
+
+def test_reason_templates_mask_live_values_and_keep_ids():
+    from trefoil.governor import reason_template
+
+    assert reason_template("GPU 0 VRAM used 10708 MB is over the 6000 MB maximum") == (
+        reason_template("GPU 0 VRAM used 10716 MB is over the 6000 MB maximum"))
+    assert reason_template("GPU 0 VRAM used 10708 MB is over the 6000 MB maximum") != (
+        reason_template("GPU 1 VRAM used 10708 MB is over the 6000 MB maximum"))
+    assert reason_template("group agents runs 1 of its 2 parallel tasks") == (
+        reason_template("group agents runs 2 of its 2 parallel tasks"))
+    assert reason_template("average CPU 91% is over the 90% maximum") == reason_template("average CPU 97% is over the 90% maximum")
+    assert reason_template("waits for task 12 (Running)") != reason_template("waits for task 13 (Running)")
+    assert reason_template("lane codex max_parallel 2 reached") == "lane codex max_parallel 2 reached"
+    assert reason_template("starting it would leave -500 MB of free RAM (minimum 8192 MB) (including 2 warming tasks)") == (
+        "starting it would leave #MB of free RAM (minimum #MB) (including # warming tasks)")
+
+
 def test_never_releases_beyond_the_lane_cap(root, clock, pueue):
     pueue.groups["agents"]["parallel_tasks"] = 8  # an owner script reset it high
     pueue.add(1, "Running", started=clock() - timedelta(minutes=5), root=root)

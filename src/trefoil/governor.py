@@ -2631,7 +2631,9 @@ class Governor:
                 record["result"] = task.describe()
             records.append(record)
         for decision in result.decisions:
-            key = (result.mode, decision.action, decision.reasons, decision.via)
+            # by the reasons' templates: a live number (free VRAM, a count) that moves is no change (issue 49);
+            # the row written keeps the numbers of the tick that logged it
+            key = (result.mode, decision.action, reason_key(decision.reasons), decision.via)
             if decision.action != RELEASE and self._last_logged.get(decision.task_id) == key:
                 continue  # unchanged since the last tick
             self._last_logged[decision.task_id] = key
@@ -2654,6 +2656,25 @@ class Governor:
                     stream.write(json.dumps(record, ensure_ascii=False) + "\n")
         except OSError:
             pass  # the decisions are still returned; a full disk must not stop the governor
+
+
+# Live values in a reason or a note: amounts with a unit (MB, GB, %, C, W, min, s, h) and counts
+# ("2 of its 2", "(1/1 running)"). An unchanged hold is logged and printed once (issue 49): its key
+# is the text with these masked, so a reading that moves by a few MB does not log it again, while
+# a check that starts or stops holding does. Ids, GPU indexes, names and times are kept.
+_LIVE_AMOUNT = re.compile(r"-?\d+(?:[.,]\d+)*\s?(?:MB|GB|KB|%|C\b|W\b|weighted min\b|min\b|s\b|h\b)")
+_LIVE_COUNT = re.compile(r"\b\d+ of (its )?\d+\b|\(\d+/\d+ running\)|\b\d+ warming task")
+
+
+def reason_template(text: str) -> str:
+    """``text`` with its live values masked: the key an unchanged hold is logged once by."""
+    masked = _LIVE_COUNT.sub(lambda match: "# of " + (match.group(1) or "") + "#" if " of " in match.group(0)
+                             else "(#/# running)" if match.group(0).startswith("(") else "# warming task", text)
+    return _LIVE_AMOUNT.sub(lambda match: "#" + re.sub(r"^-?[\d.,]+\s?", "", match.group(0)), masked)
+
+
+def reason_key(texts: Iterable[str]) -> tuple[str, ...]:
+    return tuple(reason_template(str(text)) for text in texts)
 
 
 _HARDWARE_ERROR = "cannot read the hardware"

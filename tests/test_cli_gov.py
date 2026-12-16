@@ -307,6 +307,47 @@ disk_sample_minutes = 5
     assert "counted at admission with ram_mb:6000 from [hardware.estimates.gpu-heavy] ram_mb; vram_mb:6000 from " in out
 
 
+def test_gov_prints_an_unchanged_hold_once_although_a_live_number_moves(cli):
+    """Issue 49: stdout keys a decision by its reasons' templates, notes included."""
+    from dataclasses import replace
+    from itertools import cycle
+
+    (cli.root / "trefoil.toml").write_text(CONFIG + "\n[hardware.thresholds]\nram_free_mb_min = 30000\n", encoding="utf-8")
+    add(cli, 1, "short", f"Fix the parser.\n{TIME_BOX}\n")
+    used = cycle([4000.0, 4010.0, 4025.0, 4005.0])
+    cli.reading = lambda: replace(IDLE, ram_used_mb=next(used))
+    code, out, _ = cli("gov", "shadow", "--ticks", "4", "--interval", "30")
+    assert code == EXIT_OK
+    assert out.count("  hold 1 (codex, Stashed): ") == 1 and "free RAM 28000 MB is below the 30000 MB minimum" in out
+    lines = out.splitlines()
+    first = next(index for index, line in enumerate(lines) if line.startswith("  hold 1 "))
+    notes = [line for line in lines[first + 1:] if line.startswith("      note: ")]
+    assert notes and all(out.count(note) == 1 for note in notes)  # its notes once too
+    rows = [json.loads(line) for line in (cli.root / ".trefoil" / "governor.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len([row for row in rows if row.get("task") == 1]) == 1
+
+
+def test_the_report_counts_a_delayed_copy_as_scheduled_not_held(cli):
+    """Issue 49: a copy the queue enqueues by itself later is not held, and an idle lane whose only
+    waiting task is such a copy is not told to check why its tasks are held."""
+    later = cli.clock() + timedelta(days=2)
+    add(cli, 1, "copy", f"Do it again.\n{TIME_BOX}\n", enqueue_at=later)
+    code, out, _ = cli("gov", "shadow", "--once")
+    assert "skip 1 (codex, Stashed): the queue enqueues it by itself at " in out
+    code, out, _ = cli("report", "--json", "--no-deliver")
+    data = json.loads(out)
+    assert data["held"] == [] and [item["id"] for item in data["scheduled"]] == ["1"]
+    assert data["lanes"]["codex"]["scheduled"] == 1 and data["lanes"]["codex"]["held"] == 0
+    assert data["lanes"]["codex"]["stashed"] == 0
+    (idle,) = [line for line in data["suggestions"] if line.startswith("lane codex has been idle")]
+    assert "check why they are held" not in idle
+    assert "with nothing ready to run: 1 scheduled (next at " in idle and "enqueued by the queue itself" in idle
+    assert data["idle"][0]["backlog"] == 0 and data["idle"][0]["scheduled"] == 1
+    code, out, _ = cli("report", "--no-deliver")
+    assert "| lane | running | paused | held | stashed | queued | scheduled |" in out and "| codex | 0 | 0 | 0 | 0 | 0 | 1 |" in out
+    assert "- scheduled: 1 [codex], enqueued by the queue at " in out
+
+
 def test_gov_status_shows_a_scaled_lane_cap(cli):
     toml = cli.root / "trefoil.toml"
     toml.write_text(toml.read_text(encoding="utf-8").replace(
@@ -468,7 +509,7 @@ def test_the_first_report_of_a_loop_covers_the_last_day_and_counts_states_per_la
     (written,) = (root / ".trefoil" / "reports").glob("report-*.json")
     data = json.loads(written.read_text(encoding="utf-8"))
     assert [task["id"] for task in data["finished"]] == ["41"] and data["since"] == "2026-01-04T12:00:00+00:00"
-    assert data["lanes"]["codex"] == {"running": 1, "paused": 1, "held": 0, "stashed": 1, "queued": 0}
+    assert data["lanes"]["codex"] == {"running": 1, "paused": 1, "held": 0, "stashed": 1, "queued": 0, "scheduled": 0}
     assert "| codex | 1 | 1 | 0 | 1 | 0 |" in written.with_suffix(".md").read_text(encoding="utf-8")
     cli.clock.advance(minutes=5)
     code, out, _ = cli("report", "--json", "--no-deliver")  # later reports start at the previous one

@@ -1177,9 +1177,11 @@ def read_decision_log(path: Path, limit: int = LOG_READ_LIMIT) -> list[dict[str,
 
 
 def task_summaries(tasks: Iterable[ExternalTask], settings: GovernorSettings,
-                   logged: Mapping[int, tuple[datetime, str]] | None = None) -> list[TaskSummary]:
+                   logged: Mapping[int, tuple[datetime, str]] | None = None,
+                   now: datetime | None = None) -> list[TaskSummary]:
     """The governed tasks of the external queue as the report sees them: running, paused,
-    queued, stashed, done or failed (a locked task counts as held). With ``logged`` (the
+    queued, stashed, scheduled (stashed with a delay that ends after ``now``: the queue
+    enqueues it by itself), done or failed (a locked task counts as held). With ``logged`` (the
     newest outcome class per task, ``logged_classes``) a finished task is shown as the
     governor classified it: a clean exit whose result is ``partial``, ``off-request``,
     ``declined`` or ``blocked`` is failed, with that class."""
@@ -1197,9 +1199,13 @@ def task_summaries(tasks: Iterable[ExternalTask], settings: GovernorSettings,
                 state, failure_class = "failed", kind
         else:
             state = states.get(task.status, "held")
+        later = task.enqueue_at if task.status == STASHED and now is not None and task.enqueue_at is not None \
+            and task.enqueue_at > now else None
+        if later is not None:
+            state = "scheduled"
         result.append(TaskSummary(id=str(task.id), lane=lane, state=state, label=task.label or "",
                                   started_at=task.start, finished_at=task.end if task.status == DONE else None,
-                                  failure_class=failure_class))
+                                  failure_class=failure_class, scheduled_at=later))
     return result
 
 
@@ -1303,11 +1309,12 @@ def compose_report(
     rows = list(rows)
     quota = external_quota_states(config, tasks, settings.groups, now)
     waiting = [planner.PlanJob(id=str(task.id), lane=settings.groups[task.group]) for task in tasks
-               if settings.groups.get(task.group) and task.status not in (RUNNING, DONE, PAUSED)]
+               if settings.groups.get(task.group) and task.status not in (RUNNING, DONE, PAUSED)
+               and not (task.status == STASHED and task.enqueue_at is not None and task.enqueue_at > now)]
     suggestions = planner.suggestions(quota, waiting, now, planner_settings)
     logged = logged_classes(rows)
     links, superseded = retry_links(tasks, settings, logged)
-    base = build_report(rows, task_summaries(tasks, settings, logged), quota, suggestions, now, since=since,
+    base = build_report(rows, task_summaries(tasks, settings, logged, now), quota, suggestions, now, since=since,
                         settings=report_settings, config=config, lanes=sorted(set(settings.groups.values())) or None,
                         retries=links, superseded=superseded)
     modes: list[str] = []

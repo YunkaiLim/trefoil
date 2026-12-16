@@ -34,9 +34,11 @@ from trefoil.debt import DebtItem, DebtSettings
 from trefoil.config import Config, load_extension_table
 from trefoil.quota import QuotaState
 
-TASK_STATES = ("running", "paused", "queued", "held", "stashed", "done", "failed")
+TASK_STATES = ("running", "paused", "queued", "held", "stashed", "scheduled", "done", "failed")
 WAITING_STATES = ("queued", "held", "stashed", "paused")  # a lane's backlog
-COUNT_STATES = ("running", "paused", "held", "stashed", "queued")  # the per-lane counts, in report order
+# the per-lane counts, in report order. "scheduled": delayed in the queue (`pueue add --delay`), which
+# enqueues it by itself at its time; not held, and not part of the backlog (issue 49)
+COUNT_STATES = ("running", "paused", "held", "stashed", "queued", "scheduled")
 _STATE_ALIASES = {
     "waiting": "queued",
     "success": "done",
@@ -163,6 +165,7 @@ class TaskSummary:
     finished_at: datetime | None = None
     failure_class: str | None = None
     reasons: tuple[str, ...] = ()  # why it is held, when it is
+    scheduled_at: datetime | None = None  # a scheduled task: when the queue enqueues it by itself
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> "TaskSummary":
@@ -179,7 +182,7 @@ class TaskSummary:
         if state is None:
             problems.append(f"task {task_id}: state must be one of {', '.join(TASK_STATES)} (got {data.get('state')!r})")
         moments = {}
-        for key in ("started_at", "finished_at"):
+        for key in ("started_at", "finished_at", "scheduled_at"):
             raw = data.get(key)
             moments[key] = _moment(raw)
             if raw is not None and moments[key] is None:
@@ -204,10 +207,11 @@ class TaskSummary:
             finished_at=moments["finished_at"],
             failure_class=failure_class or None,
             reasons=tuple(reasons),
+            scheduled_at=moments["scheduled_at"],
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "id": self.id,
             "lane": self.lane,
             "state": self.state,
@@ -217,6 +221,9 @@ class TaskSummary:
             "failure_class": self.failure_class,
             "reasons": list(self.reasons),
         }
+        if self.scheduled_at is not None:
+            data["scheduled_at"] = _iso(self.scheduled_at)
+        return data
 
 
 @dataclass(frozen=True)
@@ -228,14 +235,27 @@ class IdleLane:
     last_active: datetime | None
     quota_left_percent: float | None  # None: no quota window known for the lane
     backlog: int  # tasks of the lane that are queued or held
+    scheduled: int = 0  # tasks the queue enqueues by itself later (delayed); not part of the backlog
+    next_scheduled: datetime | None = None  # the earliest of those
 
     @property
     def message(self) -> str:
         idle = "idle, no activity on record" if self.idle_minutes is None else f"idle {self.idle_minutes:.0f} min"
         quota = "quota unknown" if self.quota_left_percent is None else f"{self.quota_left_percent:.0f}% quota left"
         # an empty backlog is the case the owner has to act on: nothing will start by itself
-        backlog = "queue empty, refill needed" if self.backlog == 0 else f"{self.backlog} waiting"
+        if self.backlog:
+            backlog = f"{self.backlog} waiting"
+        elif self.scheduled:
+            backlog = f"nothing ready to run, {self.scheduled_text}"
+        else:
+            backlog = "queue empty, refill needed"
         return f"lane {self.lane} {idle}, {quota}, {backlog}"
+
+    @property
+    def scheduled_text(self) -> str:
+        """``2 scheduled (next at ...)``: delayed tasks the queue enqueues by itself."""
+        when = f" (next at {_short(_iso(self.next_scheduled))})" if self.next_scheduled is not None else ""
+        return f"{self.scheduled} scheduled{when}"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -244,6 +264,8 @@ class IdleLane:
             "last_active": _iso(self.last_active),
             "quota_left_percent": None if self.quota_left_percent is None else round(self.quota_left_percent, 1),
             "backlog": self.backlog,
+            "scheduled": self.scheduled,
+            "next_scheduled": _iso(self.next_scheduled),
             "message": self.message,
         }
 
@@ -330,10 +352,15 @@ def build_report(
             failed[index] = replace(task, failure_class=row["class"])
 
     held: list[TaskSummary] = []
+    scheduled: list[TaskSummary] = []
     queued = 0
     counts: dict[str, dict[str, int]] = {name: dict.fromkeys(COUNT_STATES, 0) for name in (lanes or ())}
     for task in tasks:
         if task.state not in COUNT_STATES:
+            continue
+        if task.state == "scheduled":  # the queue enqueues it by itself: neither held nor waiting (issue 49)
+            counts.setdefault(task.lane, dict.fromkeys(COUNT_STATES, 0))["scheduled"] += 1
+            scheduled.append(task)
             continue
         row = latest.get(task.id)
         reasons = task.reasons or (row["reasons"] if row is not None and row["decision"] in HOLD_DECISIONS else ())
@@ -380,6 +407,7 @@ def build_report(
         "since": _iso(since),
         "finished": [task.to_dict() for task in finished],
         "held": [task.to_dict() for task in held],
+        "scheduled": [task.to_dict() for task in sorted(scheduled, key=lambda item: item.scheduled_at or now)],
         "failed": [task.to_dict() for task in failed],
         "failed_by_class": {name: by_class[name] for name in sorted(by_class)},
         "superseded": [{**task.to_dict(), "superseded_by": superseded[task.id]} for task in replaced],
@@ -449,7 +477,10 @@ def _idle_lanes(
         last_active = max(moments) if moments else since
         minutes = None if last_active is None else max(0.0, (now - last_active).total_seconds() / 60.0)
         backlog = sum(1 for task in lane_tasks if task.state in WAITING_STATES)
-        result.append(IdleLane(name, minutes, max(moments) if moments else None, left, backlog))
+        later = sorted(task.scheduled_at for task in lane_tasks if task.state == "scheduled" and task.scheduled_at)
+        result.append(IdleLane(name, minutes, max(moments) if moments else None, left, backlog,
+                               scheduled=sum(1 for task in lane_tasks if task.state == "scheduled"),
+                               next_scheduled=later[0] if later else None))
     return tuple(result)
 
 
@@ -508,7 +539,7 @@ class IdleWatchdog:
             if minutes <= self.idle_minutes or self._reported.get(lane.lane) == start:
                 continue
             self._reported[lane.lane] = start
-            shown = IdleLane(lane.lane, minutes, lane.last_active, lane.quota_left_percent, lane.backlog)
+            shown = replace(lane, idle_minutes=minutes)
             events.append(IdleEvent(lane.lane, now, minutes, lane.quota_left_percent, lane.backlog, shown.message))
         for name in set(self._first_seen) - seen:
             del self._first_seen[name]
@@ -643,13 +674,20 @@ def _render(data: Mapping[str, Any], finished, held, failed, idle, limit: int = 
     lines += ["", "## Now", ""]
     lanes = data["lanes"]
     if lanes:
-        lines += ["| lane | " + " | ".join(COUNT_STATES) + " |", "| --- " * (len(COUNT_STATES) + 1) + "|"]
-        lines += [f"| {lane or '?'} | " + " | ".join(str(counts[name]) for name in COUNT_STATES) + " |"
+        # the scheduled column only when a lane has a delayed task (the JSON always has it)
+        columns = [name for name in COUNT_STATES
+                   if name != "scheduled" or any(counts.get(name) for counts in lanes.values())]
+        lines += ["| lane | " + " | ".join(columns) + " |", "| --- " * (len(columns) + 1) + "|"]
+        lines += [f"| {lane or '?'} | " + " | ".join(str(counts[name]) for name in columns) + " |"
                   for lane, counts in lanes.items()]
         if len(lanes) > 1:
-            totals = [str(sum(counts[name] for counts in lanes.values())) for name in COUNT_STATES]
+            totals = [str(sum(counts[name] for counts in lanes.values())) for name in columns]
             lines.append("| all | " + " | ".join(totals) + " |")
-        lines += ["", "Held: waiting with a reason on record (a guard refusal too); stashed and queued: no hold on record."]
+        lines += ["", "Held: waiting with a reason on record (a guard refusal too); stashed and queued: no hold on record"
+                  + ("; scheduled: delayed, the queue enqueues them by itself." if "scheduled" in columns else ".")]
+        for item in data.get("scheduled") or ():
+            lines.append(f"- scheduled: {item['id']} [{item['lane'] or '?'}]" + (f" {item['label']}" if item["label"] else "")
+                         + f", enqueued by the queue at {_short(item.get('scheduled_at'))}")
     else:
         lines.append("No unfinished tasks in the queue.")
     lines.append("")
@@ -767,6 +805,9 @@ def _idle_suggestions(idle: Sequence[IdleLane]) -> list[str]:
         how_long = "with no activity on record" if lane.idle_minutes is None else f"for {lane.idle_minutes:.0f} min"
         if lane.backlog:
             result.append(f"lane {lane.lane} has been idle {how_long} with {lane.backlog} waiting: check why they are held")
+        elif lane.scheduled:  # delayed copies start by themselves; nothing is held (issue 49)
+            result.append(f"lane {lane.lane} has been idle {how_long} with nothing ready to run: {lane.scheduled_text}, "
+                          f"enqueued by the queue itself; queue its next job if it should not wait")
         else:
             result.append(f"lane {lane.lane} has been idle {how_long} and nothing is queued: queue its next job")
     return result

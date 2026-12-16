@@ -26,7 +26,7 @@ from trefoil.executors.pueue import DONE, PAUSED, PueueError
 from trefoil.doctor import GovernedQueue
 from trefoil.governor import (
     LOG_FILE, MODES, RELEASE, SHADOW, Governor, GovernorSettings, TickResult, counted_demands, find_folder,
-    load_governor_settings, make_client,
+    load_governor_settings, make_client, reason_key,
 )
 from trefoil.governor import profile as profile_task
 from trefoil.hardware.history import HardwareHistory, RecordingBackend, history_path
@@ -368,7 +368,8 @@ def _print_tick(ctx: Any, result: TickResult, shown: dict[int, tuple[Any, ...]])
         for note in outcome.notes:
             ctx.say(f"      {note}")
     for decision in result.decisions:
-        key = (decision.action, decision.reasons, decision.via, decision.notes)
+        # an unchanged hold is printed once, notes included; live numbers in it are no change (issue 49)
+        key = (decision.action, reason_key(decision.reasons), decision.via, reason_key(decision.notes))
         if shown.get(decision.task_id) == key and decision.action != RELEASE:
             continue
         shown[decision.task_id] = key
