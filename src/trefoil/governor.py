@@ -30,7 +30,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from trefoil import confignotes, danger, debt, diskwatch, gpuslot, ordering, ownerwords, report, research, routing, unreleased
+from trefoil import confignotes, danger, debt, diskwatch, gpuslot, groupwatch, ordering, ownerwords, report, research, routing, unreleased
 from trefoil.cards import EFFORTS, SEATS, Quota, parse_resource
 from trefoil.config import CONFIG_FILE, STATE_DIR, Config, ConfigError, Lane, load_extension_table
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask, GroupState, PueueClient
@@ -130,6 +130,13 @@ class GovernorSettings:
     analysis_from: tuple[str, ...] = ()  # lanes whose "## Analysis from <lane>" must follow the owner's words
     analysis_exempt_seats: tuple[str, ...] = ("commander",)  # seats that write the analysis, so need none yet
     research: research.ResearchSettings = field(default_factory=research.ResearchSettings)  # [governor.research]
+    # [governor.groups_paused]: group -> "hold" (default) | "force-start": a paused group's tasks are
+    # released one by one with `pueue start <id>`, and the group is never resumed (issue 47, D74)
+    groups_paused: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+
+    def force_starts(self, group: str, state: GroupState | None) -> bool:
+        """True when ``group`` is paused in the queue and the owner set it to ``"force-start"``."""
+        return groupwatch.force_starts(self.groups_paused, group, state)
 
 
 def governor_settings_from_table(
@@ -158,6 +165,9 @@ def governor_settings_from_table(
         [governor.groups]          # external group -> Trefoil lane
         agents = "codex"
 
+        [governor.groups_paused]   # while the queue has the group paused: "hold" (default) | "force-start"
+        agents = "hold"
+
         [[governor.infer]]
         pattern = "(?i)engine lock"
         resources = ["slot:engine", "lock:engine"]
@@ -172,7 +182,8 @@ def governor_settings_from_table(
     known = {"groups", "folder_pattern", "brief_files", "infer", "warmup_seconds", "stash_held_queued", "paused_by_governor",
              "pueue_exe", "pueue_config", "write_effort", "answer_files", "log_lines", "raise_parallel",
              "owner_words", "request_screen", "handoff_order", "analysis_from", "analysis_exempt_seats", "research",
-             "takeover_agreement_min", "order_file", "disk_sample_minutes", "disk_warn_gb_per_hour", "disk_scan_entries"}
+             "takeover_agreement_min", "order_file", "disk_sample_minutes", "disk_warn_gb_per_hour", "disk_scan_entries",
+             "groups_paused"}
     for key in table:
         if key not in known:
             problems.append(f"[governor] unknown key {key!r}")
@@ -189,6 +200,19 @@ def governor_settings_from_table(
             problems.append(f"[governor.groups] {group} names an unknown lane {lane!r}")
         else:
             groups[str(group)] = lane.strip()
+
+    groups_paused: dict[str, str] = {}
+    raw_paused = table.get("groups_paused", {})
+    if not isinstance(raw_paused, Mapping):
+        problems.append('[governor.groups_paused] must be a table of group = "hold" or "force-start"')
+        raw_paused = {}
+    for group, value in raw_paused.items():
+        if value not in groupwatch.MODES:
+            problems.append(f'[governor.groups_paused] {group} must be "hold" or "force-start"')
+        elif str(group) not in raw_groups:
+            problems.append(f"[governor.groups_paused] {group} is not a governed group in [governor.groups]")
+        else:
+            groups_paused[str(group)] = value
 
     pattern = table.get("folder_pattern", DEFAULT_FOLDER_PATTERN)
     if not isinstance(pattern, str) or not pattern:
@@ -322,6 +346,7 @@ def governor_settings_from_table(
         analysis_from=tuple(dict.fromkeys(item.strip() for item in analysis_from)),
         analysis_exempt_seats=tuple(dict.fromkeys(item.strip() for item in exempt)),
         research=research_settings,
+        groups_paused=MappingProxyType(groups_paused),
     )
 
 
@@ -946,6 +971,7 @@ class Governor:
         self.config_said = confignotes.Said(config.source or config.root / CONFIG_FILE)  # config notes, once per load
         self._config_logged: dict[str, tuple[str, ...]] = {}  # mode -> the notes of the newest config_notes row
         self.tasks: tuple[ExternalTask, ...] = ()  # what the last tick read
+        self.queue_groups: Mapping[str, GroupState] = MappingProxyType({})  # the groups the last tick read
         self.last_snapshot: GovernorSnapshot | None = None
         self.last_profiles: Mapping[int, TaskProfile] = MappingProxyType({})
 
@@ -1003,6 +1029,7 @@ class Governor:
             self._log_tick(result, {})
             return result
         self.tasks = tuple(tasks)
+        self.queue_groups = MappingProxyType(groups)  # after this tick's parallel calls, as it decides with them
         config_notes: list[str] = []  # about the config, not this tick: said once per config load (D48)
         if not self.settings.groups:
             config_notes.append("no governed groups: set [governor.groups] to map queue groups to lanes")
@@ -1243,8 +1270,10 @@ class Governor:
         self._danger_noted = False
         waiting = {mapping[t.group] for t in tick.by_id.values()
                    if t.group in mapping and t.status not in (RUNNING, DONE)}
+        # a paused group set to "force-start" still takes releases, so it can have a free slot too
         available = {lane for group, lane in mapping.items()
-                     if (state := tick.groups.get(group)) and state.status == RUNNING
+                     if (state := tick.groups.get(group))
+                     and (state.status == RUNNING or self.settings.force_starts(group, state))
                      and (not state.parallel or tick.group_count(group) < state.parallel)}
         quota = self.quota_states(tick.now)
         candidates = []
@@ -1424,7 +1453,13 @@ class Governor:
         if reading is None:
             reasons.append("no hardware reading; nothing is released without one")
         group = snapshot.groups.get(task.group)
-        if group is not None and group.status == "Paused":
+        force_start = self.settings.force_starts(task.group, group)
+        if force_start:
+            # the owner keeps the group paused and starts its tasks one by one (issue 47): every
+            # other check still applies, and the release is `pueue start <id>` for this task only
+            notes.append(f'group {task.group} is paused; groups_paused.{task.group} = "force-start": released task '
+                         f"by task with `pueue start {task.id}`, and the group is never resumed")
+        elif groupwatch.is_paused(group):
             reasons.append(f"group {task.group} is paused")
         if group is not None and group.parallel:
             in_group = tick.group_count(task.group, except_id=task.id)  # running and starting tasks; paused ones do not run
@@ -1478,7 +1513,10 @@ class Governor:
                 notes.append("it waits for more than a free lane slot, so new work in its lane may start meanwhile")
             return replace(base, action=HOLD, reasons=tuple(reasons), notes=tuple(notes))
         tick.released_lanes[lane] = task.id
-        return replace(base, action=RELEASE, via=_RELEASE_VIA[task.status], notes=tuple(notes))
+        # in a paused group set to "force-start" a stashed task is started directly: enqueued, it
+        # would wait as a queued task behind the paused group for the next restart or resume
+        via = "start" if force_start else _RELEASE_VIA[task.status]
+        return replace(base, action=RELEASE, via=via, notes=tuple(notes))
 
     # -- order file and `after` ----------------------------------------------------
 

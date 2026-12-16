@@ -7,12 +7,13 @@ import shutil
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
-from trefoil import __version__
+from trefoil import __version__, groupwatch
 from trefoil.adapters.base import AgentAdapter
 from trefoil.config import CONFIG_FILE, Config
-from trefoil.executors.pueue import ExternalTask
+from trefoil.executors.pueue import ExternalTask, GroupState
 from trefoil.hardware.base import HardwareBackend, HardwareReading
 from trefoil.jobqueue import JobQueue
 from trefoil.scheduler import over_threshold
@@ -35,6 +36,9 @@ class GovernedQueue:
     tasks: Sequence[ExternalTask] = ()
     records: Sequence[Mapping[str, Any]] = ()  # decision-log rows
     error: str = ""
+    group_states: Mapping[str, GroupState] = field(default_factory=dict)  # the queue's groups: paused, parallel
+    groups_paused: Mapping[str, str] = field(default_factory=dict)  # [governor.groups_paused]
+    now: datetime | None = None  # for "tasks started in the last hour"; None: that check is skipped
 
 
 @dataclass(frozen=True)
@@ -60,6 +64,8 @@ class DoctorReport:
     governor_error: str = ""  # why the external queue could not be read
     governed_counts: Mapping[str, int] = field(default_factory=dict)  # status -> tasks in the governed groups
     antigravity_lane: bool = False  # a lane already runs Antigravity (`agy` in its command)
+    paused_groups: tuple[groupwatch.PausedGroup, ...] = ()  # governed groups the queue has paused
+    paused_group_notes: tuple[str, ...] = ()  # paused "hold" groups where tasks started in the last hour (#47)
 
     def to_dict(self) -> dict[str, Any]:
         reading = self.hardware
@@ -109,6 +115,8 @@ class DoctorReport:
                 "started_without_release": [item.to_dict() for item in self.started_without_release],
                 "error": self.governor_error,
                 "external_queue": dict(self.governed_counts),
+                "paused_groups": [item.to_dict() for item in self.paused_groups],
+                "paused_group_notes": list(self.paused_group_notes),
             },
         }
 
@@ -136,10 +144,16 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
     if not antigravity_lane:
         clis.append(CliStatus("agy", "gemini", "agy", shutil.which("agy")))
     governed_counts: dict[str, int] = {}
+    paused: tuple[groupwatch.PausedGroup, ...] = ()
+    paused_notes: tuple[str, ...] = ()
     if governed and not governed.error:
         for task in governed.tasks:
             if task.group in governed.groups:
                 governed_counts[task.status] = governed_counts.get(task.status, 0) + 1
+        states, settings = governed.group_states, governed.groups_paused
+        paused = groupwatch.paused_groups(governed.tasks, states, governed.groups, settings)
+        if governed.now is not None:
+            paused_notes = groupwatch.started_in_paused(governed.tasks, states, governed.groups, settings, governed.now)
     counts: dict[str, int] = {}
     state_error = ""
     if queue is not None and config.db_path.exists():
@@ -172,6 +186,8 @@ def collect(config: Config, backend: HardwareBackend, adapters: Mapping[str, Age
         governor_error=governed.error if governed else "",
         governed_counts=governed_counts,
         antigravity_lane=antigravity_lane,
+        paused_groups=paused,
+        paused_group_notes=paused_notes,
     )
 
 
@@ -238,6 +254,8 @@ def render(report: DoctorReport) -> str:
             lines.extend(f"    - {item.describe()}" for item in report.started_without_release)
         else:
             lines.append("  started without release: none")
+        lines.extend(f"  {item.describe()}" for item in report.paused_groups)
+        lines.extend(f"  note: {note}" for note in report.paused_group_notes)
         if report.governed_counts:
             summary = ", ".join(f"{count} {state}" for state, count in sorted(report.governed_counts.items()))
             lines.append(f"  external queue, governed groups: {summary}")

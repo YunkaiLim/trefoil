@@ -154,7 +154,7 @@ BUSY = _reading(30000.0)  # 2000 MB free, under the 8000 MB limit below
 class Governor:
     """``trefoil gov run|shadow --once`` in this process, against the test's daemon, with fake hardware."""
 
-    def __init__(self, root: Path, daemon: Daemon, group: str):
+    def __init__(self, root: Path, daemon: Daemon, group: str, extra: str = ""):
         self.root = root
         self.daemon = daemon
         self.reading = IDLE
@@ -170,7 +170,8 @@ class Governor:
             "[hardware]\n"
             "gpu_probe = 'none'\n\n"
             "[hardware.thresholds]\n"
-            "ram_free_mb_min = 8000\n",
+            "ram_free_mb_min = 8000\n"
+            f"{extra}",
             encoding="utf-8",
         )
 
@@ -313,6 +314,30 @@ def test_a_paused_task_is_left_alone(project, daemon):
 
     assert daemon.tasks()[task_id][0] == "Paused"
     assert ["start", str(task_id)] not in gov.calls
+    assert gov.verbs() <= RELEASE_VERBS, gov.calls
+
+
+def test_force_start_in_a_paused_group_starts_by_id_and_never_resumes_the_group(project, daemon):
+    daemon.pueue("group", "add", "lanea")
+    daemon.pueue("parallel", "--group", "lanea", "5")
+    _folders(project, ["owner", "f1", "f2", "f3"])
+    owner = daemon.add(_sleep_command(120, "owner"), "lanea", stashed=False, root=project)
+    daemon.wait_for(lambda: daemon.tasks()[owner][0] == "Running")
+    daemon.pueue("pause", "--group", "lanea")  # the group and its running task
+    daemon.wait_for(lambda: daemon.tasks()[owner][0] == "Paused")
+    ids = [daemon.add(_sleep_command(120, name), "lanea", stashed=True, root=project) for name in ["f1", "f2", "f3"]]
+    gov = Governor(project, daemon, "lanea", extra="\n[governor.groups_paused]\nlanea = 'force-start'\n")
+
+    seen = gov.ticks(5)
+
+    assert max(seen) <= LANE_CAP and seen[-1] == LANE_CAP, seen
+    after = daemon.tasks()
+    assert daemon.status()["groups"]["lanea"]["status"] == "Paused"  # pueue start <id> leaves the group paused
+    assert after[owner][0] == "Paused"  # the group's paused task is never resumed
+    assert sum(after[task_id][0] == "Stashed" for task_id in ids) == len(ids) - LANE_CAP
+    assert [call for call in gov.calls if call[0] == "start"] == [
+        ["start", str(task_id)] for task_id in ids if after[task_id][0] == "Running"]
+    assert not any(call[0] == "enqueue" for call in gov.calls)  # started directly, never queued first
     assert gov.verbs() <= RELEASE_VERBS, gov.calls
 
 

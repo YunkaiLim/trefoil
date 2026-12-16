@@ -92,6 +92,10 @@ agents = "codex"
 writers = "claude"
 research = "gemini"
 
+[governor.groups_paused]            # while the queue has a governed group paused (GOVERNOR.md 8.15):
+agents = "hold"                     # "hold" (the default): nothing new is released in it;
+                                    # "force-start": released task by task with `pueue start <id>`, the group never resumed
+
 [governor.research]                 # optional: before every task runs, one lane looks for reusable work (8.14)
 lane = "gemini"
 command = "research-cli --task-dir {task_dir} --prompt-file {request} --out {report} {log_dirs}"

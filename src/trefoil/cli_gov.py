@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from trefoil import agreement, brieflint, danger, debt, diskwatch, guards, methods, ownerwords, planner, quick, report, routing, skills
+from trefoil import agreement, brieflint, danger, debt, diskwatch, groupwatch, guards, methods, ownerwords, planner, quick, report, routing, skills
 from trefoil.config import ConfigError
 from trefoil.effort import load_rules
 from trefoil.exitcodes import EXIT_OK, EXIT_PROBLEMS, EXIT_USAGE
@@ -186,10 +186,11 @@ def governed_queue(ctx: Any) -> GovernedQueue | None:
     if not settings.groups:
         return None
     try:
-        tasks = make_client(ctx.config, settings, run=ctx.services.pueue_run or subprocess.run).status()
+        tasks, states = make_client(ctx.config, settings, run=ctx.services.pueue_run or subprocess.run).read()
     except Exception as exc:  # noqa: BLE001 - pueue missing, not running, or an unreadable status
         return GovernedQueue(settings.groups, error=str(exc))
-    return GovernedQueue(settings.groups, tasks, read_decision_log(ctx.config.state_dir / LOG_FILE))
+    return GovernedQueue(settings.groups, tasks, read_decision_log(ctx.config.state_dir / LOG_FILE),
+                         group_states=states, groups_paused=settings.groups_paused, now=ctx.services.clock())
 
 
 def _governor(ctx: Any, record: bool = True) -> Governor:
@@ -435,7 +436,8 @@ def _gov_agreement(ctx: Any) -> int:
     tasks = client.status()  # a PueueError is printed by @_problems
     rows = read_decision_log(ctx.config.state_dir / LOG_FILE)
     result = agreement.compare(rows, tasks, settings.groups, now, since=since, window_minutes=args.window_min,
-                               tick_seconds=args.tick_s, threshold=settings.takeover_agreement_min)
+                               tick_seconds=args.tick_s, threshold=settings.takeover_agreement_min,
+                               groups_paused=settings.groups_paused)
     if args.json:
         ctx.say(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
     else:
@@ -473,6 +475,9 @@ def _gov_explain(ctx: Any) -> int:
                 f"{', '.join(f'{name} -> {mapped}' for name, mapped in governor.settings.groups.items()) or 'nothing'})")
         return EXIT_OK
     ctx.say(f"lane {lane}, seat {task_profile.seat or '-'}, folder {task_profile.folder or '-'}")
+    for paused in groupwatch.paused_groups(governor.tasks, governor.queue_groups, {task.group: lane},
+                                           governor.settings.groups_paused):
+        ctx.say(paused.describe())
     ctx.say(f"effort {task_profile.effort or '-'} ({task_profile.effort_source or 'none'}): {task_profile.effort_reason}")
     if governor.model_for is not None and task_profile.effort:
         ctx.say(f"model: {governor.model_for(lane, task_profile.effort)}")
@@ -749,12 +754,14 @@ def _deliver_report(ctx: Any, *, governor: Governor | None = None, since: dateti
     report_settings = report.load_settings(ctx.config.root)
     rules = load_rules(ctx.config.root)
     notes: list[str] = []
+    states: Mapping[str, Any] | None = None  # the queue's groups; None: not read
     if governor is not None:
         tasks = list(governor.tasks)
+        states = governor.queue_groups
         since = since or report.report_since(now, _last_report(ctx), report_settings, first=first)
     elif settings.groups:
         try:
-            tasks = make_client(ctx.config, settings, ctx.services.pueue_run or subprocess.run).status()
+            tasks, states = make_client(ctx.config, settings, ctx.services.pueue_run or subprocess.run).read()
         except Exception as exc:  # the decision log still says a lot
             tasks = []
             notes.append(f"the queue could not be read: {exc}")
@@ -772,7 +779,7 @@ def _deliver_report(ctx: Any, *, governor: Governor | None = None, since: dateti
         report_settings=report_settings, rules=rules, planner_settings=planner.load_settings(ctx.config.root),
         power=FullPower(ctx.config.state_dir, rules, ctx.services.clock), lane_holds=holds, notes=notes,
         debt_items=owed, pull_requests=pulls, debt_notes=pull_notes,
-        drives=_drives(ctx.config, settings, tasks),
+        drives=_drives(ctx.config, settings, tasks), groups=states,
     )
     if not quiet:
         ctx.say(json.dumps(built.to_dict(), indent=2, ensure_ascii=False) if as_json else built.markdown.rstrip("\n"))
