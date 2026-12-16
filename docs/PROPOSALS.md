@@ -295,3 +295,22 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **Observed.** The owner's line makes the arena the interview and the points ledger the training. Today the two do not touch (D62, P31).
 
 **Proposal.** When a lane has no production record yet, let the governor show the arena's placement next to its empty score, clearly marked as an interview result, and stop showing it once real evidence exists. Still steering nothing by itself.
+
+## P40. Model-written summaries of old sessions
+
+**Observed.** "Compress" can also mean making a long session short in words, as Claude Code's `/compact` does within a conversation. D73 builds whole-file copies and a digest line written without a model.
+
+**Proposal.** An optional `[sessions] summarize_lane`: after a copy, queue a low-effort task for that lane with the digest and the session's redacted text, and keep its summary next to the copy in the archive. Off by default; it spends tokens daily and sends transcripts to a model, which is the owner's call.
+
+## P41. Let the governor start the day's run
+
+**Observed.** The daily run needs an OS scheduler the owner installs (D75). An owner who keeps `gov run` going already has a loop that runs all day.
+
+**Proposal.** `[sessions] in_governor = true`: between ticks, `gov run` calls `compact --if-due` after `at`, at most once a day, logged like other governor notes. Kept off until the lead decides whether the governor should do housekeeping that is not about tasks.
+
+## P42. Point research at the digests by default
+
+**Observed.** The research lane reads the folders in `[governor.research] log_dirs` (D51). The digests are a small, redacted index of every archived session.
+
+**Proposal.** When `[sessions]` is set and `digests = true`, add `<archive>/digests` to the research lane's folders unless the owner lists them himself. Not done now, because it widens what research reads without the owner asking.
+

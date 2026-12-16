@@ -141,3 +141,15 @@ uv run trefoil --project first-project arena report --game duel
 ```
 
 It measures reasoning and code written from a specification, not long coding tasks. Read [the arena guide](docs/ARENA.md) first: it covers the by-hand route for tools without a headless CLI, the revision rounds and the limits of the bot sandbox.
+
+## Compact the tools' session histories every day
+
+Claude Code, Codex and Antigravity keep every session on disk. `trefoil sessions` packs the sessions that have gone quiet into one compressed archive, each copy checked byte for byte. By default the tools' own files are not touched; `mode = "move"` in `[sessions]` also frees their space, and `trefoil sessions restore` puts any of them back.
+
+```
+uv run trefoil --project first-project sessions plan       # what would happen; changes nothing
+uv run trefoil --project first-project sessions compact
+uv run trefoil --project first-project sessions schedule   # prints the daily line for this computer
+```
+
+Read [the guide](docs/SESSIONS.md) for where each tool keeps its history, what happens to the originals in each mode, and how to restore.

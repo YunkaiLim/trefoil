@@ -288,6 +288,7 @@ _EXTENSION_TABLES = {
     "power",
     "reclaim", "channel", "scoring", "feedback", "entropy",  # the v1.2 owner requirements (CREW.md)
     "arena",
+    "sessions",  # daily compaction of the vendor CLIs' session histories (SESSIONS.md)
 }
 
 

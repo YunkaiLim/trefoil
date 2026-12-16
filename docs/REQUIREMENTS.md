@@ -285,6 +285,19 @@ The reading:
 
 Defaults that were set by his assistant while relaying these messages, and not by the owner himself, are listed as such in `STATUS.md` under "Needs lead or owner": fundamentals consistent within a stretch; figures dated by publication day; delisted companies kept; fees and slippage; risk-adjusted return and deepest fall shown beside profit; news and cases generated on the owner's computer at run time, never committed, each marked synthetic, with no wrongdoing by named real people; a square-root price impact scaled to turnover; turn order rotating daily; three versions (silent with no channel, silent with the channel, an explicit ban); and that the lanes checking a report read the logs it was built from.
 
+## v1.5 owner requirement: compact the session histories every day
+
+From the project owner on 2026-12-16 (UTC), in one message. His words come first, unchanged; the English under them is the reading the code follows. Where the two differ, his words are right and the reading is wrong. Design: `SESSIONS.md`.
+
+> trefoil 我需要你帮我增加一个 功能就是每日定期压缩codex/claude和antigravity的会话历史功能可以吗？
+
+The reading:
+
+1. **Every day, on a schedule.** One command does a run (`trefoil sessions compact`); a daily scheduler on the owner's computer calls it, and a second run on the same day does nothing.
+2. **The three tools' own histories.** Codex CLI, Claude Code and Antigravity, in the folders where each keeps its sessions, each folder configurable.
+3. **"Compress" as compressed copies.** Sessions that have gone quiet are packed into one archive, whole and verified, so each stays usable by its tool (after a restore) and by Trefoil's readers. A model-written summary of each session is the other reading; it is a proposal (P40), not built.
+4. **The originals are safe by default.** The default changes nothing in the tools' folders. Removing originals to free space is the owner's setting, and every removal can be undone byte for byte. Antigravity's originals stay unless the owner allows them to move as well.
+
 ## Technical direction
 - Python 3.11+, managed with `uv`; the official MCP Python SDK; `nvidia-ml-py` and `psutil` for hardware; SQLite for state; `pytest`.
 - Windows 11 with NVIDIA comes first. Keep OS- and GPU-specific code behind a small backend interface so contributors can add others.
