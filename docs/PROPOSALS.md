@@ -301,3 +301,9 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **Observed.** The look check (D73) holds and warns, but someone has to run `trefoil entropy look-judge`, or a lane has to answer `LOOK_CHECK_REQUEST.md`. The governor says "look check due" after three finished tasks and does nothing more. References are kept as path and hash: if the owner moves or edits a file, the look check stops until he seals again.
 
 **Proposal.** (a) When a look is due, let the governor add one small task for the looking lane that runs the capture command and the look, with a cap per day, as P29 proposes for goal checks. It starts the owner's build and spends another lane's tokens without him asking each time, so it is his decision. (b) Optionally copy sealed references into `.trefoil/references/` under their hash, with a size limit, so a moved file does not stop the check. (c) Optionally require that the looking lane is from another vendor than the working lane, read from the two lanes' `adapter` in config.
+
+## P41. Let a later attempt release what waits for a superseded one, and use the run window everywhere
+
+**Observed.** D74 links retries that share a task folder and lists a failed attempt that a later one made good as superseded. Tasks that wait for the earlier attempt by its queue id still wait for that id: a `partial` attempt keeps them held until a reviewer's `REQUEST_CHECK.md` says met, even when a later attempt ended `ok`. The v1.2 records at the finish (`OUTPUTS.txt` versions, the usage file, the entropy check file) still read only files newer than the run's start, not the full run window.
+
+**Proposal.** (a) Count a later attempt of the same work that ended `ok` as the success of an earlier one for `after` lists and queue dependencies, said in the hold reason when it applies; it changes what is released, so it is the owner's decision. (b) Read the crew records of the finish through the same run window as the answer files.

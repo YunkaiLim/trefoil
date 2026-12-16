@@ -197,7 +197,7 @@ The goal used by `duplicate-goal-running` and `restart-same-goal` is the card's 
 
 ### 8.4 Finished tasks
 
-Each finished task of a governed group is handled once per mode; `.trefoil/governor_seen.json` (run) and `.trefoil/governor_seen.shadow.json` (shadow) remember which, so a shadow process never uses up an outcome that run mode must act on. On the very first run of a mode the tasks that are already finished are only marked as seen, so old failures do not hold lanes now; lane holds that are still running are restored from the `outcome` rows of the decision log instead, whichever mode wrote them. Shadow mode records nothing for routing and counts nothing for guard proposals. For the others, `failures.classify` reads the exit result from the queue, the last `log_lines` lines of `pueue log` and the final answer from `answer_files` in the task folder (files older than the run are ignored). After a failed exit the class whose matching line comes last in the log wins; a lane's `exhaustion_patterns` match whole words in the log only. After a clean exit the answer counts as a quota or content-filter stop only when it is nothing but the vendor's message. The decline line of `seats/DECLINE.md` (`DECLINED (<class>): ...`) counts as `declined`; an answer that opens by saying the task cannot be done and backs it with technical evidence is `limit`; an executor's preflight verdict `blocked: ...` (or a fresh `NEEDS_LEAD.md` that opens with `blocked:`) is `blocked`. The handling stays on the release side:
+Each finished task of a governed group is handled once per mode; `.trefoil/governor_seen.json` (run) and `.trefoil/governor_seen.shadow.json` (shadow) remember which, so a shadow process never uses up an outcome that run mode must act on. On the very first run of a mode the tasks that are already finished are only marked as seen, so old failures do not hold lanes now; lane holds that are still running are restored from the `outcome` rows of the decision log instead, whichever mode wrote them. Shadow mode records nothing for routing and counts nothing for guard proposals. For the others, `failures.classify` reads the exit result from the queue, the last `log_lines` lines of `pueue log` and the final answer from `answer_files` in the task folder, read only inside the run's own time window (see "A run's own files" below). An exit code that `[governor] exit_codes` maps gives its kind first. After a failed exit the class whose matching line comes last in the log wins; a lane's `exhaustion_patterns` match whole words in the log only. After a clean exit the answer counts as a quota or content-filter stop only when it is nothing but the vendor's message. The decline line of `seats/DECLINE.md` (`DECLINED (<class>): ...`) counts as `declined`; an answer that opens by saying the task cannot be done and backs it with technical evidence is `limit`; an executor's preflight verdict `blocked: ...` (or a `NEEDS_LEAD.md` of this run that opens with `blocked:`) is `blocked`; otherwise a done marker whose first non-empty line opens with one of `partial_markers` is `partial`. The handling stays on the release side:
 
 | Class | What the governor does |
 | --- | --- |
@@ -206,10 +206,41 @@ Each finished task of a governed group is handled once per mode; `.trefoil/gover
 | `limit` | recorded for routing as `limit` (the lane is not asked again for the card) and a note to check the evidence; rerouted like a decline only when `[routing] reroute_on` lists `limit` |
 | `off-request` | a clean run whose result does not meet the owner's request (8.13, D49): recorded for routing as `failed`, and tasks that wait for it stay held |
 | `blocked` | a note for the commander; not recorded for routing (the brief lacked something, not the lane) |
+| `partial` | the run says it is only partly done (D74): never counted as delivered and not recorded for routing; tasks that wait for it stay held, as for `off-request`, until a reviewer's `REQUEST_CHECK.md` says `Request check: met` |
 | `unknown` | counted; the second sighting writes a guard proposal (`trefoil guards proposals`, `trefoil guards accept NAME`) |
 | `lock-timeout`, `transient`, `build-broken`, `time-box`, `content-filter`, `cancelled` | a note saying what to do; dependents of a broken build stay held by their dependency |
 
-The governor leaves the finished record intact. Outcomes `ok`, `declined`, `punted`, `limit`, `build-broken`, `time-box` and `unknown` go to `.trefoil/routing.jsonl` in run mode (a clean run counts as `passed`); quota, cancellation, lock waits, network errors, content filters and stated blockers say nothing about a lane's work and are not recorded there. Outcome lines in the decision log carry `decision: finished | failed` and `class`, which the report reads.
+The governor leaves the finished record intact. Outcomes `ok`, `declined`, `punted`, `limit`, `build-broken`, `time-box` and `unknown` go to `.trefoil/routing.jsonl` in run mode (a clean run counts as `passed`); quota, cancellation, lock waits, network errors, content filters, stated blockers and partial results say nothing about a lane's work and are not recorded there. Outcome lines in the decision log carry `decision: finished | failed` and `class`, which the report reads: a finished task is listed with the class the governor gave it, so a clean exit whose result is `partial`, `off-request`, `declined` or `blocked` is under "Failed".
+
+#### A run's own files, retries and a wrapper's exit codes (issue 41, D74)
+
+A retry after a quota stop is a new queue task that works in the **same task folder**. So every file the outcome handler reads there counts for a run only when it was last written inside that run's window: the answer files, `NEEDS_LEAD.md`, the executor's `PREFLIGHT.md` and `REQUEST_CHECK.md`. The window runs from the run's start minus `answer_grace_seconds` to its end plus the same, and it is cut at the end of an earlier run and at the start of a later run of the same folder, so the grace never reaches into a neighbouring run. A run with no file in its window has no final answer; it never borrows one from another run of the folder.
+
+Queue tasks of the same folder with the same label are attempts of the same work (Trefoil's own copy suffixes `-rq` and `-rr` are left out; a re-queue copy of an unlabelled task carries that task's id). The outcome notes, `gov explain` and the report link them: `retry of task 12 (quota)`, `retried as task 13 (quota) and task 14 (ok)`. A failed attempt that a later one made good is *superseded*: the report lists it under "Superseded", not under "Failed". A task of the same folder with another label (a review seat, a research task) is other work: it only cuts the window.
+
+Agents often run behind a wrapper that turns the result into an exit code. `exit_codes` maps those codes to existing failure kinds; an unknown kind name, a code that is not a whole number, and `0` are config errors. A mapped code wins over the built-in exit-code rules and the log patterns (for `quota` the reset hint is still read from the log); an unmapped code is classified as before, `unknown` when nothing else matches.
+
+```toml
+[governor]
+answer_files = ["DONE.txt", "REPORT.md", "NEEDS_LEAD.md"]
+answer_grace_seconds = 120                        # default; 0 to 3600
+exit_codes = { 10 = "blocked", 20 = "quota" }     # default: none
+partial_markers = ["partial", "blocked", "not done"]   # default; [] turns the check off
+```
+
+`partial_markers` are read in any case, as a whole word or phrase, on the first non-empty line of each answer file except `NEEDS_LEAD.md` (leading Markdown marks such as `#`, `**` or `>` are skipped): `PARTIAL`, `partial: tests left`, `# Not done` and `BLOCKED` make the run `partial`; `Partially rewrote the parser` does not. `NEEDS_LEAD.md` and the preflight verdict keep their meaning: a `blocked:` there is `blocked`, also when a done marker says partial.
+
+#### Paused runs (issue 46, D74)
+
+Each tick the governor notes the governed tasks it sees paused. The first sighting writes one `event: paused` row (task, lane, label, the run's start, `paused_at`); the first sighting of the same run running again writes one `event: resumed` row with `resumed_at`, `paused_s` and `paused_for` (`2h 0m`). A run that was resumed and finished between two ticks is closed at its end; one killed while paused gets no `resumed` row. The open pauses are read back from the decision log once per mode, so a restart does not report a pause again. The times are the governor's sightings, exact to one tick.
+
+The report lists the pauses on record under "Paused runs", and every answer file a run last wrote between `paused_at` and `resumed_at` as "written while the task was paused, may be stale": what it says (a lock it named, a test it ran) may no longer hold. `gov explain` shows the same for one task.
+
+**Pausing running agents** (no behaviour of its own; the governor never pauses, resumes or kills anything for this):
+
+- prefer stashing queued work over pausing running agents: a stashed task has not started, so it holds nothing;
+- a paused agent keeps its memory, its open files and any half-written shared files; code it wrote but did not finish stays live in a shared tree for the whole pause, and another task may build or test on top of it;
+- wall-clock time boxes keep counting while a task is paused, so a resumed task may run out of its box early.
 
 #### Quota reset time
 
@@ -268,7 +299,7 @@ Everything here reads: the task list, the task folders, the decision log and `gh
 
 ### 8.5 Differences from sections 5-7
 
-- `failures.classify(exit_result, log_tail, final_text, *, quota_patterns)` takes the final answer too and returns `FailureClass(kind, evidence, reset_hint)`. Kinds add `content-filter` (handling `hold_for_rewording`), `limit` and `blocked` (handling `warn`) and the non-failure `ok`; `unknown` has the handling `propose_guard`.
+- `failures.classify(exit_result, log_tail, final_text, *, quota_patterns, exit_codes)` takes the final answer too and returns `FailureClass(kind, evidence, reset_hint)`. Kinds add `content-filter` (handling `hold_for_rewording`), `limit` and `blocked` (handling `warn`), `partial` (handling `block_dependents`, D74) and the non-failure `ok`; `unknown` has the handling `propose_guard`.
 - `GuardContext` also carries `records` (review record, manifest) and `settings` (the `[guards]` keys), so examples state the settings they need.
 - Routing is `routing.next_lane(category, history, candidates, policy, *, card, text)` and returns `RouteDecision(lane, reason, refused, limit, scores)`. Results are `passed`, `failed`, `declined`, `punted` and `limit`; a decline can carry a class (`hard-limit`, `fit`, `capacity`, `rule-conflict`).
 - The preflight verdict is `go` or `blocked: <why>`; `GO-WITH-NOTES` and `HOLD` are also read.
@@ -283,7 +314,7 @@ Everything here reads: the task list, the task folders, the decision log and `gh
 | `trefoil gov run [--once] [--interval S] [--ticks N]` | decide, log and release |
 | `trefoil gov status [--limit N] [--json]` | the last record per task, lane holds, full power |
 | `trefoil gov status --html FILE [--hours H] [--utc]` | one self-contained HTML page (no network, no script; light and dark): lanes with caps (and scaled caps from `scale` events), running/paused/held/stashed/queued per lane, each held task's reasons, the hardware trend of the last `H` hours (default 6) as inline SVG with the absolute limits, quota windows, dated effort caps, lane holds, full power, the last record and the last report. `FILE` `-` prints it. It reads the queue with `pueue status --json` only. The trend comes from `.trefoil/hardware.jsonl`, where `gov shadow` and `gov run` append one reading per tick (cut back to the last 48 h once it passes 2 MB) |
-| `trefoil gov explain TASK_ID` | profile, effort, `after` list, decision (with "waiting for #N" or "order position k"), guard hits or finished-task class; writes nothing |
+| `trefoil gov explain TASK_ID` | profile, effort, `after` list, decision (with "waiting for #N" or "order position k"), guard hits or finished-task class, with the other attempts of the same work and the run's pauses; writes nothing |
 | `trefoil gov agreement [--since T] [--window-min N] [--tick-s S] [--json]` | shadow decisions against the queue's real start times (8.8); exit 0 only when ready to take over; reads only |
 | `trefoil quick BRIEF --area A --lane L --dir D [--why W] [--dry-run] [--force]` | a task folder from a short brief (`TASK.md` with Why, Your call, a blocker exit and the hard-limits block; `EFFORT.txt` with its reason, allowed writes, done criteria). A brief that matches a hard limit is refused; `TASK.md` is linted and a lint error refuses the folder unless `--force` |
 | `trefoil guards list \| test \| proposals \| accept NAME` | the guards in force, their examples, drafts from repeated unknown failures |
