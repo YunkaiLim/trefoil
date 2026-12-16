@@ -113,6 +113,9 @@ class Market(Game):
     revisions = 2
     max_decisions = data.HORIZONS[-1] + 10
     fresh_seeds = 1000
+    note = ("Paper trading on a simulated market: no real money, no broker, no order ever leaves this computer. "
+            "Company names are real on purpose; the prices and figures under a name may be another company's, and "
+            "every news item and legal case is written by the game and is about no real company or person.")
 
     def __init__(self, blind: bool = False) -> None:
         self.blind = blind

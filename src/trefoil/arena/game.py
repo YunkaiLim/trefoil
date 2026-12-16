@@ -43,6 +43,7 @@ class Game:
     revisions = 2  # times a lane may rewrite its bot after seeing its own matches
     max_decisions = 2000  # a match is stopped and adjudicated by ``result`` after this many
     fresh_seeds = 0  # not 0: each revision round is scored on new seeds, this many further on (see docs/ARENA.md)
+    note = ""  # one paragraph shown with the game's results, for what a reader must know before the numbers
     relay = False  # True: a lane's bot of round N plays month N+1 of a match (``view["month"]``), its newest the rest
 
     def rules(self) -> str:
