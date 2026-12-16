@@ -79,9 +79,10 @@ def _regret(game: Game, state: Any, seat: int, legal: Sequence[Any], chosen: Any
 
 
 def play(game: Game, players: Sequence[Player], seed: int, *, record: bool = False, analyze: bool = False) -> dict:
-    """Play one match. Raises ``PlayerFailure`` when a live call could not be made. A game with
-    a shadow has the same players play it too (never a live one: that would double the calls),
-    and what the game makes of the two runs joins the match's detail."""
+    """Play one match. Raises ``PlayerFailure`` when a live call could not be made or a bot
+    cannot be given its memory limit. A game with a shadow has the same players play it too
+    (never a live one: that would double the calls), and what the game makes of the two runs
+    joins the match's detail."""
     outcome, state = _match(game, players, seed, record=record, analyze=analyze)
     shadow = game.shadow()
     if shadow is not None and all(player.kind != LIVE for player in players):
@@ -139,9 +140,8 @@ def _match(game: Game, players: Sequence[Player], seed: int, *, record: bool, an
                     tally["token_calls"] += 1
                 if answer.problem:
                     problem = answer.problem
-                    key = {"timeout": "timeouts", "crash": "crashes", "call cap": "capped", "dead": ""}.get(
-                        problem, "errors"
-                    )
+                    key = {"timeout": "timeouts", "crash": "crashes", "memory": "crashes", "call cap": "capped",
+                           "dead": ""}.get(problem, "errors")
                     if key:
                         tally[key] += 1
                 else:
@@ -416,7 +416,7 @@ class RunSummary:
     game: str
     mode: str
     matches: int = 0
-    abandoned: str = ""  # why a live series stopped early
+    abandoned: str = ""  # why the run stopped early (a PlayerFailure)
     logs: int = 0
     replays: tuple[str, ...] = ()
 
@@ -436,7 +436,8 @@ def tournament(
     progress: Callable[[int, int], None] | None = None,
 ) -> RunSummary:
     """Play a schedule (the full one unless ``tables`` is given) and record every match.
-    A match a live call failed in is not recorded, and ends the run there."""
+    A match a player failed in (a live call, a bot without its memory limit) is not recorded,
+    and ends the run there."""
     entrants = padded(game, list(entrants))
     plan = list(tables) if tables is not None else schedule(game.seats, entrants, seeds)
     summary = RunSummary(new_run_id(clock(), game.name), game.name, mode)

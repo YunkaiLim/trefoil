@@ -278,6 +278,8 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 
 **Proposal.** Reuse a finished table when the bot file, the engine version and the seeds are the same; and limit a bot's memory on Windows with a job object.
 
+**Taken up in part.** The memory limit on Windows is D79 (issue #42). Reusing finished tables is still open.
+
 ## P37. Seeds balanced by kind of market
 
 **Observed.** The default 20 seeds of `market` hold 13 spliced, 5 mixed and 2 real markets. A per-kind figure from 2 matches says nothing.

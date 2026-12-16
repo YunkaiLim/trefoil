@@ -134,8 +134,8 @@ as one JSON object.
 - No files, no network, no `eval`, `exec`, `open`, `getattr`, and no names that start with two
   underscores (defining methods such as `__init__` is fine).
 - Clock: {move_ms} ms for each decision and {load_ms} ms to load. Memory: {memory_mb} MB.
-  A bot that runs over its clock or crashes is stopped for the rest of that match and the safe
-  default is played for it every time.
+  A bot that runs over its clock, goes over its memory or crashes is stopped for the rest of
+  that match and the safe default is played for it every time.
 
 ## Your plan
 

@@ -41,7 +41,7 @@ A second independent audit ran the tool against a copy of a working queue's log 
 - **A queue doctor cannot read** still exits 0: it is not a configuration problem, and doctor must work with a broken setup.
 - **`gov explain` under `gov run`** uses run mode's scaled caps, but the `effort-streak` guard still counts shadow's releases there.
 - **Not code.** The audit's production-config findings (an inference rule for GPU work that also matches briefs saying a tool must not be run, a group parallel above its lane cap, disk sampling off) belong to that installation's `trefoil.toml`. The wording of issues #42 and #45 and old branches with private author names are for the owner.
-- **#42.** Arena bots have no memory limit on Windows.
+- **#42, done (D79).** Arena bots on Windows now run in a job object holding `memory_mb`; a bot whose limit cannot be set is not played. macOS uses the POSIX path but is untested (CI runs Linux and Windows).
 - **P41.** A later attempt that ended `ok` does not release what waits for the earlier attempt's queue id.
 - **Not built.** Burst detection (#44, item 3). Exit codes per lane (D76 keeps the option open).
 - **Not run against a real queue.** None of these fixes has met the field queue yet. Next: restart the shadow run on this build, run another shadow day, then `gov agreement` again.

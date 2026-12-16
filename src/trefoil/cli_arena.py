@@ -324,6 +324,10 @@ def _play(ctx: Any) -> int:
     )
     ctx.say(f"Recorded {summary.matches} matches as run {summary.run}; kept {summary.logs} match logs for the "
             f"lanes' next round and {len(summary.replays)} replays.")
+    if summary.abandoned:
+        # A bot that cannot be given its memory limit is not played (D79); that match is not in the ledger.
+        ctx.complain(f"the run stopped: {summary.abandoned}. The match it stopped in was not recorded.")
+        return EXIT_PROBLEMS
     ctx.say(f"'trefoil arena report --game {game.name}' shows the numbers; 'trefoil arena site' writes the page.")
     return EXIT_OK
 
@@ -367,7 +371,7 @@ def _play_live(ctx: Any, game: Game, settings: ArenaSettings, first: int, matche
     ctx.say(f"Recorded {summary.matches} of {matches} live matches as run {summary.run}.")
     if summary.abandoned:
         # A call that could not be made says nothing about the model, so that match is not in the ledger.
-        ctx.complain(f"a live call failed ({summary.abandoned}); the match it was in was not recorded")
+        ctx.complain(f"a live match stopped ({summary.abandoned}); it was not recorded")
         return EXIT_PROBLEMS
     return EXIT_OK
 
