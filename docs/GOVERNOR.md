@@ -202,7 +202,7 @@ Each finished task of a governed group is handled once per mode; `.trefoil/gover
 | Class | What the governor does |
 | --- | --- |
 | `quota` | hold new releases until the vendor reset or local deadline. Run mode persists the hold and can submit one opt-in copy (D41) |
-| `declined`, `punted` | the outcome is recorded for routing and a reroute suggestion (`routing.next_lane`, among lanes a governed group runs, never the lane that declined) is logged; with `[routing] reroute = "copy"` (the default) one stashed copy goes to that lane, chosen among every governed lane, local models included (8.12, D50, D51); a hard limit blocks the card in every lane |
+| `declined`, `punted` | the outcome is recorded for routing and a reroute suggestion (`routing.next_lane`, among lanes a governed group runs, never the lane that declined) is logged; with `[routing] reroute = "copy"` (the default) one stashed copy goes to that lane, chosen among every governed lane, local models included (8.13, D50, D51); a hard limit blocks the card in every lane |
 | `limit` | recorded for routing as `limit` (the lane is not asked again for the card) and a note to check the evidence; rerouted like a decline only when `[routing] reroute_on` lists `limit` |
 | `off-request` | a clean run whose result does not meet the owner's request (8.13, D49): recorded for routing as `failed`, and tasks that wait for it stay held |
 | `blocked` | a note for the commander; not recorded for routing (the brief lacked something, not the lane) |

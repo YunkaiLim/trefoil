@@ -1,5 +1,4 @@
-# Trefoil handoff • 2026-12-16 (integration, hardening, owner's words, crew records, the look check)
-# Trefoil handoff • 2026-12-16 (integration, hardening, owner's words, crew records, arena)
+# Trefoil handoff • 2026-12-16 (integration, hardening, owner's words, crew records, the look check, arena)
 
 Thirteen branches, twelve draft pull requests. Nothing here is merged; the lead merges.
 
@@ -131,7 +130,7 @@ The owner asked for five things; his message is quoted in full in [REQUIREMENTS.
 | 4. Feedback: other models report a model's serious mistake; right and wrong judgments counted; fewer needless questions to him | #38 | same | D55 | `trefoil feedback report / judge / inbox / stats / digest`. A report counts only after a verdict from the record, a third lane or the owner; reporters get a reliability figure; the inbox holds only what the crew could not settle. |
 | 5. Entropy: when the request has been compressed to nearly nothing, compare goal and result, by him or by a check, before going on | #39 | `duet/crew-4-entropy` | D56 | The sealed words become numbered criteria; another lane marks each `met`, `violated` or `dropped` in `GOAL_CHECK.md`; entropy is the weighted share lost. Marks at 0.5 or a lost hard criterion hold the next release with the lost criteria listed; a word count warns, and holds only once its threshold is fitted to production labels. `trefoil entropy criteria / check / request / judge / confirm / drifted / calibrate`. |
 
-**Added to #39 on 2026-12-16, at the owner's word ("加进去"): the look check and reports about a slacking reviewer** (D57, CREW.md section 6 and the new paragraph in section 4; his words are in REQUIREMENTS.md, "Addition to item 5 and item 4"). His example: he asks for a AAA-level game and the work slides into the style of a cheap browser game, which a check of text against criteria does not see.
+**Added to #39 on 2026-12-16, at the owner's word ("加进去"): the look check and reports about a slacking reviewer** (D73, CREW.md section 6 and the new paragraph in section 4; his words are in REQUIREMENTS.md, "Addition to item 5 and item 4"). His example: he asks for a AAA-level game and the work slides into the style of a cheap browser game, which a check of text against criteria does not see.
 
 - `trefoil entropy refs --add FILE ...` seals reference pictures or clips for a sealed request (path and SHA-256 in `.trefoil/references.jsonl`; a changed file is not used).
 - `trefoil entropy look-judge` runs the owner's `capture` command, shows his words, the references and the newest shots to the lane under `[entropy.look]`, and records `Look: 0..1` with its `Off:` lines; `look-request` and `look-answer FILE --by LANE` do the same by hand. A look by the lane whose work it is does not count.
@@ -149,13 +148,13 @@ Needs lead or owner (each pull request has the full list):
 - **#37.** Two ways to the phone: a file in a folder the owner already syncs, or `serve` on the home network with a token in the address. No tunnel, no account, nothing sent out. Which one is his choice; plain HTTP on a LAN is readable by others on that LAN.
 - **#38.** Scores are displayed only; letting them choose the lane is P26. Creativity and companionship have a score only when the owner rates them. Token numbers come from `USAGE.json` or `trefoil score usage`; Trefoil reads no vendor account.
 - **#39.** Only marks hold. Nobody asks for marks automatically (P29), so until a lane or `trefoil entropy judge` writes `GOAL_CHECK.md` the check only warns. The word count cannot compare Chinese words with an English brief (`unmeasured`).
-- **#39, the look check.** It holds by default (`[entropy.look] check = "hold"`), but only for a request that has sealed references and a counted look, so nothing changes until the owner seals references. Which lane looks, with which command, where the shots are and what makes them are his to set; the looking model must be able to open pictures. Trefoil only checks that the looking lane is not the working lane, not that it is another vendor. References are hashed, not copied. The governor reminds and holds, and does not take the look itself (P31). The 0.5 line and the 0.25 fall are starting values. `越权汇报` was read as "report past the reviewer, to the owner"; if the owner meant otherwise, `ask_owner_at_once` is the one setting to change.
+- **#39, the look check.** It holds by default (`[entropy.look] check = "hold"`), but only for a request that has sealed references and a counted look, so nothing changes until the owner seals references. Which lane looks, with which command, where the shots are and what makes them are his to set; the looking model must be able to open pictures. Trefoil only checks that the looking lane is not the working lane, not that it is another vendor. References are hashed, not copied. The governor reminds and holds, and does not take the look itself (P40). The 0.5 line and the 0.25 fall are starting values. `越权汇报` was read as "report past the reviewer, to the owner"; if the owner meant otherwise, `ask_owner_at_once` is the one setting to change.
 - **All four.** The owner's voice (a rating, a final verdict, a confirmation, his own criteria, a post as `owner`, the delete code) is taken only at an interactive terminal: a speed bump, not a proof of identity. The seat templates do not yet tell a seat to post its status or write `OUTPUTS.txt`, `USAGE.json`, the scope line or `GOAL_CHECK.md` (P28).
-- **PROPOSALS.md P26 to P31** wait for a decision.
+- **PROPOSALS.md P26 to P30 and P40** wait for a decision.
 
 ## Earlier: the owner's words, handoffs and research (#35, `duet/owner-words-1215`)
 
-The owner asked that every handoff to another model keep the owner's words unchanged, that work one model refuses go to whichever model can do it (local models included), that every handed-on brief carry the owner's words first and then the judgment, analysis and breakdown of two named lanes, that one lane research the owner's logs before each task runs, and that only results that fit the request go forward. Draft #35, based on `duet/integration-1215` ([D49](DECISIONS.md), [D50](DECISIONS.md), [D51](DECISIONS.md), GOVERNOR.md 8.12 and 8.13):
+The owner asked that every handoff to another model keep the owner's words unchanged, that work one model refuses go to whichever model can do it (local models included), that every handed-on brief carry the owner's words first and then the judgment, analysis and breakdown of two named lanes, that one lane research the owner's logs before each task runs, and that only results that fit the request go forward. Draft #35, based on `duet/integration-1215` ([D49](DECISIONS.md), [D50](DECISIONS.md), [D51](DECISIONS.md), GOVERNOR.md 8.13 and 8.14):
 
 | Ask | Before | Now |
 |---|---|---|
@@ -213,7 +212,7 @@ Nothing in step 2 stops, pauses or signals a running task, and no existing guard
 - #37: no push notification and no reply from the phone; the page is read-only.
 - #38: no automatic source for creativity or companionship; no MCP tools for posting, reporting or usage (P28).
 - #39: the governor does not start a goal check itself (P29); no meaning-based signal (P30).
-- #39, the look check: no real model looked at a real picture; the judge and the capture command in the tests are small scripts, and the pictures are a few bytes. No real game build, screenshot tool or clip was used. Whether a given model can open a clip is not checked. The governor does not take the look itself, and references are not copied (P31).
+- #39, the look check: no real model looked at a real picture; the judge and the capture command in the tests are small scripts, and the pictures are a few bytes. No real game build, screenshot tool or clip was used. Whether a given model can open a clip is not checked. The governor does not take the look itself, and references are not copied (P40).
 
 ## Open pull requests, in merge order
 

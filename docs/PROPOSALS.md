@@ -242,11 +242,6 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 
 **Proposal.** Allow an optional local embedding command under `[entropy.embed]` that returns one vector per text; use cosine similarity per criterion where it is configured, and keep the word count as the fallback. It adds a dependency the owner has to choose and a model that has to be on the machine.
 
-## P40. Let the governor take the look at checkpoints, and keep copies of the references
-
-**Observed.** The look check (D73) holds and warns, but someone has to run `trefoil entropy look-judge`, or a lane has to answer `LOOK_CHECK_REQUEST.md`. The governor says "look check due" after three finished tasks and does nothing more. References are kept as path and hash: if the owner moves or edits a file, the look check stops until he seals again.
-
-**Proposal.** (a) When a look is due, let the governor add one small task for the looking lane that runs the capture command and the look, with a cap per day, as P29 proposes for goal checks. It starts the owner's build and spends another lane's tokens without him asking each time, so it is his decision. (b) Optionally copy sealed references into `.trefoil/references/` under their hash, with a size limit, so a moved file does not stop the check. (c) Optionally require that the looking lane is from another vendor than the working lane, read from the two lanes' `adapter` in config.
 ## P31. Let arena results into the score ledger, opt-in
 
 **Observed.** D54 keeps scores to production evidence, so the arena feeds nothing (D62). A new model generation has no production record on its first day, and the arena is the only data there is.
@@ -300,3 +295,9 @@ Ideas and suggested changes to the requirements go here, one per section, with t
 **Observed.** The owner's line makes the arena the interview and the points ledger the training. Today the two do not touch (D62, P31).
 
 **Proposal.** When a lane has no production record yet, let the governor show the arena's placement next to its empty score, clearly marked as an interview result, and stop showing it once real evidence exists. Still steering nothing by itself.
+
+## P40. Let the governor take the look at checkpoints, and keep copies of the references
+
+**Observed.** The look check (D73) holds and warns, but someone has to run `trefoil entropy look-judge`, or a lane has to answer `LOOK_CHECK_REQUEST.md`. The governor says "look check due" after three finished tasks and does nothing more. References are kept as path and hash: if the owner moves or edits a file, the look check stops until he seals again.
+
+**Proposal.** (a) When a look is due, let the governor add one small task for the looking lane that runs the capture command and the look, with a cap per day, as P29 proposes for goal checks. It starts the owner's build and spends another lane's tokens without him asking each time, so it is his decision. (b) Optionally copy sealed references into `.trefoil/references/` under their hash, with a size limit, so a moved file does not stop the check. (c) Optionally require that the looking lane is from another vendor than the working lane, read from the two lanes' `adapter` in config.
