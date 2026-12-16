@@ -106,7 +106,7 @@ def settings_from_table(table: Mapping[str, Any]) -> EntropySettings:
     problems: list[str] = []
     base = EntropySettings()
     known = {"check", "words_hold", "hold_at", "watch_at", "marks_hold_at", "hard_weight", "calibrate", "min_labels", "ask_cost",
-             "miss_cost", "hold_min", "hold_max", "judge"}
+             "miss_cost", "hold_min", "hold_max", "judge", "look"}  # [entropy.look] is read by trefoil.lookcheck
     for key in table:
         if key not in known:
             problems.append(f"[entropy] has no setting {key!r}")
@@ -143,6 +143,8 @@ def settings_from_table(table: Mapping[str, Any]) -> EntropySettings:
     values["calibrate"] = fit
     if values["hold_min"] > values["hold_max"]:
         problems.append("[entropy] hold_min must not be above hold_max")
+    if not isinstance(table.get("look", {}), Mapping):
+        problems.append("[entropy.look] must be a table")
     judge_table = table.get("judge", {})
     if not isinstance(judge_table, Mapping):
         problems.append("[entropy.judge] must be a table")

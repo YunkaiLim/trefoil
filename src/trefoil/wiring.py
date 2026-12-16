@@ -33,7 +33,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from trefoil import crewhooks, entropy, failures, ownerwords, planner, preflight, research, routing
+from trefoil import crewhooks, entropy, failures, lookcheck, ownerwords, planner, preflight, research, routing
 from trefoil.config import Config
 from trefoil.effort import EffortChoice, EffortRules, effort_problems, lane_cap, load_rules, resolve_model
 from trefoil.executors.pueue import DONE, PAUSED, QUEUED, RUNNING, STASHED, ExternalTask
@@ -138,6 +138,7 @@ def guard_evaluator(
     seals: list[tuple[ownerwords.Seal, ...]] = [()]  # the owner's sealed words, read once per tick (D49)
     seal_problems: list[tuple[str, ...]] = [()]
     drift: list[Any] = [None, ""]  # the entropy gate (CREW.md section 5), read once per tick, and why it could not be
+    look: list[Any] = [None, ""]  # the look gate (CREW.md section 6), the same way
 
     def remember(snapshot: GovernorSnapshot) -> None:
         """Keep what each governed task looked like, so its submission still counts after it finished."""
@@ -160,6 +161,10 @@ def guard_evaluator(
             drift[0], drift[1] = crewhooks.entropy_gate(config), ""
         except Exception as exc:  # noqa: BLE001 - a broken [entropy] table or ledger must not stop the governor
             drift[0], drift[1] = entropy.Gate(), f"{type(exc).__name__}: {exc}"
+        try:
+            look[0], look[1] = crewhooks.look_gate(config), ""
+        except Exception as exc:  # noqa: BLE001 - nor must a broken [entropy.look] table or references ledger
+            look[0], look[1] = None, f"{type(exc).__name__}: {exc}"
 
     def info(other: ExternalTask) -> _Known:
         """What an earlier task looked like; a task finished before this governor started is
@@ -197,6 +202,7 @@ def guard_evaluator(
         hits.extend(owner_words_checks(profile, settings.owner_words, seals[0], seal_problems[0]))
         hits.extend(handoff_order_checks(task, profile, settings))
         hits.extend(entropy_checks(config, profile, drift[0], drift[1]))
+        hits.extend(look_checks(profile, look[0], look[1]))
         for guard in guard_set.guards:
             if guard.name != STREAK_GUARD:
                 hits.extend(evaluate_guards(ctx, [guard]))
@@ -272,6 +278,18 @@ def entropy_checks(config: Config, profile: TaskProfile, gate: entropy.Gate | No
     if problem:
         return [(found[0], f"{found[1]}; [entropy] could not be read ({problem}), so its defaults were used")]
     return [found]
+
+
+def look_checks(profile: TaskProfile, gate: lookcheck.LookGate | None, problem: str = "") -> list[tuple[str, str]]:
+    """The look of the work against the references the owner sealed with his words (CREW.md
+    section 6, D57), at every new release under that request. A look another lane scored under
+    the line, or one that fell far from its best, holds the release and names what looks off;
+    a look nobody compared for a while is said to be due. ``[entropy.look] check``: hold | note | off."""
+    if gate is None:
+        return [("warn", f"look check not read: [entropy.look] or its records could not be read ({problem})")] \
+            if problem and ownerwords.quoted_request(profile.brief or "") else []
+    found = lookcheck.release_check(profile.brief or "", gate)
+    return [found] if found is not None else []
 
 
 def guard_profile(
@@ -385,7 +403,7 @@ def card_id(config: Config, task: ExternalTask, profile: TaskProfile) -> str:
 
 
 REPORT_ONLY_FILES = ("PREFLIGHT.md", "DONE.txt", "EFFORT.txt", "EFFORT_REASON.txt", ownerwords.REQUEST_CHECK_FILE,
-                     NEEDS_LEAD_FILE, entropy.CHECK_FILE, entropy.REQUEST_FILE)  # a seat may write these and still have done no work
+                     NEEDS_LEAD_FILE, entropy.CHECK_FILE, entropy.REQUEST_FILE, lookcheck.REQUEST_FILE)  # a seat may write these and still have done no work
 
 
 def changed_files(folder: Path | None, since: float, settings: GovernorSettings, limit: int = LISTING_LIMIT) -> list[str]:

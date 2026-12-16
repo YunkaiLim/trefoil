@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from trefoil import channel, entropy, feedback, ownerwords, reclaim, scoring
+from trefoil import channel, entropy, feedback, lookcheck, ownerwords, reclaim, scoring
 from trefoil.config import Config
 
 
@@ -200,6 +200,38 @@ def entropy_gate(config: Config) -> entropy.Gate:
     reported = [item.task for item in feedback.load(config.state_dir).reports
                 if item.kind == "goal_drift" and item.status == "valid" and item.task]
     return entropy.load_gate(config, reported)
+
+
+def look_gate(config: Config) -> lookcheck.LookGate:
+    """Where the look of the work stands against the owner's sealed references, per request
+    (CREW.md section 6). Read from the log only: no picture is opened in a governor pass."""
+    return lookcheck.load_gate(config)
+
+
+def look_recorded(config: Config, row: Any, now: datetime) -> None:
+    """A counted look is evidence about the lane whose work was on the screen: how close the
+    work it left is to what the owner approved."""
+    lane = str(row.get("work_lane") or "")
+    if not lane or row.get("counted") is not True:
+        return
+    off = "; ".join(str(item) for item in (row.get("off") or [])[:3])
+    scoring.record(config.state_dir, at=now, lane=lane, dimension="goal_drift", value=float(row["closeness"]), source="look",
+                   why=f"{row.get('by')} scored the look of the work {float(row['closeness']):.2f} against the owner's "
+                       f"references" + (f" ({off})" if off else ""))
+
+
+def reviewer_checked(config: Config, reviewer: str, passed: bool, owner_agrees_it_is_fine: bool, what: str,
+                     now: datetime) -> None:
+    """The owner's own verdict judges the reviewer too: a check that let through what he then
+    found off, or held what he found fine, counts against its review accuracy; one he agrees
+    with counts for it. This is how a reviewer who waves work through is seen in the numbers."""
+    if not reviewer or reviewer == scoring.OWNER:
+        return
+    right = passed == owner_agrees_it_is_fine
+    said, found = ("let it through" if passed else "held it"), ("fine" if owner_agrees_it_is_fine else "off")
+    scoring.record(config.state_dir, at=now, lane=reviewer, dimension="review_accuracy", value=1.0 if right else 0.0,
+                   weight=scoring.load_settings(config).owner_weight, source="owner",
+                   why=f"its {what} {said} and the owner found the work {found}")
 
 
 def _entropy(config: Config, task: Any, profile: Any, outcome: Any, answer: str, now: datetime) -> list[str]:
