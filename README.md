@@ -1,6 +1,6 @@
 # Trefoil
 
-[![CI](https://github.com/YunkaiLim/trefoil/actions/workflows/ci.yml/badge.svg?branch=lead%2Fproduction-1)](https://github.com/YunkaiLim/trefoil/actions/workflows/ci.yml?query=branch%3Alead%2Fproduction-1)
+[![CI](https://github.com/YunkaiLim/trefoil/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/YunkaiLim/trefoil/actions/workflows/ci.yml?query=branch%3Amain)
 
 [简体中文](README.zh-CN.md)
 
