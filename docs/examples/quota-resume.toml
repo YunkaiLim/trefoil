@@ -1,0 +1,17 @@
+# Merge these keys into existing tables. Keep the current adapters, launcher
+# commands, group mappings, caps and report hook. This is a fragment only.
+# Use one same-group copy because Windows and WSL paths can differ.
+[lanes.codex]
+requeue_on_quota = true
+fallback_lanes = []
+
+[lanes.gemini_win]
+requeue_on_quota = true
+fallback_lanes = []
+
+[lanes.gemini_wsl]
+requeue_on_quota = true
+fallback_lanes = []
+
+[report]
+idle_minutes = 10

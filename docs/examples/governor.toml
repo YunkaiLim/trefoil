@@ -1,0 +1,278 @@
+# Example trefoil.toml for governor mode (GOVERNOR.md).
+#
+# Trefoil governs an existing pueue queue: it reads `pueue status --json`, decides which
+# stashed or queued task may start, and releases it with `pueue enqueue` or `pueue start`.
+# It never pauses, kills or restarts a task (D35). Start with `trefoil gov shadow --once`,
+# which decides and logs without releasing anything.
+#
+# Every name below is a placeholder: lanes, queue groups, folders and models are yours.
+# Every table is optional; a missing key keeps its default. `tests/test_examples.py`
+# loads this file, so it stays valid.
+
+# -- lanes: one per agent CLI; max_parallel is the owner's hard cap -----------------------
+
+[lanes.codex]
+adapter = "codex"
+requeue_on_quota = false   # opt in only for a command safe to repeat in its original folder
+fallback_lanes = []        # e.g. ["gemini", "claude"] if both can run that same command
+max_parallel = 2            # governor mode lowers the mapped queue group's parallel to this (never raises it)
+# gpu_lock = "engine.lock"  # opt in: a running task holds the gpu-heavy slot only while this file exists (3.1)
+cost_weight = 1
+# optional: the cap follows free memory, averaged over [hardware] cpu_samples readings (GOVERNOR.md 8.10).
+# Below 12 GB free one agent runs; from 16 GB free two do; in between the current cap is kept.
+# A drop applies at once; a raise waits until the higher band has held for 600 s (raise_after_s in the
+# [lanes.codex.scale] table form).
+scale = [
+    { ram_free_mb_below = 12288, cap = 1 },
+    { ram_free_mb_at_least = 16384, cap = 2 },
+]
+
+[lanes.claude]
+adapter = "claude"
+max_parallel = 1
+cost_weight = 2
+
+[lanes.claude.quota]        # optional: a window the planner and the report read
+window_minutes = 300
+anchor = "2026-01-05T00:00:00+00:00"   # any known reset instant
+budget_minutes = 240
+
+[lanes.gemini]
+adapter = "gemini"
+max_parallel = 1
+
+# -- hardware: absolute limits next to percentages (D34); 0 = not checked ------------------
+
+[hardware]
+gpu_probe = "nvidia-smi"    # nvml | nvidia-smi | rocm-smi | none | auto (docs/HARDWARE.md)
+cpu_samples = 5             # readings averaged for cpu_avg_percent_max
+
+[hardware.thresholds]
+cpu_percent = 0             # 0: rely on the average below, not one noisy sample
+cpu_avg_percent_max = 85
+ram_free_mb_min = 8192
+gpu_vram_used_mb_max = 6000 # used VRAM, checked for tasks that want a GPU
+gpu_vram_percent = 0
+disk_free_mb_min = 20000
+
+[hardware.estimates.gpu-heavy]   # what a GPU task that states no amounts is assumed to add
+gpu_vram_mb = 6000
+ram_mb = 4000
+
+# -- the governor --------------------------------------------------------------------------
+
+[governor]
+pueue_exe = "pueue"                 # or a full path to the executable
+pueue_config = ""                   # the daemon's config file, relative to this file; "" = pueue's default
+# regex over the task command; the first group that matched is the task folder. The default
+# reads --task-dir "a path with spaces", --task-dir 'one like this' and --task-dir bare\path.
+folder_pattern = '''--task-dir[ =](?:"([^"]+)"|'([^']+)'|(\S+))'''
+brief_files = ["TASK.md", "BRIEF.md", "CARD.md"]   # the first one found is the brief
+warmup_seconds = 60                 # a task started this recently still counts its expected memory
+stash_held_queued = true            # run mode: a queued task the governor holds or refuses is stashed again
+raise_parallel = false              # true: run mode may also raise a group's parallel up to the lane cap
+takeover_agreement_min = 95         # `gov agreement` says "ready to take over" only at or above this percent
+order_file = "release-order.toml"  # optional; tasks listed there are considered first, in that order (8.9)
+disk_sample_minutes = 0             # 10: measure each running task's folder every 10 minutes (GOVERNOR.md 3.2)
+disk_warn_gb_per_hour = 0           # 5: say so once when a task folder grows faster than this
+disk_scan_entries = 20000           # directory entries read per folder per sample, at most
+# ids of paused tasks the governor may resume, once, before any new release in their lane (no guards
+# are run on them again); other paused tasks are left alone, and no paused task holds a slot
+paused_by_governor = []
+write_effort = true                 # run mode: write the planner's tier to EFFORT.txt before a release
+answer_files = ["REPORT.md", "NEEDS_LEAD.md"]   # where a finished task's final answer is read
+log_lines = 200                     # lines of `pueue log` read to classify a finished task (0 = none)
+owner_words = "hold"                # the brief's verbatim owner line must match `trefoil seal` (8.13): hold | note | off
+request_screen = "hold"             # a result whose "Request check:" is partly / not met holds its dependents: strict | hold | note | off
+handoff_order = "hold"              # the owner's words first, then each analysis_from lane's section (8.14): hold | note | off
+analysis_from = ["gemini", "claude"]   # lanes whose "## Analysis from <lane>" must follow the owner's words
+
+[governor.groups]                   # queue group -> lane; other groups are not touched
+agents = "codex"
+writers = "claude"
+research = "gemini"
+
+[governor.groups_paused]            # while the queue has a governed group paused (GOVERNOR.md 8.15):
+agents = "hold"                     # "hold" (the default): nothing new is released in it;
+                                    # "force-start": released task by task with `pueue start <id>`, the group never resumed
+
+[governor.research]                 # optional: before every task runs, one lane looks for reusable work (8.14)
+lane = "gemini"
+command = "research-cli --task-dir {task_dir} --prompt-file {request} --out {report} {log_dirs}"
+log_dirs = ["logs"]                 # the only folders it may read, relative to this file
+on_failure = "hold"                 # once every attempt failed: hold | release
+
+[[governor.infer]]                  # resources for tasks whose folder has no RESOURCES.txt; every matching
+                                    # rule adds its own, and an amount two rules give takes the larger value
+pattern = "(?i)engine lock|game engine"
+resources = ["slot:engine", "lock:engine", "ram_mb:8000"]
+tags = ["engine"]
+
+[[governor.infer]]
+pattern = "(?i)render|diffusion"
+resources = ["slot:gpu-heavy", "vram_mb:6000"]
+tags = ["gpu"]
+
+# -- resources: slots, reserves and lock files (read only; a lock is never removed) -----------
+
+[resources]
+ram_reserve_mb = 4096
+vram_reserve_mb = 1024
+default_capacity = 1
+
+[resources.slots]
+engine = 1
+browser = 1
+phone = 1
+gpu-heavy = 1
+
+[resources.locks.engine]
+path = "locks/engine.lock"          # relative to the project root
+format = "pid|owner|iso"            # pid|owner|iso | owner HH:MM | dir-owner-file
+stale_after_minutes = 0             # 0: never hinted stale; a stale-looking lock is still held
+
+[resources.locks.gpu]
+path = "locks/gpu.lock"
+format = "dir-owner-file"
+owner_file = "owner"
+stale_after_minutes = 20
+
+# -- effort, planner and full power ----------------------------------------------------------------
+
+[effort]
+default = "medium"
+streak_limit = 5                    # the effort-streak guard: set it here or as [guards] effort_streak, not both
+streak_window_minutes = 30
+premium_models = []
+
+[effort.task_types]
+docs = "low"
+build = "high"
+
+[effort.ceilings]
+docs = "medium"
+
+[[effort.keywords]]
+pattern = "(?i)\\barchitecture\\b|\\bmigration\\b"
+tier = "xhigh"
+
+[[effort.size]]
+max_chars = 400                     # a short brief gets at most this tier
+tier = "low"
+
+[effort.lanes.codex]
+efforts = ["low", "medium", "high", "xhigh"]
+models = { low = "model-small", high = "model-large" }   # tier -> model, from that tier up
+premium_from = "xhigh"              # this tier and above need the lane's approval file
+approval_file = "CODEX_OK.txt"
+
+[effort.lanes.claude]
+max_effort = "high"                 # an owner cap...
+max_effort_until = "2027-01-01T00:00:00+00:00"   # ...until this time (leave out for a permanent cap)
+
+[effort.planner]
+low_quota_percent = 20              # below this share left, non-critical jobs go one tier down
+suggest_reset_minutes = 60
+suggest_unused_percent = 20
+critical_priority = 10              # tasks at this priority or above (or with critical: true) are never lowered
+
+[power]
+max_hours = 24                      # `trefoil power full --until` may lie at most this far ahead
+
+# -- guards (GUARDS.md) -----------------------------------------------------------------------
+
+[guards]
+effort_streak_at = "release"          # count the governor's own releases per lane; "submit" = the owner's submit
+                                      # tool enforces it (the governor skips it); "off"
+round_budget = 2
+premium_efforts = ["max", "ultra", "persistent"]
+disk_free_mb_min = 20000
+deny_assets = ["*placeholder*"]
+disabled = []                       # built-in guards to switch off, e.g. ["unsourced-conditional-rules"]
+
+[[guards.rules]]
+name = "engine-tasks-name-the-lock"
+incident = "an engine task started without the lock helper and broke another task's build"
+action = "refuse"
+reason = "an engine task must say how it takes the engine lock"
+when.brief_regex = "(?i)game engine"
+when.brief_missing = "(?i)engine lock"
+examples.pass = [{ brief = "Open the game engine through the engine lock helper." }, { brief = "Update the docs." }]
+examples.fail = [{ brief = "Open the game engine and rebuild the level." }]
+
+# -- seats, hard limits and routing --------------------------------------------------------------
+
+[seats]
+commander = "claude"
+executor = "codex"
+writer = { lane = "gemini", template = "writer" }
+
+[seats.context_rules]
+ui-design = ["research/*.md"]
+
+[seats.lint]
+disabled = []
+severity = {}
+allowlist_width = 20   # TF09 warns when the write list covers more than 20 files per file the brief names; 0 = off
+
+[policy]
+hard_limits = [
+    { name = "no-credentials", text = "Never collect or share passwords or keys.", patterns = ["(?i)password dump"] },
+]
+
+[routing]
+recent = 20
+reroute = "copy"                    # run mode copies a card declined before any work to the next lane (8.13); or "suggest"
+reroute_scope = "all"               # any enabled lane a governed group runs, local models included; or "category"
+reroute_on = ["declined", "punted"] # add "limit" to also copy a card a lane reported a limit on
+max_reroutes = 2                    # copies per card at most (labels -rr, -rr2)
+
+[routing.categories]                # candidate lanes per category, in order of preference
+tooling = ["codex", "claude"]
+writing = ["gemini", "claude"]
+
+# -- reports, quick cards, skills and methods ---------------------------------------------------
+
+[report]
+every_minutes = 60                  # 0 disables periodic reports, idle alerts still work
+idle_minutes = 10                   # one event after this many minutes of spare capacity and no backlog
+suggest_reset_minutes = 60
+suggest_unused_percent = 50
+dir = ".trefoil/reports"
+first_window_hours = 24             # the first report covers this much; later ones start at the previous report
+list_limit = 30                     # lines per list in the Markdown report, then "and N more" (0 = no limit)
+# hook = ["notify-tool", "--file", "{path}"]   # full, idle and review reports and memory alerts, run with
+#                                              # the report path; no shell; shadow never calls it
+# Memory danger lines (GOVERNOR.md 8.11): when one is crossed, gov shadow/run writes an alert
+# (alert-*.md next to the reports; gov run also runs the hook above) naming the largest processes
+# and the queue task that owns each. It never stops or signals a process. 0 = off.
+danger_ram_free_mb = 6000           # alert when free RAM is below this
+danger_commit_percent = 85          # alert when the commit charge reaches this percent of the commit limit
+danger_vram_free_mb = 0             # alert when the GPU with the least free VRAM is below this
+danger_cooldown_minutes = 30        # at most one alert this often while the danger lasts
+danger_top = 5                      # processes listed, largest working set first
+# Acceptance debt (GOVERNOR.md 8.4): finished tasks nobody reviewed. 0 = off.
+debt_minutes = 0                    # a finished task unreviewed for longer than this is listed and reported once
+debt_markers = ["REVIEWED*.md"]     # a file matching one of these in the task folder means "reviewed"
+debt_repos = []                     # ["owner/name"]: their open pull requests go into the owner report (read with gh)
+
+[quick]
+time_box_minutes = 120
+resource_class = "light"
+
+[quick.areas.docs]
+allowed_writes = ["docs/**"]
+rules = ["Keep pages short because they are read on small screens."]
+task_type = "docs"
+seat = "executor"
+why = "The docs are read by new users first."      # the brief's Why section (--why overrides it)
+your_call = "the wording, the order of the sections and the examples"
+
+[skills]
+paths = [".claude/skills", "skills"]
+
+[methods]
+credit_budget = 200
+
+[methods.3d.local-kitbash]
+min_ram_mb = 16384

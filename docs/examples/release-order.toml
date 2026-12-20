@@ -1,0 +1,23 @@
+# Release order for governor mode: `[governor] order_file = "release-order.toml"` (GOVERNOR.md 8.9).
+# Entries are queue task ids (12 or "#12") or names: a card's `id`, a task label or a task folder name.
+# Listed tasks are considered first, in this order. A listed task that is held does not stop the next one.
+# unlisted = "hold" (the default) holds every task this file does not list; "after" releases them, in their
+# usual order, once no listed task is still stashed or queued.
+note = "Read top to bottom. Move a line to change who goes first; move it to held to keep it back."
+unlisted = "hold"
+
+# An entry is a plain id or name, or a table: `why` is shown by `gov explain` and the report, `after`
+# works like the card's `after` (released only once each of these finished with success).
+order = [
+    { task = "schema-migration", why = "everything after it reads the new tables" },     # a card id
+    { task = 14, why = "the importer, on the new schema", after = ["schema-migration"] },  # a queue task id
+    "docs-refresh",                                                                        # a task folder name
+]
+
+# Held back by the owner: never released while listed here. The reason is the entry's `why`, or `held_why`.
+# Take an entry out of this list to let it go (as a listed entry, or an unlisted one).
+held_why = "held until the owner finishes the play-test"
+held = [
+    { task = "level-07", why = "waits for the owner's play-test of level 06" },
+    15,
+]

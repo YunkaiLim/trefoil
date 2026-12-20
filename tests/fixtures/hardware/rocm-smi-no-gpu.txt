@@ -1,0 +1,1 @@
+ERROR: no AMD GPU found by the kernel driver

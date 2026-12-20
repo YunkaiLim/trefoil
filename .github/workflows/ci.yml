@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install (locked)
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run --no-sync ruff check .
+
+      # The test step runs with the network blocked, so a test that reaches out
+      # fails here even if the offline guard in tests/conftest.py were removed.
+      # Linux: a fresh network namespace with only loopback up.
+      - name: Test, network blocked (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo unshare --net -- sh -c '
+            ip link set lo up &&
+            exec sudo -u "$1" env "PATH=$2" "HOME=$3" "UV_CACHE_DIR=$4" sh -c "
+              uv run --no-sync --offline python -I .github/ci/assert_offline.py &&
+              uv run --no-sync --offline pytest -p no:cacheprovider
+            "' sh "$USER" "$PATH" "$HOME" "${UV_CACHE_DIR:-$HOME/.cache/uv}"
+
+      # Windows: outbound firewall rules for the interpreters the tests run on.
+      - name: Block outbound traffic for the test interpreter (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = uv run --no-sync python -I -c "import os, sys; print(os.path.realpath(sys.executable)); print(os.path.realpath(getattr(sys, '_base_executable', sys.executable)))"
+          foreach ($p in ($paths | Sort-Object -Unique)) {
+            Write-Host "blocking outbound traffic for $p"
+            New-NetFirewallRule -DisplayName "trefoil-ci-offline $p" -Direction Outbound -Program $p -Action Block | Out-Null
+          }
+          Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True
+
+      - name: Test, network blocked (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          uv run --no-sync --offline python -I .github/ci/assert_offline.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --no-sync --offline pytest -p no:cacheprovider
